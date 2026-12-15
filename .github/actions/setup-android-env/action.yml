@@ -1,0 +1,47 @@
+name: Setup Android Gradle Environment
+description: Set up JDK 21, switch to official Maven/Gradle mirrors, restore Gradle and optional NDK caches, and make gradlew executable.
+
+inputs:
+  cache-ndk:
+    description: Whether to cache Android NDK r27c
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up JDK 21
+      uses: actions/setup-java@v6
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    - name: Replace mirror sources with official sources
+      shell: bash
+      run: |
+        # 替换 Gradle wrapper 分发地址（腾讯云 → 官方）
+        sed -i 's|mirrors.cloud.tencent.com/gradle|services.gradle.org/distributions|g' gradle/wrapper/gradle-wrapper.properties
+        # 删除阿里云 Maven 镜像行（官方源 google()/mavenCentral()/gradlePluginPortal() 已存在）
+        sed -i '/maven.aliyun.com/d' settings.gradle.kts
+
+    - name: Cache Gradle packages
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+          ~/.gradle/jdks
+        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+        restore-keys: |
+          ${{ runner.os }}-gradle-
+
+    - name: Cache Android NDK
+      if: inputs.cache-ndk == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ env.FLOWGATE_ANDROID_NDK_DIR }}
+        key: ${{ runner.os }}-android-ndk-r27c
+
+    - name: Make gradlew executable
+      shell: bash
+      run: chmod +x gradlew

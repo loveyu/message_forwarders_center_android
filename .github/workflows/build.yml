@@ -1,7 +1,6 @@
 name: Build APK
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   FLOWGATE_ANDROID_NDK_DIR: ${{ github.workspace }}/.ci-cache/tools/android-ndk/r27c
 
 on:
@@ -12,263 +11,193 @@ on:
     tags:
       - 'v*'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   update-docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
 
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v5
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Set up JDK 21
-      uses: actions/setup-java@v5
-      with:
-        java-version: '21'
-        distribution: 'temurin'
+      - name: Setup Android Gradle environment
+        uses: ./.github/actions/setup-android-env
 
-    - name: Replace mirror sources with official sources
-      run: |
-        sed -i 's|mirrors.cloud.tencent.com/gradle|services.gradle.org/distributions|g' gradle/wrapper/gradle-wrapper.properties
-        sed -i '/maven.aliyun.com/d' settings.gradle.kts
+      - name: Generate config schema documentation
+        run: ./gradlew generateConfigDoc
 
-    - name: Cache Gradle packages
-      uses: actions/cache@v5
-      with:
-        path: |
-          ~/.gradle/caches
-          ~/.gradle/wrapper
-          ~/.gradle/jdks
-        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-        restore-keys: |
-          ${{ runner.os }}-gradle-
-
-    - name: Make gradlew executable
-      run: chmod +x gradlew
-
-    - name: Generate config schema documentation
-      run: ./gradlew generateConfigDoc
-
-    - name: Commit updated documentation if changed
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add app/src/main/assets/config_schema.md
-        git diff --cached --quiet || git commit -m "docs: auto-update config schema reference"
-        git push
+      - name: Commit updated documentation if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/config_schema.md
+          git diff --cached --quiet || git commit -m "docs: auto-update config schema reference"
+          git push
 
   debug:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     permissions:
       contents: read
 
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v5
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-    - name: Set up JDK 21
-      uses: actions/setup-java@v5
-      with:
-        java-version: '21'
-        distribution: 'temurin'
+      - name: Setup Android Gradle environment
+        uses: ./.github/actions/setup-android-env
+        with:
+          cache-ndk: 'true'
 
-    - name: Replace mirror sources with official sources
-      run: |
-        # 替换 Gradle wrapper 分发地址（腾讯云 → 官方）
-        sed -i 's|mirrors.cloud.tencent.com/gradle|services.gradle.org/distributions|g' gradle/wrapper/gradle-wrapper.properties
-        # 删除阿里云 Maven 镜像行（官方源 google()/mavenCentral()/gradlePluginPortal() 已存在）
-        sed -i '/maven.aliyun.com/d' settings.gradle.kts
+      - name: Run Spotless check and unit tests
+        run: ./gradlew spotlessCheck testDebugUnitTest
 
-    - name: Cache Gradle packages
-      uses: actions/cache@v5
-      with:
-        path: |
-          ~/.gradle/caches
-          ~/.gradle/wrapper
-          ~/.gradle/jdks
-        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-        restore-keys: |
-          ${{ runner.os }}-gradle-
+      - name: Create keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+          {
+            echo "STORE_FILE=release.keystore"
+            printf 'STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
+            printf 'KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } > keystore.properties
 
-    - name: Cache Android NDK
-      uses: actions/cache@v5
-      with:
-        path: |
-          ${{ env.FLOWGATE_ANDROID_NDK_DIR }}
-        key: ${{ runner.os }}-ndkr27c-${{ hashFiles('app/build.gradle.kts') }}
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
 
-    - name: Make gradlew executable
-      run: chmod +x gradlew
+      - name: Find Debug APK
+        id: find_apk
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APK_NAME="MFCenter-${{ github.ref_name }}-debug.apk"
+          cp "$APK_PATH" "$APK_NAME"
+          echo "apk_path=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
-    - name: Create keystore
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      run: |
-        printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
-        {
-          echo "STORE_FILE=release.keystore"
-          printf 'STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
-          printf 'KEY_ALIAS=%s\n' "$KEY_ALIAS"
-          printf 'KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
-        } > keystore.properties
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MFCenter-${{ github.ref_name }}-debug-apk
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          retention-days: 30
 
-    - name: Build Debug APK
-      run: ./gradlew assembleDebug
-
-    - name: Find Debug APK
-      id: find_apk
-      run: |
-        APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-        APK_NAME="MFCenter-${{ github.ref_name }}-debug.apk"
-        cp "$APK_PATH" "$APK_NAME"
-        echo "apk_path=$APK_NAME" >> $GITHUB_OUTPUT
-        echo "apk_name=$APK_NAME" >> $GITHUB_OUTPUT
-
-    - name: Upload Debug APK artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: MFCenter-${{ github.ref_name }}-debug-apk
-        path: ${{ steps.find_apk.outputs.apk_path }}
-        retention-days: 30
-
-    - name: Clean up keystore
-      if: always()
-      run: |
-        rm -f app/release.keystore
-        rm -f keystore.properties
+      - name: Clean up keystore
+        if: always()
+        run: |
+          rm -f app/release.keystore
+          rm -f keystore.properties
 
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
 
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v5
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-    - name: Set up JDK 21
-      uses: actions/setup-java@v5
-      with:
-        java-version: '21'
-        distribution: 'temurin'
+      - name: Setup Android Gradle environment
+        uses: ./.github/actions/setup-android-env
+        with:
+          cache-ndk: 'true'
 
-    - name: Replace mirror sources with official sources
-      run: |
-        # 替换 Gradle wrapper 分发地址（腾讯云 → 官方）
-        sed -i 's|mirrors.cloud.tencent.com/gradle|services.gradle.org/distributions|g' gradle/wrapper/gradle-wrapper.properties
-        # 删除阿里云 Maven 镜像行（官方源 google()/mavenCentral()/gradlePluginPortal() 已存在）
-        sed -i '/maven.aliyun.com/d' settings.gradle.kts
+      - name: Determine version name
+        id: build_info
+        run: |
+          echo "version_name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
 
-    - name: Cache Gradle packages
-      uses: actions/cache@v5
-      with:
-        path: |
-          ~/.gradle/caches
-          ~/.gradle/wrapper
-          ~/.gradle/jdks
-        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-        restore-keys: |
-          ${{ runner.os }}-gradle-
+      - name: Create keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+          {
+            echo "STORE_FILE=release.keystore"
+            printf 'STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
+            printf 'KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } > keystore.properties
 
-    - name: Cache Android NDK
-      uses: actions/cache@v5
-      with:
-        path: |
-          ${{ env.FLOWGATE_ANDROID_NDK_DIR }}
-        key: ${{ runner.os }}-ndkr27c-${{ hashFiles('app/build.gradle.kts') }}
+      - name: Build Release APK
+        run: ./gradlew assembleRelease -PversionName=${{ steps.build_info.outputs.version_name }}
 
-    - name: Make gradlew executable
-      run: chmod +x gradlew
+      - name: Find Release APK
+        id: find_apk
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
+          APK_NAME="MFCenter-${{ steps.build_info.outputs.version_name }}-release.apk"
+          cp "$APK_PATH" "$APK_NAME"
+          echo "apk_path=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
-    - name: Determine version name
-      id: build_info
-      run: |
-        echo "version_name=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+      - name: Build Raw Release APK
+        run: |
+          # Disable minification and resource shrinking using sed
+          sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/' app/build.gradle.kts
+          sed -i 's/isShrinkResources = true/isShrinkResources = false/' app/build.gradle.kts
+          ./gradlew assembleRelease -PversionName=${{ steps.build_info.outputs.version_name }}
+          # Restore original settings
+          sed -i 's/isMinifyEnabled = false/isMinifyEnabled = true/' app/build.gradle.kts
+          sed -i 's/isShrinkResources = false/isShrinkResources = true/' app/build.gradle.kts
 
-    - name: Create keystore
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      run: |
-        printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore
-        {
-          echo "STORE_FILE=release.keystore"
-          printf 'STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
-          printf 'KEY_ALIAS=%s\n' "$KEY_ALIAS"
-          printf 'KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
-        } > keystore.properties
+      - name: Find Raw Release APK
+        id: find_raw_apk
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
+          APK_NAME="MFCenter-${{ steps.build_info.outputs.version_name }}-release-raw.apk"
+          cp "$APK_PATH" "$APK_NAME"
+          echo "apk_path=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
-    - name: Build Release APK
-      run: ./gradlew assembleRelease -PversionName=${{ steps.build_info.outputs.version_name }}
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MFCenter-${{ steps.build_info.outputs.version_name }}-release-apk
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          retention-days: 30
 
-    - name: Find Release APK
-      id: find_apk
-      run: |
-        APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
-        APK_NAME="MFCenter-${{ steps.build_info.outputs.version_name }}-release.apk"
-        cp "$APK_PATH" "$APK_NAME"
-        echo "apk_path=$APK_NAME" >> $GITHUB_OUTPUT
-        echo "apk_name=$APK_NAME" >> $GITHUB_OUTPUT
+      - name: Upload Raw Release APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MFCenter-${{ steps.build_info.outputs.version_name }}-release-raw-apk
+          path: ${{ steps.find_raw_apk.outputs.apk_path }}
+          retention-days: 30
 
-    - name: Build Raw Release APK
-      run: |
-        # Disable minification and resource shrinking using sed
-        sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/' app/build.gradle.kts
-        sed -i 's/isShrinkResources = true/isShrinkResources = false/' app/build.gradle.kts
-        ./gradlew assembleRelease -PversionName=${{ steps.build_info.outputs.version_name }}
-        # Restore original settings
-        sed -i 's/isMinifyEnabled = false/isMinifyEnabled = true/' app/build.gradle.kts
-        sed -i 's/isShrinkResources = false/isShrinkResources = true/' app/build.gradle.kts
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            ${{ steps.find_apk.outputs.apk_name }}
+            ${{ steps.find_raw_apk.outputs.apk_name }}
+          name: ${{ github.ref_name }}
+          overwrite_files: true
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Find Raw Release APK
-      id: find_raw_apk
-      run: |
-        APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
-        APK_NAME="MFCenter-${{ steps.build_info.outputs.version_name }}-release-raw.apk"
-        cp "$APK_PATH" "$APK_NAME"
-        echo "apk_path=$APK_NAME" >> $GITHUB_OUTPUT
-        echo "apk_name=$APK_NAME" >> $GITHUB_OUTPUT
-
-    - name: Upload Release APK artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: MFCenter-${{ steps.build_info.outputs.version_name }}-release-apk
-        path: ${{ steps.find_apk.outputs.apk_path }}
-        retention-days: 30
-
-    - name: Upload Raw Release APK artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: MFCenter-${{ steps.build_info.outputs.version_name }}-release-raw-apk
-        path: ${{ steps.find_raw_apk.outputs.apk_path }}
-        retention-days: 30
-
-    - name: Create or update GitHub Release
-      uses: softprops/action-gh-release@v2
-      with:
-        tag_name: ${{ github.ref_name }}
-        files: |
-          ${{ steps.find_apk.outputs.apk_name }}
-          ${{ steps.find_raw_apk.outputs.apk_name }}
-        name: ${{ github.ref_name }}
-        overwrite_files: true
-        generate_release_notes: true
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-    - name: Clean up keystore
-      if: always()
-      run: |
-        rm -f app/release.keystore
-        rm -f keystore.properties
+      - name: Clean up keystore
+        if: always()
+        run: |
+          rm -f app/release.keystore
+          rm -f keystore.properties
