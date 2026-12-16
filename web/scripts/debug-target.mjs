@@ -13,6 +13,7 @@ import { execFile, spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import http from "node:http"
 import https from "node:https"
+import os from "node:os"
 import { resolve } from "node:path"
 
 const DEFAULT_DEBUG_PACKAGE = "info.loveyu.mfca.debug"
@@ -21,6 +22,96 @@ const ADB_TIMEOUT_MS = 3000
 const HEALTH_PROBE_TIMEOUT_MS = 2000
 const HEALTH_CHECK_INTERVAL_MS = 10_000
 const PROXY_PREFIX = "/api/debug"
+const HEALTH_PROBE_PATH = `${PROXY_PREFIX}/health`
+const VIRTUAL_IFACE_PATTERN = /^(lo|docker|br-|veth|virbr|vmnet|vboxnet|wg|tailscale|tun|tap|utun|zt|cni|flannel|kube)/i
+
+function normalizeIp(raw) {
+  let cleaned = String(raw || "").trim()
+  if (!cleaned) return ""
+  if (cleaned.startsWith("::ffff:") || cleaned.startsWith("::FFFF:")) {
+    cleaned = cleaned.slice(7)
+  }
+  const zoneIdx = cleaned.indexOf("%")
+  if (zoneIdx > 0) {
+    cleaned = cleaned.slice(0, zoneIdx)
+  }
+  return cleaned
+}
+
+function isLoopbackIp(ip) {
+  const normalized = normalizeIp(ip).toLowerCase()
+  if (!normalized) return true
+  return (
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1" ||
+    normalized === "localhost" ||
+    normalized.startsWith("127.")
+  )
+}
+
+function isLinkLocalIp(ip) {
+  const normalized = normalizeIp(ip).toLowerCase()
+  return normalized.startsWith("169.254.") || normalized.startsWith("fe80:")
+}
+
+/**
+ * 检测本机首选非 local（非回环/非 link-local）IP，用于 Vite 代理转发 X-Forwarded-For / X-Real-IP。
+ * 优先物理网卡 IPv4，其次其他非回环 IPv4，最后回退非 link-local IPv6。
+ */
+export function detectLocalNonLoopbackIp() {
+  const interfaces = os.networkInterfaces()
+  const primaryIpv4 = []
+  const fallbackIpv4 = []
+  const fallbackIpv6 = []
+
+  for (const [ifaceName, entries] of Object.entries(interfaces)) {
+    if (!entries) continue
+    const isVirtual = VIRTUAL_IFACE_PATTERN.test(ifaceName)
+    for (const entry of entries) {
+      if (!entry || entry.internal) continue
+      const ip = normalizeIp(entry.address)
+      if (!ip || isLoopbackIp(ip) || isLinkLocalIp(ip)) continue
+      const isIpv4 = entry.family === "IPv4" || entry.family === 4
+      if (isIpv4) {
+        if (isVirtual) {
+          fallbackIpv4.push(ip)
+        } else {
+          primaryIpv4.push(ip)
+        }
+      } else {
+        fallbackIpv6.push(ip)
+      }
+    }
+  }
+
+  return primaryIpv4[0] || fallbackIpv4[0] || fallbackIpv6[0] || ""
+}
+
+function buildForwardedHeaders(baseHeaders, peerAddress) {
+  const headers = { ...baseHeaders }
+  const peerIp = normalizeIp(peerAddress)
+  const effectiveIp = !isLoopbackIp(peerIp) ? peerIp : detectLocalNonLoopbackIp() || peerIp
+  if (!effectiveIp) return headers
+
+  const existingXff = String(headers["x-forwarded-for"] || "")
+    .split(",")
+    .map((part) => normalizeIp(part))
+    .filter((ip) => ip && !isLoopbackIp(ip))
+
+  if (existingXff.length === 0) {
+    headers["x-forwarded-for"] = effectiveIp
+  } else if (existingXff[existingXff.length - 1] !== effectiveIp) {
+    headers["x-forwarded-for"] = `${existingXff.join(", ")}, ${effectiveIp}`
+  } else {
+    headers["x-forwarded-for"] = existingXff.join(", ")
+  }
+
+  const existingRealIp = normalizeIp(headers["x-real-ip"])
+  if (!existingRealIp || isLoopbackIp(existingRealIp)) {
+    headers["x-real-ip"] = existingXff[0] || effectiveIp
+  }
+  return headers
+}
 
 /** 从仓库根目录 `.fg-debug.env` 解析本地调试配置（与 scripts/fg-debug.py 共享）。 */
 export function loadRepoDebugEnv(repoRoot) {
@@ -186,13 +277,14 @@ export function resolveDebugProxyTarget({ env = {}, repoRoot, setupForward = tru
 }
 
 /**
- * 探测目标调试 API 是否存活：只要收到非 5xx 的 HTTP 响应（含 401 unauthorized）即视为健康。
+ * 探测目标调试 API 是否存活：请求专用免鉴权探活端点 `/api/debug/health`。
+ * 新版服务端返回 200 OK；若连接旧版 APK 返回 401，也一并视为服务存活以保持向后兼容。
  */
 export function probeDebugTargetHealth(targetUrl, timeoutMs = HEALTH_PROBE_TIMEOUT_MS) {
   return new Promise((resolveHealth) => {
     let parsed
     try {
-      parsed = new URL(`${PROXY_PREFIX}/status`, targetUrl)
+      parsed = new URL(HEALTH_PROBE_PATH, targetUrl)
     } catch {
       resolveHealth(false)
       return
@@ -206,9 +298,10 @@ export function probeDebugTargetHealth(targetUrl, timeoutMs = HEALTH_PROBE_TIMEO
       }
     }
 
+    const probeHeaders = buildForwardedHeaders({}, "")
     const req = client.request(
       parsed,
-      { method: "GET", timeout: timeoutMs },
+      { method: "GET", timeout: timeoutMs, headers: probeHeaders },
       (res) => {
         res.resume()
         finish((res.statusCode ?? 500) < 500)
@@ -427,7 +520,10 @@ export function createDebugProxyPlugin({
         }
 
         const client = upstreamUrl.protocol === "https:" ? https : http
-        const headers = { ...req.headers, host: upstreamUrl.host }
+        const headers = buildForwardedHeaders(
+          { ...req.headers, host: upstreamUrl.host },
+          req.socket?.remoteAddress,
+        )
         const proxyReq = client.request(
           upstreamUrl,
           { method: req.method, headers },

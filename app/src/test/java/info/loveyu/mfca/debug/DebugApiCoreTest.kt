@@ -159,4 +159,38 @@ class DebugApiCoreTest {
         assertEquals("text/css; charset=utf-8", DebugApiServer.guessMimeType("web/static/index.css"))
         assertEquals("image/svg+xml", DebugApiServer.guessMimeType("web/favicon.svg"))
     }
+
+    @Test
+    fun `resolveClientIp extracts forwarded headers safely and formats via peer`() {
+        assertEquals("127.0.0.1", DebugApiServer.resolveClientIp("127.0.0.1", emptyMap()))
+        assertEquals(
+            "10.4.125.53 (via 127.0.0.1)",
+            DebugApiServer.resolveClientIp(
+                "127.0.0.1",
+                mapOf("x-forwarded-for" to "10.4.125.53, 10.4.125.1"),
+            ),
+        )
+        assertEquals(
+            "10.4.125.53 (via 127.0.0.1)",
+            DebugApiServer.resolveClientIp(
+                "::ffff:127.0.0.1",
+                mapOf("x-real-ip" to "::ffff:10.4.125.53"),
+            ),
+        )
+        assertEquals(
+            "10.4.125.53",
+            DebugApiServer.resolveClientIp(
+                "10.4.125.53",
+                mapOf("x-forwarded-for" to "10.4.125.53"),
+            ),
+        )
+        // 含非法字符的伪造头应被忽略并回退到直连地址
+        assertEquals(
+            "127.0.0.1",
+            DebugApiServer.resolveClientIp(
+                "127.0.0.1",
+                mapOf("x-forwarded-for" to "10.0.0.1\r\nInjected"),
+            ),
+        )
+    }
 }

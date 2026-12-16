@@ -10,6 +10,8 @@ export interface DebugProxyResolution {
   healthy?: boolean
 }
 
+export function detectLocalNonLoopbackIp(): string
+
 export function loadRepoDebugEnv(repoRoot: string): Record<string, string>
 
 export function resolveDebugProxyTarget(options: {

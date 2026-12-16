@@ -91,6 +91,49 @@ internal class DebugApiServer(
             )
         }
 
+        /**
+         * 从转发请求头与底层连接地址中解析客户端显示 IP。
+         *
+         * 优先读取合法的 `X-Forwarded-For`（首个有效 IP）或 `X-Real-IP`；
+         * 当与底层连接地址不同（例如经由 ADB forward 或本地 Vite 代理转发）时，
+         * 返回 `<forwardedIp> (via <remoteIp>)`，便于同时定位真实来源与转发通道。
+         */
+        fun resolveClientIp(remoteIp: String?, headers: Map<String, String>): String {
+            val normalizedRemote = normalizeIpToken(remoteIp) ?: "unknown"
+            val forwardedRaw =
+                headers.entries
+                    .firstOrNull { it.key.equals("x-forwarded-for", ignoreCase = true) }
+                    ?.value
+                    ?.split(',')
+                    ?.firstNotNullOfOrNull { normalizeIpToken(it) }
+                    ?: headers.entries
+                        .firstOrNull { it.key.equals("x-real-ip", ignoreCase = true) }
+                        ?.value
+                        ?.let { normalizeIpToken(it) }
+            return if (forwardedRaw != null && !forwardedRaw.equals(normalizedRemote, ignoreCase = true)) {
+                "$forwardedRaw (via $normalizedRemote)"
+            } else {
+                normalizedRemote
+            }
+        }
+
+        private fun normalizeIpToken(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            var cleaned = raw.trim().trim('"').removePrefix("[").removeSuffix("]")
+            if (cleaned.startsWith("::ffff:", ignoreCase = true)) {
+                cleaned = cleaned.substring(7)
+            }
+            val zoneIdx = cleaned.indexOf('%')
+            if (zoneIdx > 0) {
+                cleaned = cleaned.substring(0, zoneIdx)
+            }
+            if (cleaned.isEmpty() || cleaned.length > 45) return null
+            if (!cleaned.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == '.' || it == ':' }) {
+                return null
+            }
+            return cleaned
+        }
+
         fun parseQueryParams(queryString: String?): Map<String, String> {
             if (queryString.isNullOrBlank()) return emptyMap()
             val result = linkedMapOf<String, String>()
@@ -133,10 +176,18 @@ internal class DebugApiServer(
             return serveWebAsset(method, uri)
         }
 
+        // 专用轻量探活端点：免鉴权、不暴露任何业务/配置信息，供 Vite 代理健康检查等使用
+        if (uri == "/api/debug/health" && (method == Method.GET || method == Method.HEAD)) {
+            val data = JSONObject().apply { put("alive", true) }
+            val result = ApiResult.ok(data)
+            return jsonResponse(result.status, result.body)
+        }
+
         if (!isAuthorized(session.headers, authToken)) {
+            val clientIp = resolveClientIp(session.remoteIpAddress, session.headers)
             LogManager.logWarn(
                 TAG,
-                "未授权访问调试 API: ${method.name} $uri from=${session.remoteIpAddress}",
+                "未授权访问调试 API: ${method.name} $uri from=$clientIp",
             )
             return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
         }

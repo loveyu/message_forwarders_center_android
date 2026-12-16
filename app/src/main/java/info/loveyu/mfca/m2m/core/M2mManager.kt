@@ -386,7 +386,7 @@ object M2mManager {
                 },
             )
         }
-        val activeName = resolveActiveCandidateName(candidates, selectionHistory)
+        val activeName = resolveActiveCandidateName(candidates, selectionHistory, enabled)
         val globalCoreState = M2mCoreManager.inspectCore(context)
         val normalizedRuntimeStatus = when {
             !enabled -> M2mRuntimeStatus.disabled
@@ -424,11 +424,13 @@ object M2mManager {
     private fun resolveActiveCandidateName(
         candidates: List<M2mCandidateState>,
         selectionHistory: List<String>,
+        enabled: Boolean,
     ): String? {
+        if (candidates.isEmpty()) return null
         val availableNames = candidates.filter { it.isAvailable }.map { it.config.name }.toSet()
         selectionHistory.firstOrNull { it in availableNames }?.let { return it }
         val fallback = candidates.firstOrNull { it.isAvailable }?.config?.name
-        if (fallback == null) {
+        if (fallback == null && enabled) {
             LogManager.logWarn("VPN", "No available candidate to resolve (candidates=${candidates.size}, available=${availableNames.size})")
         }
         return fallback
