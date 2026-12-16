@@ -39,10 +39,13 @@ import kotlinx.coroutines.CompletableDeferred
  */
 object OutputManager {
 
-    private val outputs = mutableMapOf<String, Output>()
+    @Volatile
+    private var outputs: Map<String, Output> = emptyMap()
     private var contextRef: WeakReference<Context>? = null
     private var outputPluginEngine: PluginEngine? = null
-    private val outputPluginDispatchers = mutableMapOf<String, OutputPluginDispatcher>()
+
+    @Volatile
+    private var outputPluginDispatchers: Map<String, OutputPluginDispatcher> = emptyMap()
 
     fun initialize(ctx: Context, config: AppConfig) {
         clear()
@@ -52,12 +55,15 @@ object OutputManager {
         val engine = createOutputPluginEngine(ctx, config)
         outputPluginEngine = engine
 
+        val newOutputs = linkedMapOf<String, Output>()
+        val newDispatchers = linkedMapOf<String, OutputPluginDispatcher>()
+
         // HTTP outputs
         config.outputs.http.forEach { httpConfig ->
             val ctx = contextRef?.get() ?: return
-            outputs[httpConfig.name] = HttpOutput(ctx, httpConfig.name, httpConfig)
+            newOutputs[httpConfig.name] = HttpOutput(ctx, httpConfig.name, httpConfig)
             createOutputDispatcher(httpConfig.name, httpConfig.plugins, engine)?.let {
-                outputPluginDispatchers[httpConfig.name] = it
+                newDispatchers[httpConfig.name] = it
             }
             LogManager.logDebug(
                 "OUTPUT",
@@ -69,9 +75,9 @@ object OutputManager {
         config.outputs.link.forEach { linkConfig ->
             if (linkConfig.linkIds.size <= 1) {
                 val output = createLinkOutput(linkConfig)
-                outputs[linkConfig.name] = output
+                newOutputs[linkConfig.name] = output
                 createOutputDispatcher(linkConfig.name, linkConfig.plugins, engine)?.let {
-                    outputPluginDispatchers[linkConfig.name] = it
+                    newDispatchers[linkConfig.name] = it
                 }
                 LogManager.logDebug("OUTPUT", "Registered ${linkConfig.role} output: ${linkConfig.name}")
             } else {
@@ -81,11 +87,11 @@ object OutputManager {
                         name = "${linkConfig.name}@${linkId}"
                     )
                     val subOutput = createLinkOutput(subConfig)
-                    outputs[subConfig.name] = subOutput
+                    newOutputs[subConfig.name] = subOutput
                     subOutput
                 }
                 val multiOutput = MultiOutput(linkConfig.name, subOutputs, queueRef = null)
-                outputs[linkConfig.name] = multiOutput
+                newOutputs[linkConfig.name] = multiOutput
                 LogManager.logDebug("OUTPUT", "Registered fan-out ${linkConfig.role} output: ${linkConfig.name} -> ${linkConfig.linkIds}")
             }
         }
@@ -93,9 +99,9 @@ object OutputManager {
         // Internal outputs
         config.outputs.internal.forEach { internalConfig ->
             val output = createInternalOutput(internalConfig)
-            outputs[internalConfig.name] = output
+            newOutputs[internalConfig.name] = output
             createOutputDispatcher(internalConfig.name, internalConfig.plugins, engine)?.let {
-                outputPluginDispatchers[internalConfig.name] = it
+                newDispatchers[internalConfig.name] = it
             }
             LogManager.logDebug(
                 "OUTPUT",
@@ -103,6 +109,8 @@ object OutputManager {
             )
         }
 
+        outputs = newOutputs
+        outputPluginDispatchers = newDispatchers
         setupQueueConsumers(config)
     }
 
@@ -161,10 +169,10 @@ object OutputManager {
         outputPluginDispatchers[name]
 
     fun clear() {
+        outputPluginDispatchers = emptyMap()
+        outputs = emptyMap()
         outputPluginEngine?.unloadAll()
         outputPluginEngine = null
-        outputPluginDispatchers.clear()
-        outputs.clear()
     }
 
     fun getAllOutputs(): Map<String, Output> = outputs.toMap()

@@ -10,7 +10,8 @@ import java.lang.ref.WeakReference
  */
 object QueueManager {
 
-    private val queues = mutableMapOf<String, Queue>()
+    @Volatile
+    private var queues: Map<String, Queue> = emptyMap()
     private var contextRef: WeakReference<Context>? = null
 
     fun initialize(ctx: Context, config: AppConfig) {
@@ -18,6 +19,7 @@ object QueueManager {
         contextRef = WeakReference(ctx.applicationContext)
 
         val registeredNames = mutableSetOf<String>()
+        val newQueues = linkedMapOf<String, Queue>()
 
         // Initialize memory queues
         config.queues.memory.forEach { (name, memoryConfig) ->
@@ -25,7 +27,7 @@ object QueueManager {
                 LogManager.logError("QUEUE", "Duplicate queue name: '$name' (memory), ignoring")
                 return@forEach
             }
-            queues[name] = MemoryQueue(name, memoryConfig)
+            newQueues[name] = MemoryQueue(name, memoryConfig)
             LogManager.logDebug("QUEUE", "Registered memory queue: $name (capacity: ${memoryConfig.capacity})")
         }
 
@@ -37,9 +39,10 @@ object QueueManager {
             }
             val ctx = contextRef?.get() ?: return@forEach
             val queue = SqliteQueue(ctx, name, sqliteConfig)
-            queues[name] = queue
+            newQueues[name] = queue
             LogManager.logDebug("QUEUE", "Registered SQLite queue: $name (path: ${sqliteConfig.path})")
         }
+        queues = newQueues
     }
 
     fun getQueue(name: String): Queue? = queues[name]
@@ -64,7 +67,11 @@ object QueueManager {
     }
 
     fun stopAll() {
-        queues.values.forEach { queue ->
+        stopQueues(queues)
+    }
+
+    private fun stopQueues(targetQueues: Map<String, Queue>) {
+        targetQueues.values.forEach { queue ->
             try {
                 queue.stop()
             } catch (e: Exception) {
@@ -74,8 +81,9 @@ object QueueManager {
     }
 
     fun clear() {
-        stopAll()
-        queues.clear()
+        val oldQueues = queues
+        queues = emptyMap()
+        stopQueues(oldQueues)
     }
 
     /**

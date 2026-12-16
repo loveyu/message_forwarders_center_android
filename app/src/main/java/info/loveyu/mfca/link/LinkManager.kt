@@ -20,8 +20,11 @@ import kotlinx.coroutines.flow.StateFlow
  */
 object LinkManager {
 
-    private val links = mutableMapOf<String, Link>()
-    private val configs = mutableMapOf<String, LinkConfig>()
+    @Volatile
+    private var links: Map<String, Link> = emptyMap()
+
+    @Volatile
+    private var configs: Map<String, LinkConfig> = emptyMap()
     private var applicationContext: Context? = null
 
     @Volatile
@@ -60,27 +63,30 @@ object LinkManager {
         clear()
         val ctx = applicationContext ?: return
         LogManager.logDebug("LINK", "Initializing LinkManager with ${config.links.size} links")
+        val newConfigs = linkedMapOf<String, LinkConfig>()
+        val newLinks = linkedMapOf<String, Link>()
         config.links.forEach { linkConfig ->
             // HTTP links are managed by SharedHttpInput in InputManager, skip them here
             val type = LinkType.fromDsn(linkConfig.dsn)
             if (type == LinkType.http) {
-                configs[linkConfig.id] = linkConfig
+                newConfigs[linkConfig.id] = linkConfig
                 LogManager.logDebug("LINK", "Skipped HTTP link: ${linkConfig.id} (managed by SharedHttpInput)")
                 return@forEach
             }
-            configs[linkConfig.id] = linkConfig
+            newConfigs[linkConfig.id] = linkConfig
             val link = createLink(linkConfig)
-            val ctx = applicationContext!!
             link.maxFailureCallback = { LinkNotificationHelper.showLinkError(ctx, link.id, notifiedErrorLinks) }
             link.recoveredCallback = { LinkNotificationHelper.showLinkRecovered(ctx, link.id, notifiedErrorLinks) }
-            links[linkConfig.id] = link
+            newLinks[linkConfig.id] = link
             LogManager.logDebug("LINK", "Registered link: ${linkConfig.id} (${LinkType.fromDsn(linkConfig.dsn)})")
         }
+        configs = newConfigs
+        links = newLinks
 
         // Start network monitoring (updateNetworkType won't trigger connections until initialized=true)
         startNetworkMonitoring()
         initialized = true
-        LogManager.logDebug("LINK", "LinkManager initialized: ${links.size} active links")
+        LogManager.logDebug("LINK", "LinkManager initialized: ${newLinks.size} active links")
     }
 
     /**
@@ -144,8 +150,10 @@ object LinkManager {
         val ctx = applicationContext ?: return
         if (!networkMonitor.isNetworkAvailable) return
 
-        links.values.forEach { link ->
-            val config = configs[link.id] ?: return@forEach
+        val currentLinks = links
+        val currentConfigs = configs
+        currentLinks.values.forEach { link ->
+            val config = currentConfigs[link.id] ?: return@forEach
 
             // Check network conditions (when/deny)
             if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
@@ -205,8 +213,10 @@ object LinkManager {
 
     fun connectAll() {
         val ctx = applicationContext ?: return
-        links.values.forEach { link ->
-            val config = configs[link.id] ?: return@forEach
+        val currentLinks = links
+        val currentConfigs = configs
+        currentLinks.values.forEach { link ->
+            val config = currentConfigs[link.id] ?: return@forEach
 
             // Check if link should be enabled based on when/deny conditions
             if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
@@ -237,8 +247,10 @@ object LinkManager {
             return
         }
 
-        links.values.forEach { link ->
-            val config = configs[link.id] ?: return@forEach
+        val currentLinks = links
+        val currentConfigs = configs
+        currentLinks.values.forEach { link ->
+            val config = currentConfigs[link.id] ?: return@forEach
 
             // Skip if auto-reconnect is disabled
             if (!link.shouldAutoReconnect()) return@forEach
@@ -265,7 +277,11 @@ object LinkManager {
     }
 
     fun disconnectAll() {
-        links.values.forEach { link ->
+        disconnectLinks(links)
+    }
+
+    private fun disconnectLinks(targetLinks: Map<String, Link>) {
+        targetLinks.values.forEach { link ->
             try {
                 link.disconnect()
             } catch (e: Exception) {
@@ -289,11 +305,12 @@ object LinkManager {
     fun clear() {
         initialized = false
         unregisterNetworkCallback()
-        disconnectAll()
+        val oldLinks = links
+        links = emptyMap()
+        configs = emptyMap()
+        disconnectLinks(oldLinks)
         val ctx = applicationContext
         if (ctx != null) LinkNotificationHelper.cancelAll(ctx, notifiedErrorLinks)
-        links.clear()
-        configs.clear()
     }
 
     private fun unregisterNetworkCallback() {
@@ -321,10 +338,7 @@ object LinkManager {
      * 获取所有 HTTP 类型的 link 配置（由 SharedHttpInput 管理，不创建 Link 对象）
      */
     fun getHttpLinkConfigs(): Map<String, LinkConfig> {
-        return configs.filter { (id, _) ->
-            val type = LinkType.fromDsn(configs[id]?.dsn)
-            type == LinkType.http
-        }
+        return configs.filterValues { LinkType.fromDsn(it.dsn) == LinkType.http }
     }
 
     fun getLinkState(id: String): LinkState {

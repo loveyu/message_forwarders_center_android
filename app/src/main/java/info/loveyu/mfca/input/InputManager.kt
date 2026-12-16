@@ -46,8 +46,11 @@ object InputManager {
         val config: InputSourceConfig
     )
 
-    private val entries = mutableListOf<InputEntry>()
-    private val linkInputConfigs = mutableListOf<LinkInputConfig>()
+    @Volatile
+    private var entries: List<InputEntry> = emptyList()
+
+    @Volatile
+    private var linkInputConfigs: List<LinkInputConfig> = emptyList()
     private var globalMessageListener: ((InputMessage) -> Unit)? = null
     private var applicationContext: Context? = null
     private var inputPluginEngine: PluginEngine? = null
@@ -74,7 +77,8 @@ object InputManager {
     fun initialize(config: AppConfig, messageHandler: (InputMessage) -> Unit) {
         clear()
         globalMessageListener = messageHandler
-        linkInputConfigs.addAll(config.inputs.link)
+        val newEntries = mutableListOf<InputEntry>()
+        val newLinkInputConfigs = config.inputs.link.toList()
         LogManager.logDebug(
             "INPUT",
             "Initializing InputManager with ${config.inputs.http.size} HTTP inputs, ${config.inputs.link.size} link inputs, ${config.inputs.udp2raw.size} udp2raw inputs",
@@ -108,7 +112,7 @@ object InputManager {
         standaloneInputs.forEach { httpConfig ->
             val input = HttpInput(httpConfig)
             input.setPluginDispatcher(createInputDispatcher(inputPluginEngine, httpConfig.plugins))
-            entries.add(InputEntry(
+            newEntries.add(InputEntry(
                 input = input,
                 config = InputSourceConfig(
                     name = httpConfig.name,
@@ -140,7 +144,7 @@ object InputManager {
                 virtualInput.setPluginDispatcher(createInputDispatcher(inputPluginEngine, httpConfig.plugins))
                 sharedInput.addVirtualInput(virtualInput)
 
-                entries.add(InputEntry(
+                newEntries.add(InputEntry(
                     input = virtualInput,
                     config = InputSourceConfig(
                         name = httpConfig.name,
@@ -155,7 +159,7 @@ object InputManager {
                 LogManager.logDebug("INPUT", "Registered shared HTTP input: ${httpConfig.name} (link: $linkId)")
             }
 
-            entries.add(InputEntry(
+            newEntries.add(InputEntry(
                 input = sharedInput,
                 config = InputSourceConfig(
                     name = sharedInput.inputName,
@@ -176,7 +180,7 @@ object InputManager {
             ids.forEach { linkId ->
                 val perLinkConfig = linkConfig.copy(linkIds = listOf(linkId))
                 val input = createLinkInput(perLinkConfig, config.links)
-                entries.add(InputEntry(
+                newEntries.add(InputEntry(
                     input = input,
                     config = InputSourceConfig(
                         name = linkConfig.name,
@@ -198,9 +202,11 @@ object InputManager {
             }
         }
 
-        registerUdp2RawInputs(config.inputs.udp2raw, config.plugin.udp2rawCore)
+        registerUdp2RawInputs(config.inputs.udp2raw, config.plugin.udp2rawCore, newEntries)
 
-        LogManager.logDebug("INPUT", "InputManager initialized: ${entries.size} inputs registered")
+        linkInputConfigs = newLinkInputConfigs
+        entries = newEntries.toList()
+        LogManager.logDebug("INPUT", "InputManager initialized: ${newEntries.size} inputs registered")
     }
 
     private fun createInputPluginEngine(ctx: Context, config: AppConfig): PluginEngine {
@@ -365,7 +371,11 @@ object InputManager {
     }
 
     fun stopAll() {
-        entries.forEach { entry ->
+        stopEntries(entries)
+    }
+
+    private fun stopEntries(targetEntries: List<InputEntry>) {
+        targetEntries.forEach { entry ->
             try {
                 entry.input.stop()
             } catch (e: Exception) {
@@ -411,12 +421,13 @@ object InputManager {
     }
 
     fun clear() {
-        stopAll()
+        val oldEntries = entries
+        entries = emptyList()
+        linkInputConfigs = emptyList()
+        globalMessageListener = null
+        stopEntries(oldEntries)
         inputPluginEngine?.unloadAll()
         inputPluginEngine = null
-        entries.clear()
-        linkInputConfigs.clear()
-        globalMessageListener = null
     }
 
     fun getInput(name: String, linkId: String? = null): InputSource? =
@@ -474,7 +485,11 @@ object InputManager {
         }
     }
 
-    private fun registerUdp2RawInputs(configs: List<Udp2RawInputConfig>, pluginUrl: String?) {
+    private fun registerUdp2RawInputs(
+        configs: List<Udp2RawInputConfig>,
+        pluginUrl: String?,
+        targetEntries: MutableList<InputEntry>,
+    ) {
         val ctx = applicationContext
         if (configs.isNotEmpty() && ctx == null) {
             LogManager.logError("INPUT", "Skipping udp2raw inputs: application context not set")
@@ -482,7 +497,7 @@ object InputManager {
         }
         configs.forEach { udp2rawConfig ->
             val input = Udp2RawInput(requireNotNull(ctx), udp2rawConfig, pluginUrl)
-            entries.add(
+            targetEntries.add(
                 InputEntry(
                     input = input,
                     config =
