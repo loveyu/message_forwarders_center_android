@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useSearchParams } from "react-router"
 import { App as AntdApp, Button, Card, Input, Select, Space, Switch, Tabs, Tag, Typography } from "antd"
 import {
   ClearOutlined,
@@ -23,6 +24,7 @@ const MAX_CLIENT_LOGS = 1_500
 
 export default function LogsPage() {
   const { message } = AntdApp.useApp()
+  const [searchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
 
   const [items, setItems] = useState<LogItem[]>([])
@@ -32,8 +34,8 @@ export default function LogsPage() {
   const [polling, setPolling] = useState(true)
   const [autoScroll, setAutoScroll] = useState(true)
   const [minLevel, setMinLevel] = useState<string | undefined>(undefined)
-  const [tagFilter, setTagFilter] = useState("")
-  const [keyword, setKeyword] = useState("")
+  const [tagFilter, setTagFilter] = useState(() => searchParams.get("tag") || "")
+  const [keyword, setKeyword] = useState(() => searchParams.get("q") || "")
   const [loading, setLoading] = useState(false)
 
   const lastIdRef = useRef<number>(0)

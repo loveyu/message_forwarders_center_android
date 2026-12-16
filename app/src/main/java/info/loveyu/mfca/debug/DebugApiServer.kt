@@ -157,6 +157,7 @@ internal class DebugApiServer(
     private val pluginHandlers = DebugApiPluginHandlers(context.applicationContext)
     private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
     private val notificationHandlers = DebugApiNotificationHandlers(context.applicationContext)
+    private val traceHandlers = DebugApiTraceHandlers(context.applicationContext)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -267,6 +268,12 @@ internal class DebugApiServer(
                 notificationHandlers.handleListCapturedNotifications(query)
             uri == "/api/debug/notifications/captured/delete" && method == Method.POST ->
                 notificationHandlers.handleDeleteCapturedNotifications(body)
+            uri == "/api/debug/traces" && method == Method.GET ->
+                traceHandlers.handleListTraces(query)
+            uri == "/api/debug/traces/detail" && method == Method.GET ->
+                traceHandlers.handleGetTraceDetail(query)
+            uri == "/api/debug/traces/delete" && method == Method.POST ->
+                traceHandlers.handleDeleteTraces(body)
             uri == "/api/debug/log-level" && method == Method.POST ->
                 handlers.handleSetLogLevel(query, body)
             uri == "/api/debug/config" && method == Method.GET -> controlHandlers.handleGetConfig()

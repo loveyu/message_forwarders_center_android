@@ -129,6 +129,7 @@ object DebugApiManager {
      */
     fun init(context: Context) {
         val ctx = context.applicationContext
+        RuleTraceRecorder.init(ctx)
         synchronized(lock) {
             appContext = ctx
             val prefs = Preferences(ctx)
@@ -163,6 +164,7 @@ object DebugApiManager {
     /** 开启调试 API，默认 1 小时后自动关闭。 */
     fun enable(context: Context, durationMs: Long = DEFAULT_DURATION_MS): Result<DebugApiState> {
         val ctx = context.applicationContext
+        RuleTraceRecorder.init(ctx)
         synchronized(lock) {
             appContext = ctx
             return startInternal(ctx, durationMs)

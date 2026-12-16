@@ -2,11 +2,17 @@ package info.loveyu.mfca.pipeline.core
 
 import info.loveyu.mfca.output.FanOut
 import info.loveyu.mfca.output.Output
-import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.output.plugin.OutputPluginDispatcher
 import info.loveyu.mfca.queue.QueueItem
 import info.loveyu.mfca.queue.QueueManager
 import info.loveyu.mfca.util.LogManager
+
+/** 输出分发即时结果（供实时调用链与演练追踪复用）。 */
+internal data class OutputDispatchOutcome(
+    val status: String,
+    val reason: String? = null,
+    val queueName: String? = null,
+)
 
 internal class RuleEngineOutputDispatcher(
     private val dispatcherLookup: ((String) -> OutputPluginDispatcher?)? = null,
@@ -19,8 +25,9 @@ internal class RuleEngineOutputDispatcher(
         ruleName: String,
         source: String,
         onForwarded: (() -> Unit)?,
-        isDeadLetter: Boolean = false
-    ) {
+        isDeadLetter: Boolean = false,
+        onAsyncSendResult: ((Boolean, Long) -> Unit)? = null,
+    ): OutputDispatchOutcome {
         // ★ Output plugin intercept
         val pluginDispatcher = dispatcherLookup?.invoke(outputName)
         val (data, headers) = if (pluginDispatcher != null) {
@@ -33,7 +40,10 @@ internal class RuleEngineOutputDispatcher(
                 source = source,
             ) ?: run {
                 LogManager.logDebug("RULE", "Rule [$ruleName] -> $outputName: dropped by output plugin")
-                return
+                return OutputDispatchOutcome(
+                    status = "dropped_by_plugin",
+                    reason = "被输出插件拦截丢弃",
+                )
             }
         } else outData to outHeaders
 
@@ -42,6 +52,9 @@ internal class RuleEngineOutputDispatcher(
         if (output is FanOut && queueRef == null) {
             val subTargets = output.subTargets()
             if (subTargets.any { it.queueRef != null && !isDeadLetter }) {
+                var enqueued = 0
+                var failed = 0
+                var directSent = 0
                 subTargets.forEach { subTarget ->
                     val subQueueRef = if (isDeadLetter) null else subTarget.queueRef
                     if (subQueueRef != null) {
@@ -55,15 +68,19 @@ internal class RuleEngineOutputDispatcher(
                                 isDeadLetter = isDeadLetter
                             )
                             if (queue.enqueue(queueItem)) {
+                                enqueued++
                                 LogManager.logDebug("RULE", "Rule [$ruleName] -> ${subTarget.name}: enqueued to ${subQueueRef.name}")
                                 onForwarded?.invoke()
                             } else {
+                                failed++
                                 LogManager.logWarn("RULE", "Rule [$ruleName] -> ${subTarget.name}: failed to enqueue to ${subQueueRef.name}")
                             }
                         } else {
+                            failed++
                             LogManager.logWarn("RULE", "Rule [$ruleName] -> ${subTarget.name}: queue not found: ${subQueueRef.name}")
                         }
                     } else {
+                        directSent++
                         val item = QueueItem(
                             data = data,
                             metadata = mapOf("rule" to ruleName, "source" to source, "outputName" to subTarget.name),
@@ -80,7 +97,14 @@ internal class RuleEngineOutputDispatcher(
                         }
                     }
                 }
-                return
+                return when {
+                    failed > 0 && enqueued == 0 && directSent == 0 ->
+                        OutputDispatchOutcome("enqueue_failed", "扇出队列入队失败 ($failed/${subTargets.size})")
+                    enqueued > 0 ->
+                        OutputDispatchOutcome("enqueued", "扇出分发: 入队 $enqueued, 直发 $directSent, 失败 $failed")
+                    else ->
+                        OutputDispatchOutcome("dispatched", "扇出直发 $directSent 项")
+                }
             }
         }
 
@@ -94,14 +118,25 @@ internal class RuleEngineOutputDispatcher(
                     nextAttemptAt = System.currentTimeMillis() + queueRef.delay.millis,
                     isDeadLetter = isDeadLetter
                 )
-                if (queue.enqueue(queueItem)) {
+                return if (queue.enqueue(queueItem)) {
                     LogManager.logDebug("RULE", "Rule [$ruleName] -> $outputName: enqueued to ${queueRef.name}")
                     onForwarded?.invoke()
+                    OutputDispatchOutcome(status = "enqueued", queueName = queueRef.name)
                 } else {
                     LogManager.logWarn("RULE", "Rule [$ruleName] -> $outputName: failed to enqueue to ${queueRef.name}")
+                    OutputDispatchOutcome(
+                        status = "enqueue_failed",
+                        reason = "队列入队失败: ${queueRef.name}",
+                        queueName = queueRef.name,
+                    )
                 }
             } else {
                 LogManager.logWarn("RULE", "Rule [$ruleName] -> $outputName: queue not found: ${queueRef.name}")
+                return OutputDispatchOutcome(
+                    status = "queue_not_found",
+                    reason = "队列未找到: ${queueRef.name}",
+                    queueName = queueRef.name,
+                )
             }
         } else {
             val item = QueueItem(
@@ -110,14 +145,18 @@ internal class RuleEngineOutputDispatcher(
                 headers = headers,
                 isDeadLetter = isDeadLetter
             )
+            val sendStartNs = System.nanoTime()
             output.send(item) { success ->
+                val sendElapsedMs = ((System.nanoTime() - sendStartNs) / 1_000_000L).coerceAtLeast(0L)
                 if (success) {
                     LogManager.logDebug("RULE", "Rule [$ruleName] -> $outputName: OK")
                     onForwarded?.invoke()
                 } else {
                     LogManager.logWarn("RULE", "Rule [$ruleName] -> $outputName: FAILED")
                 }
+                onAsyncSendResult?.invoke(success, sendElapsedMs)
             }
+            return OutputDispatchOutcome(status = "dispatching")
         }
     }
 }

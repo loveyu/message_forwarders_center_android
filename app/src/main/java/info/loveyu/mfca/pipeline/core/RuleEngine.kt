@@ -1,38 +1,34 @@
 package info.loveyu.mfca.pipeline.core
 
 import android.content.Context
-import info.loveyu.mfca.pipeline.enrich.Enricher
-import info.loveyu.mfca.pipeline.enrich.GotifyIconEnricher
-import info.loveyu.mfca.pipeline.enrich.IconUploadEnricher
-import info.loveyu.mfca.pipeline.expression.*
 import android.provider.Settings
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.models.CallConfig
 import info.loveyu.mfca.config.models.RuleConfig
+import info.loveyu.mfca.debug.RuleTraceRecord
+import info.loveyu.mfca.debug.RuleTraceRecorder
 import info.loveyu.mfca.input.InputMessage
-import info.loveyu.mfca.output.Output
 import info.loveyu.mfca.output.OutputManager
-import info.loveyu.mfca.output.OutputType
-import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.pipeline.enrich.Enricher
+import info.loveyu.mfca.pipeline.enrich.GotifyIconEnricher
+import info.loveyu.mfca.pipeline.enrich.IconUploadEnricher
+import info.loveyu.mfca.pipeline.expression.*
 import info.loveyu.mfca.util.LogManager
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 class RuleEngine(
     private val config: AppConfig,
     private val context: Context? = null,
-    internal val onForwarded: (() -> Unit)? = null
+    internal val onForwarded: (() -> Unit)? = null,
 ) {
     private val rules = mutableMapOf<String, RuleConfig>()
     private val inputRulesMap = ConcurrentHashMap<String, MutableList<RuleConfig>>()
@@ -54,21 +50,19 @@ class RuleEngine(
     }
 
     internal val callHandler = RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine)
-    internal val outputDispatcher = RuleEngineOutputDispatcher(
-        dispatcherLookup = { name -> info.loveyu.mfca.output.OutputManager.getOutputPluginDispatcher(name) }
-    )
+    internal val outputDispatcher =
+        RuleEngineOutputDispatcher(
+            dispatcherLookup = { name -> OutputManager.getOutputPluginDispatcher(name) },
+        )
 
     init {
         config.rules.forEach { rule ->
             rules[rule.name] = rule
-            val fromValues = rule.froms
-            fromValues.forEach { from ->
+            rule.froms.forEach { from ->
                 inputRulesMap.getOrPut(from) { mutableListOf() }.add(rule)
             }
         }
-        config.calls.forEach { call ->
-            callConfigs[call.name] = call
-        }
+        config.calls.forEach { call -> callConfigs[call.name] = call }
 
         val gotifyIconEnricher = GotifyIconEnricher(context)
         enrichers[gotifyIconEnricher.type] = gotifyIconEnricher
@@ -86,16 +80,17 @@ class RuleEngine(
                 "clipboardNew",
                 RawDataFunction("clipboardNew") { data, args ->
                     val seconds = args.getOrNull(0)
-                    val maxAgeMs = when (seconds) {
-                        is Long -> seconds * 1000L
-                        is Double -> (seconds * 1000).toLong()
-                        is String -> seconds.toLongOrNull()?.times(1000L) ?: 10_000L
-                        else -> 10_000L
-                    }
+                    val maxAgeMs =
+                        when (seconds) {
+                            is Long -> seconds * 1000L
+                            is Double -> (seconds * 1000).toLong()
+                            is String -> seconds.toLongOrNull()?.times(1000L) ?: 10_000L
+                            else -> 10_000L
+                        }
                     val text = String(data)
                     val sec = expressionEngine.clipboardUpdateBeforeFn?.invoke(text) ?: -1L
                     sec < 0 || sec * 1000 > maxAgeMs
-                }
+                },
             )
 
             expressionEngine.deviceIdValue =
@@ -122,16 +117,26 @@ class RuleEngine(
         val matchingRules = inputRulesMap[inputMessage.source]
         if (matchingRules == null) {
             LogManager.logDebug("RULE", "No rules for source=${inputMessage.source}")
+            RuleTraceRecorder.recordShortCircuit(
+                inputMessage = inputMessage,
+                status = RuleTraceRecord.STATUS_NO_RULE,
+                stage = "rule_match",
+                summary = "未匹配到任何规则 (source=${inputMessage.source})",
+            )
             return
         }
         LogManager.logDebug("RULE", "Source ${inputMessage.source} matched ${matchingRules.size} rules")
+        val traceSession = RuleTraceRecorder.startSession(inputMessage, matchingRules.size)
 
-        matchingRules.forEach { rule ->
+        matchingRules.forEachIndexed { ruleIndex, rule ->
+            val collector = traceSession?.let { RuleLiveTraceCollector(it, ruleIndex, rule.name) }
             scope.launch {
                 try {
-                    processRule(rule, inputMessage)
+                    executeRulePipeline(rule, inputMessage, collector)
+                    collector?.finishRule()
                 } catch (e: Exception) {
                     LogManager.logError("RULE", "Error processing rule ${rule.name}: ${e.message}")
+                    collector?.finishRule(e.message ?: e::class.java.simpleName)
                     handleError(rule, inputMessage, e)
                 }
             }
@@ -143,7 +148,7 @@ class RuleEngine(
 
         matchingRules.forEach { rule ->
             try {
-                processRuleSync(rule, inputMessage)
+                executeRulePipelineSync(rule, inputMessage, collector = null)
             } catch (e: Exception) {
                 LogManager.logError("RULE", "Error processing rule ${rule.name}: ${e.message}")
                 handleError(rule, inputMessage, e)
@@ -162,285 +167,23 @@ class RuleEngine(
             RuleConfig(
                 name = "_deadLetter",
                 froms = listOf(message.source),
-                pipeline = dlConfig.pipeline
+                pipeline = dlConfig.pipeline,
             )
 
         LogManager.logDebug("RULE", "Processing dead letter message from=${message.source}")
+        val traceSession =
+            RuleTraceRecorder.startSession(
+                inputMessage = message,
+                expectedRuleCount = 1,
+                triggerType = RuleTraceRecord.TRIGGER_DEAD_LETTER,
+            )
+        val collector = traceSession?.let { RuleLiveTraceCollector(it, 0, syntheticRule.name) }
         try {
-            processRuleSync(syntheticRule, message)
+            executeRulePipelineSync(syntheticRule, message, collector)
+            collector?.finishRule()
         } catch (e: Exception) {
             LogManager.logWarn("RULE", "Dead letter pipeline error: ${e.message}")
-        }
-    }
-
-    private suspend fun processRule(rule: RuleConfig, inputMessage: InputMessage) {
-        LogManager.logDebug("RULE", "Processing rule: ${rule.name} (${rule.pipeline.size} steps)")
-
-        var currentData = inputMessage.data
-        var currentHeaders = inputMessage.headers
-        var currentJson: JSONObject? = parseJson(currentData)
-
-        for (step in rule.pipeline) {
-            val transform = step.transform
-            var skipStep = false
-
-            if (!skipStep && transform?.call != null) {
-                try {
-                    val (newData, newHeaders) =
-                        callHandler.executeCallSteps(
-                            transform.call,
-                            currentData,
-                            currentHeaders,
-                            buildRuleContext(rule.name, inputMessage.copy(headers = currentHeaders)),
-                            rule.name,
-                        )
-                    if (newData !== currentData) {
-                        currentData = newData
-                        currentJson = parseJson(currentData)
-                    }
-                    currentHeaders = newHeaders
-                } catch (e: Exception) {
-                    LogManager.logWarn("RULE", "Rule [${rule.name}] call steps failed: ${e.message}")
-                }
-            }
-
-            if (transform?.decode != null) {
-                val decoded = expressionEngine.evaluateDecodePipeline(transform.decode!!, currentData)
-                if (decoded != null) {
-                    currentData = decoded
-                    currentJson = parseJson(currentData)
-                } else {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] decode [${transform.decode}] -> null, SKIPPED")
-                    skipStep = true
-                }
-            }
-
-            if (!skipStep && transform?.detect != null) {
-                if (!detectMedia(currentData, transform.detect)) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] detect [${transform.detect}] -> SKIPPED")
-                    skipStep = true
-                } else if (LogManager.isDebugEnabled()) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] detect [${transform.detect}] -> PASS, dataLen=${currentData.size}")
-                }
-            }
-
-            if (!skipStep && transform?.enrich != null) {
-                try {
-                    val enriched = applyEnrich(transform.enrich, currentData, currentJson, enrichers)
-                    if (enriched != null) {
-                        currentData = enriched
-                        currentJson = parseJson(currentData)
-                        if (LogManager.isDebugEnabled()) {
-                            LogManager.logDebug("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
-                        }
-                    }
-                } catch (e: Exception) {
-                    LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] failed: ${e.message}")
-                }
-            }
-
-            if (!skipStep && transform?.filter != null) {
-                val passed = withContext(Dispatchers.Default) {
-                    expressionEngine.executeTwoPhaseFilter(transform.filter!!, currentJson, currentData, currentHeaders)
-                }
-                if (!passed) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> REJECTED")
-                    skipStep = true
-                } else {
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> PASS, json=${truncateForLog(currentJson?.toString())}, data=${truncateForLog(String(currentData))}")
-                    }
-                    if (transform.filter!!.contains("clipboardUpdateBefore")) {
-                        ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
-                    }
-                }
-            }
-
-            if (!skipStep && transform != null) {
-                val msgForTransform = inputMessage.copy(headers = currentHeaders)
-                val transformed = applyTransform(transform, currentData, currentJson, msgForTransform, expressionEngine, rule.name)
-                if (transformed == null) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] extract [${transform.extract}] -> null, SKIPPED")
-                    skipStep = true
-                } else if (transformed !== currentData) {
-                    currentData = transformed
-                    currentJson = parseJson(currentData)
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
-                    }
-                } else {
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> unchanged")
-                    }
-                }
-            }
-
-            if (skipStep) {
-                if (transform?.breakOnReject == true) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] breakOnReject: breaking pipeline")
-                    break
-                }
-                continue
-            }
-
-            step.to.forEach { outputName ->
-                val output = OutputManager.getOutput(outputName)
-                if (output != null) {
-                    if (!ForwardService.isForwardingEnabled && output.type != OutputType.internal) {
-                        LogManager.logDebug("RULE", "转发已暂停, 跳过输出: $outputName")
-                        return@forEach
-                    }
-                    if (!output.isAvailable()) {
-                        LogManager.logInfo("RULE", "Rule [${rule.name}] output -> $outputName: SKIPPED, output unavailable")
-                        return@forEach
-                    }
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] output -> $outputName: sending, dataLen=${currentData.size}, headers=${truncateForLog(currentHeaders.toString())}")
-                    }
-                    val effectiveMsg = inputMessage.copy(headers = currentHeaders)
-                    val ruleCtx = buildRuleContext(rule.name, effectiveMsg)
-                    val (outData, outHeaders) =
-                        applyOutputFormat(expressionEngine, output, currentData, currentHeaders, ruleCtx)
-                    outputDispatcher.dispatchToOutput(output, outputName, outData, outHeaders, rule.name, inputMessage.source, onForwarded, inputMessage.isDeadLetter)
-                } else {
-                    LogManager.logWarn("RULE", "Rule [${rule.name}] output not found: $outputName")
-                }
-            }
-        }
-    }
-
-    private fun processRuleSync(rule: RuleConfig, inputMessage: InputMessage) {
-        LogManager.logDebug("RULE", "Processing rule (sync): ${rule.name} (${rule.pipeline.size} steps)")
-
-        var currentData = inputMessage.data
-        var currentHeaders = inputMessage.headers
-        var currentJson: JSONObject? = parseJson(currentData)
-
-        for (step in rule.pipeline) {
-            val transform = step.transform
-            var skipStep = false
-
-            if (!skipStep && transform?.call != null) {
-                try {
-                    val (newData, newHeaders) =
-                        callHandler.executeCallStepsSync(
-                            transform.call,
-                            currentData,
-                            currentHeaders,
-                            buildRuleContext(rule.name, inputMessage.copy(headers = currentHeaders)),
-                            rule.name,
-                        )
-                    if (newData !== currentData) {
-                        currentData = newData
-                        currentJson = parseJson(currentData)
-                    }
-                    currentHeaders = newHeaders
-                } catch (e: Exception) {
-                    LogManager.logWarn("RULE", "Rule [${rule.name}] call steps failed: ${e.message}")
-                }
-            }
-
-            if (transform?.decode != null) {
-                val decoded = expressionEngine.evaluateDecodePipeline(transform.decode!!, currentData)
-                if (decoded != null) {
-                    currentData = decoded
-                    currentJson = parseJson(currentData)
-                } else {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] decode [${transform.decode}] -> null, SKIPPED")
-                    skipStep = true
-                }
-            }
-
-            if (!skipStep && transform?.detect != null) {
-                if (!detectMedia(currentData, transform.detect)) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] detect [${transform.detect}] -> SKIPPED")
-                    skipStep = true
-                } else if (LogManager.isDebugEnabled()) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] detect [${transform.detect}] -> PASS, dataLen=${currentData.size}")
-                }
-            }
-
-            if (!skipStep && transform?.enrich != null) {
-                try {
-                    val enriched = kotlinx.coroutines.runBlocking {
-                        applyEnrich(transform.enrich, currentData, currentJson, enrichers)
-                    }
-                    if (enriched != null) {
-                        currentData = enriched
-                        currentJson = parseJson(currentData)
-                        if (LogManager.isDebugEnabled()) {
-                            LogManager.logDebug("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
-                        }
-                    }
-                } catch (e: Exception) {
-                    LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] failed: ${e.message}")
-                }
-            }
-
-            if (!skipStep && transform?.filter != null) {
-                if (!expressionEngine.executeTwoPhaseFilter(transform.filter!!, currentJson, currentData, currentHeaders)) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> REJECTED")
-                    skipStep = true
-                } else {
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> PASS, json=${truncateForLog(currentJson?.toString())}, data=${truncateForLog(String(currentData))}")
-                    }
-                    if (transform.filter!!.contains("clipboardUpdateBefore")) {
-                        ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
-                    }
-                }
-            }
-
-            if (!skipStep && transform != null) {
-                val msgForTransform = inputMessage.copy(headers = currentHeaders)
-                val transformed = applyTransform(transform, currentData, currentJson, msgForTransform, expressionEngine, rule.name)
-                if (transformed == null) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] extract [${transform.extract}] -> null, SKIPPED")
-                    skipStep = true
-                } else if (transformed !== currentData) {
-                    currentData = transformed
-                    currentJson = parseJson(currentData)
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
-                    }
-                } else {
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> unchanged")
-                    }
-                }
-            }
-
-            if (skipStep) {
-                if (transform?.breakOnReject == true) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] breakOnReject: breaking pipeline")
-                    break
-                }
-                continue
-            }
-
-            step.to.forEach { outputName ->
-                val output = OutputManager.getOutput(outputName)
-                if (output != null) {
-                    if (!ForwardService.isForwardingEnabled && output.type != OutputType.internal) {
-                        LogManager.logDebug("RULE", "转发已暂停, 跳过输出: $outputName")
-                        return@forEach
-                    }
-                    if (!output.isAvailable()) {
-                        LogManager.logInfo("RULE", "Rule [${rule.name}] output -> $outputName: SKIPPED, output unavailable")
-                        return@forEach
-                    }
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] output -> $outputName: sending, dataLen=${currentData.size}, headers=${truncateForLog(currentHeaders.toString())}")
-                    }
-                    val effectiveMsg = inputMessage.copy(headers = currentHeaders)
-                    val ruleCtx = buildRuleContext(rule.name, effectiveMsg)
-                    val (outData, outHeaders) =
-                        applyOutputFormat(expressionEngine, output, currentData, currentHeaders, ruleCtx)
-                    outputDispatcher.dispatchToOutput(output, outputName, outData, outHeaders, rule.name, inputMessage.source, onForwarded, inputMessage.isDeadLetter)
-                } else {
-                    LogManager.logWarn("RULE", "Rule [${rule.name}] output not found: $outputName")
-                }
-            }
+            collector?.finishRule(e.message ?: e::class.java.simpleName)
         }
     }
 
@@ -449,13 +192,15 @@ class RuleEngine(
             step.to.forEach { outputName ->
                 val output = OutputManager.getOutput(outputName)
                 if (output != null) {
-                    val item = info.loveyu.mfca.queue.QueueItem(
-                        data = inputMessage.data,
-                        metadata = mapOf(
-                            "rule" to rule.name,
-                            "error" to (error.message ?: "Unknown error")
+                    val item =
+                        info.loveyu.mfca.queue.QueueItem(
+                            data = inputMessage.data,
+                            metadata =
+                                mapOf(
+                                    "rule" to rule.name,
+                                    "error" to (error.message ?: "Unknown error"),
+                                ),
                         )
-                    )
                     LogManager.logDebug("RULE", "Error handler sending to $outputName for rule [${rule.name}]")
                     output.send(item, null)
                 } else {
@@ -465,9 +210,7 @@ class RuleEngine(
         }
     }
 
-    fun getRulesForInput(inputName: String): List<RuleConfig> {
-        return inputRulesMap[inputName] ?: emptyList()
-    }
+    fun getRulesForInput(inputName: String): List<RuleConfig> = inputRulesMap[inputName] ?: emptyList()
 
     fun getAllRules(): Map<String, RuleConfig> = rules.toMap()
 

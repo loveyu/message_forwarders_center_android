@@ -165,6 +165,7 @@ internal class DebugApiHandlers(private val context: Context) {
                     put("problemItems", JSONArray(problemItems.map { it.toJson() }))
                 } else {
                     put("items", JSONArray(filtered.map { it.toJson() }))
+                    put("topology", buildComponentTopology(ForwardService.currentConfig).toJson())
                 }
             }
         return ApiResult.ok(data)

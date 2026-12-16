@@ -7,7 +7,6 @@ import {
   Card,
   Checkbox,
   Col,
-  Collapse,
   Input,
   Row,
   Space,
@@ -18,12 +17,14 @@ import {
 import { BugOutlined, WifiOutlined } from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
 import { CodeEditor } from "@/components/CodeEditor"
+import { RuleTraceViewer } from "@/components/RuleTraceViewer"
 import { debugApi } from "@/core/api/endpoints"
 import type { InjectTraceData, NetworkData } from "@/core/api/types"
 
 interface RuleLabLocationState {
   source?: string
   data?: string
+  headers?: Record<string, string>
 }
 
 export default function RuleLabPage() {
@@ -37,7 +38,11 @@ export default function RuleLabPage() {
   const [payloadText, setPayloadText] = useState(
     initialState?.data || '{\n  "title": "测试消息",\n  "level": "info"\n}',
   )
-  const [headersText, setHeadersText] = useState("{}")
+  const [headersText, setHeadersText] = useState(() =>
+    initialState?.headers && Object.keys(initialState.headers).length > 0
+      ? JSON.stringify(initialState.headers, null, 2)
+      : "{}",
+  )
   const [dryRun, setDryRun] = useState(true)
   const [executeCalls, setExecuteCalls] = useState(false)
   const [useTempYaml, setUseTempYaml] = useState(false)
@@ -186,63 +191,7 @@ export default function RuleLabPage() {
                   <Tag>耗时: {traceResult.elapsedMs}ms</Tag>
                 </Space>
 
-                {traceResult.rules.length === 0 ? (
-                  <Alert type="warning" showIcon message="未匹配到任何规则" />
-                ) : (
-                  <Collapse
-                    defaultActiveKey={traceResult.rules.map((r) => r.ruleName)}
-                    items={traceResult.rules.map((rule) => ({
-                      key: rule.ruleName,
-                      label: (
-                        <Space>
-                          <span className="font-medium">{rule.ruleName}</span>
-                          <Tag>{rule.stepCount} steps</Tag>
-                          {rule.error && <Tag color="error">Error</Tag>}
-                        </Space>
-                      ),
-                      children: (
-                        <div className="space-y-2 text-xs">
-                          {rule.error && <Alert type="error" message={rule.error} />}
-                          {rule.steps.map((step) => (
-                            <Card
-                              key={step.stepIndex}
-                              size="small"
-                              title={
-                                <Space size={6}>
-                                  <span>Step #{step.stepIndex}</span>
-                                  {step.skipped && <Tag color="default">Skipped</Tag>}
-                                  {step.breakTriggered && <Tag color="orange">Break</Tag>}
-                                </Space>
-                              }
-                            >
-                              <div className="space-y-1.5">
-                                {(["call", "decode", "detect", "enrich", "filter", "transform"] as const).map(
-                                  (stage) =>
-                                    step[stage] ? (
-                                      <div key={stage}>
-                                        <Tag color="geekblue">{stage}</Tag>
-                                        <pre className="mono mt-1 mb-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5">
-                                          {JSON.stringify(step[stage], null, 2)}
-                                        </pre>
-                                      </div>
-                                    ) : null,
-                                )}
-                                {step.outputs.length > 0 && (
-                                  <div>
-                                    <Tag color="green">outputs ({step.outputs.length})</Tag>
-                                    <pre className="mono mt-1 mb-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5">
-                                      {JSON.stringify(step.outputs, null, 2)}
-                                    </pre>
-                                  </div>
-                                )}
-                              </div>
-                            </Card>
-                          ))}
-                        </div>
-                      ),
-                    }))}
-                  />
-                )}
+                <RuleTraceViewer rules={traceResult.rules} />
               </div>
             )}
           </Card>

@@ -176,6 +176,23 @@ internal class DebugApiSettingsHandlers(
             updated.add("debugApiExtendMinutes")
         }
 
+        if (json.has("debugTraceEnabled")) {
+            RuleTraceRecorder.setCaptureEnabled(context, json.optBoolean("debugTraceEnabled"))
+            updated.add("debugTraceEnabled")
+        }
+
+        if (json.has("debugTraceMaxRecords")) {
+            val max = json.optInt("debugTraceMaxRecords", -1)
+            if (max !in 50..5000) {
+                return ApiResult.error(
+                    Status.BAD_REQUEST,
+                    "debugTraceMaxRecords 必须在 50..5000 之间",
+                )
+            }
+            RuleTraceRecorder.setMaxRecords(context, max)
+            updated.add("debugTraceMaxRecords")
+        }
+
         if (updated.isEmpty()) {
             return ApiResult.error(Status.BAD_REQUEST, "未提供任何可更新的设置字段")
         }
@@ -373,6 +390,8 @@ internal class DebugApiSettingsHandlers(
                     put("lanAddresses", JSONArray(debugState.lanAddresses))
                 },
             )
+            put("debugTraceEnabled", RuleTraceRecorder.captureEnabled)
+            put("debugTraceMaxRecords", RuleTraceRecorder.maxRecords)
         }
     }
 }

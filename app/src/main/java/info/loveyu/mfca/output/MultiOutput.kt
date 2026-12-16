@@ -30,4 +30,10 @@ class MultiOutput(
     }
 
     override fun isAvailable(): Boolean = subOutputs.any { it.isAvailable() }
+
+    override fun unavailableReason(): String? {
+        if (isAvailable()) return null
+        val reasons = subOutputs.mapNotNull { sub -> sub.unavailableReason()?.let { "${sub.name}: $it" } }
+        return if (reasons.isNotEmpty()) reasons.joinToString("; ") else "所有上游输出均不可用"
+    }
 }

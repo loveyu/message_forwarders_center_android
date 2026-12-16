@@ -16,4 +16,9 @@ interface InternalOutput : Output {
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?)
     override fun isAvailable(): Boolean =
         NetworkChecker.shouldEnable(internalContext, internalConfig.whenCondition, internalConfig.deny)
+
+    override fun unavailableReason(): String? {
+        val eval = NetworkChecker.getEnableReason(internalContext, internalConfig.whenCondition, internalConfig.deny)
+        return if (eval.enabled) null else "output 网络条件不满足: ${eval.reason ?: "disabled"}"
+    }
 }

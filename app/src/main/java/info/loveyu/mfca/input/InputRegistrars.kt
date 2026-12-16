@@ -73,7 +73,15 @@ internal fun wrapWithInputPlugin(
     if (dispatcher == null) return handler
     return { msg ->
         dispatcher.interceptFront(msg)?.let(handler)
-            ?: LogManager.logDebug("INPUT", "Message dropped by input plugin: $inputName")
+            ?: run {
+                LogManager.logDebug("INPUT", "Message dropped by input plugin: $inputName")
+                info.loveyu.mfca.debug.RuleTraceRecorder.recordShortCircuit(
+                    inputMessage = msg,
+                    status = info.loveyu.mfca.debug.RuleTraceRecord.STATUS_DROPPED,
+                    stage = "input_plugin",
+                    summary = "被输入前置插件拦截丢弃 ($inputName)",
+                )
+            }
     }
 }
 

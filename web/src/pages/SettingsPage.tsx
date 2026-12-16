@@ -206,6 +206,28 @@ export default function SettingsPage() {
                   />
                 </div>
 
+                <SettingSwitchRow
+                  label="调试期实时调用链采集 (SQLite)"
+                  checked={s.debugTraceEnabled ?? true}
+                  onChange={(v) => patchMutation.mutate({ debugTraceEnabled: v })}
+                />
+                <div className="flex items-center justify-between">
+                  <Typography.Text>调用链最大保留条数</Typography.Text>
+                  <InputNumber
+                    size="small"
+                    min={50}
+                    max={5000}
+                    step={100}
+                    defaultValue={s.debugTraceMaxRecords ?? 500}
+                    onBlur={(e) => {
+                      const val = Number(e.target.value)
+                      if (val >= 50 && val <= 5000 && val !== (s.debugTraceMaxRecords ?? 500)) {
+                        patchMutation.mutate({ debugTraceMaxRecords: val })
+                      }
+                    }}
+                  />
+                </div>
+
                 <Divider className="!my-2" />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Space size="small">

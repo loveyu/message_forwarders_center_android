@@ -1,0 +1,198 @@
+import { Alert, Button, Card, Descriptions, Drawer, Space, Spin, Tabs, Tag, Typography } from "antd"
+import {
+  ApartmentOutlined,
+  BugOutlined,
+  UnorderedListOutlined,
+} from "@ant-design/icons"
+import { useQuery } from "@tanstack/react-query"
+import { useNavigate } from "react-router"
+import { RuleTraceViewer } from "@/components/RuleTraceViewer"
+import { debugApi } from "@/core/api/endpoints"
+import { formatBytes, formatTraceTime, getTraceStatusMeta } from "./traceHelpers"
+
+interface TraceDetailDrawerProps {
+  traceId: string | null
+  onClose: () => void
+}
+
+export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) {
+  const navigate = useNavigate()
+
+  const detailQ = useQuery({
+    queryKey: ["trace-detail", traceId],
+    queryFn: () => debugApi.getTraceDetail({ traceId: traceId! }),
+    enabled: Boolean(traceId),
+  })
+
+  const data = detailQ.data
+  const detail = data?.detail
+  const statusMeta = data ? getTraceStatusMeta(data.status) : null
+
+  const jumpToRuleLab = () => {
+    if (!data || !detail) return
+    onClose()
+    navigate("/rule-lab", {
+      state: {
+        source: data.source,
+        data: detail.inputPreview ?? "",
+        headers: detail.inputHeaders ?? {},
+      },
+    })
+  }
+
+  const jumpToFlow = () => {
+    if (!data) return
+    onClose()
+    navigate(`/components?view=flow&traceId=${encodeURIComponent(data.traceId)}`)
+  }
+
+  const jumpToLogs = () => {
+    if (!data) return
+    const q = data.ruleNames[0] || data.source
+    onClose()
+    navigate(`/logs?tag=RULE&q=${encodeURIComponent(q)}`)
+  }
+
+  return (
+    <Drawer
+      open={Boolean(traceId)}
+      onClose={onClose}
+      size={780}
+      title={
+        data && statusMeta ? (
+          <Space wrap size={8}>
+            <Tag color={statusMeta.color} className="!m-0">
+              {statusMeta.label}
+            </Tag>
+            <span className="mono font-semibold">{data.source}</span>
+            <Typography.Text type="secondary" className="mono text-xs font-normal">
+              #{data.traceId}
+            </Typography.Text>
+          </Space>
+        ) : (
+          "调用链详情"
+        )
+      }
+      extra={
+        data && (
+          <Space size={6}>
+            <Button size="small" icon={<ApartmentOutlined />} onClick={jumpToFlow}>
+              流程图查看
+            </Button>
+            <Button size="small" icon={<BugOutlined />} onClick={jumpToRuleLab}>
+              调试台重放
+            </Button>
+            <Button size="small" icon={<UnorderedListOutlined />} onClick={jumpToLogs}>
+              相关日志
+            </Button>
+          </Space>
+        )
+      }
+    >
+      {detailQ.isPending && (
+        <div className="flex h-48 items-center justify-center">
+          <Spin />
+        </div>
+      )}
+
+      {detailQ.isError && (
+        <Alert
+          type="error"
+          showIcon
+          title="加载调用链详情失败"
+          description={detailQ.error instanceof Error ? detailQ.error.message : "未知错误"}
+        />
+      )}
+
+      {data && detail && (
+        <div className="space-y-4">
+          <Descriptions size="small" bordered column={2}>
+            <Descriptions.Item label="触发时间">
+              <span className="mono text-xs">{formatTraceTime(data.createdAt)}</span>
+            </Descriptions.Item>
+            <Descriptions.Item label="耗时 / 大小">
+              <span className="mono text-xs">
+                {data.elapsedMs}ms · {formatBytes(data.inputSize)}
+              </span>
+            </Descriptions.Item>
+            <Descriptions.Item label="输入源 (Source)">
+              <span className="mono text-xs">{data.source}</span>
+            </Descriptions.Item>
+            <Descriptions.Item label="触发类型">
+              <Tag className="!m-0">{data.triggerType}</Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="结果摘要" span={2}>
+              <span className="mono text-xs break-all">{data.summary || "-"}</span>
+            </Descriptions.Item>
+          </Descriptions>
+
+          <Tabs
+            size="small"
+            items={[
+              {
+                key: "pipeline",
+                label: `Pipeline 链路 (${detail.rules.length})`,
+                children: (
+                  <RuleTraceViewer
+                    rules={detail.rules}
+                    emptyText={data.summary || "未进入规则管道"}
+                  />
+                ),
+              },
+              {
+                key: "events",
+                label: `时间线事件 (${detail.events.length})`,
+                children:
+                  detail.events.length === 0 ? (
+                    <Typography.Text type="secondary" className="text-xs">
+                      暂无时间线事件
+                    </Typography.Text>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {detail.events.map((ev, idx) => (
+                        <div
+                          key={`${ev.atMs}-${idx}`}
+                          className="flex flex-wrap items-start gap-2 rounded border border-black/10 px-2.5 py-1.5 text-xs dark:border-white/10"
+                        >
+                          <span className="mono shrink-0 text-[11px] opacity-60">
+                            {formatTraceTime(ev.atMs)}
+                          </span>
+                          <Tag color="blue" className="!m-0">
+                            {ev.stage}
+                          </Tag>
+                          <Tag className="!m-0">{ev.status}</Tag>
+                          {ev.ruleName && <span className="mono font-medium">{ev.ruleName}</span>}
+                          {ev.target && <span className="mono text-emerald-600 dark:text-emerald-400">→ {ev.target}</span>}
+                          {ev.detail && (
+                            <span className="mono break-all opacity-80">{ev.detail}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ),
+              },
+              {
+                key: "input",
+                label: "原始输入 & Headers",
+                children: (
+                  <div className="space-y-3">
+                    <Card size="small" title={`Payload (${formatBytes(data.inputSize)})`}>
+                      <pre className="mono m-0 max-h-72 overflow-auto whitespace-pre-wrap break-all text-xs">
+                        {detail.inputPreview || "(空内容)"}
+                      </pre>
+                    </Card>
+                    <Card size="small" title="Headers">
+                      <pre className="mono m-0 max-h-56 overflow-auto text-xs">
+                        {JSON.stringify(detail.inputHeaders ?? {}, null, 2)}
+                      </pre>
+                    </Card>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
+    </Drawer>
+  )
+}

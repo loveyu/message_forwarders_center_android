@@ -267,6 +267,12 @@ class HttpOutput(
         return NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)
     }
 
+    override fun unavailableReason(): String? {
+        val ctx = context ?: return null
+        val eval = NetworkChecker.getEnableReason(ctx, config.whenCondition, config.deny)
+        return if (eval.enabled) null else "output 网络条件不满足: ${eval.reason ?: "disabled"}"
+    }
+
     fun shutdown() {
         scope.cancel()
     }

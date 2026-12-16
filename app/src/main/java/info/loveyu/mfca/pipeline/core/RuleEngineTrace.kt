@@ -82,6 +82,8 @@ internal data class OutputTrace(
     val available: Boolean = false,
     val queueName: String? = null,
     val status: String,
+    val reason: String? = null,
+    val elapsedMs: Long? = null,
     val dataLength: Int = 0,
     val dataPreview: String? = null,
     val headers: Map<String, String> = emptyMap(),
@@ -94,6 +96,8 @@ internal data class OutputTrace(
             put("available", available)
             if (queueName != null) put("queueName", queueName)
             put("status", status)
+            if (reason != null) put("reason", reason)
+            if (elapsedMs != null) put("elapsedMs", elapsedMs)
             put("dataLength", dataLength)
             if (dataPreview != null) put("dataPreview", dataPreview)
             if (headers.isNotEmpty()) {
@@ -382,25 +386,27 @@ private fun RuleEngine.traceRule(
                     val (outData, outHeaders) =
                         applyOutputFormat(expressionEngine, output, currentData, currentHeaders, ruleCtx)
                     val available = output.isAvailable()
+                    val unavailableReason = if (available) null else output.unavailableReason()
                     val forwardingBlocked =
                         !ForwardService.isForwardingEnabled && output.type != OutputType.internal
-                    val status =
+                    val (status, reason) =
                         when {
-                            forwardingBlocked -> "skipped_forwarding_paused"
-                            !available -> "skipped_unavailable"
-                            dryRun -> "dry_run"
+                            forwardingBlocked -> "skipped_forwarding_paused" to "全局转发已暂停"
+                            !available -> "skipped_unavailable" to (unavailableReason ?: "output unavailable")
+                            dryRun -> "dry_run" to null
                             else -> {
-                                outputDispatcher.dispatchToOutput(
-                                    output,
-                                    outputName,
-                                    outData,
-                                    outHeaders,
-                                    rule.name,
-                                    inputMessage.source,
-                                    onForwarded,
-                                    inputMessage.isDeadLetter,
-                                )
-                                "dispatched"
+                                val outcome =
+                                    outputDispatcher.dispatchToOutput(
+                                        output,
+                                        outputName,
+                                        outData,
+                                        outHeaders,
+                                        rule.name,
+                                        inputMessage.source,
+                                        onForwarded,
+                                        inputMessage.isDeadLetter,
+                                    )
+                                outcome.status to outcome.reason
                             }
                         }
                     OutputTrace(
@@ -410,6 +416,7 @@ private fun RuleEngine.traceRule(
                         available = available,
                         queueName = output.queueRef?.name,
                         status = status,
+                        reason = reason,
                         dataLength = outData.size,
                         dataPreview = previewBytes(outData),
                         headers = outHeaders,
@@ -436,8 +443,14 @@ private fun RuleEngine.traceRule(
     return RuleExecutionTrace(ruleName = rule.name, steps = stepTraces)
 }
 
-private fun previewBytes(data: ByteArray): String {
+internal fun previewBytes(data: ByteArray): String {
     if (data.isEmpty()) return ""
+    val probeLen = minOf(data.size, 256)
+    for (i in 0 until probeLen) {
+        if (data[i].toInt() == 0) {
+            return "[binary ${data.size} bytes]"
+        }
+    }
     val text = String(data, Charsets.UTF_8)
     return if (text.length <= MAX_PREVIEW_CHARS) {
         text

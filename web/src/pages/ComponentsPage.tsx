@@ -1,21 +1,20 @@
-import { useCallback, useMemo, useState } from "react"
+import { lazy, Suspense, useCallback, useMemo, useState } from "react"
+import { useSearchParams } from "react-router"
 import {
   Alert,
   App as AntdApp,
   Button,
-  Card,
-  Input,
   Segmented,
-  Select,
   Space,
+  Spin,
   Switch,
   Tooltip,
   Typography,
 } from "antd"
 import {
+  ApartmentOutlined,
   AppstoreOutlined,
   ReloadOutlined,
-  SearchOutlined,
   UnorderedListOutlined,
   WifiOutlined,
 } from "@ant-design/icons"
@@ -31,19 +30,29 @@ import {
 } from "./components/componentHelpers"
 import { ComponentDetailDrawer } from "./components/ComponentDetailDrawer"
 import { ComponentsCardView } from "./components/ComponentsCardView"
+import { ComponentsFilterBar } from "./components/ComponentsFilterBar"
 import { ComponentsTableView } from "./components/ComponentsTableView"
 
-type ViewMode = "table" | "cards"
+const ComponentsFlowView = lazy(() =>
+  import("./components/ComponentsFlowView").then((m) => ({ default: m.ComponentsFlowView })),
+)
+
+type ViewMode = "table" | "cards" | "flow"
 
 export default function ComponentsPage() {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
+
+  const activeTraceId = searchParams.get("traceId")
+  const viewParam = searchParams.get("view")
+  const viewMode: ViewMode =
+    viewParam === "flow" || activeTraceId ? "flow" : viewParam === "cards" ? "cards" : "table"
 
   const [selectedType, setSelectedType] = useState<string | undefined>(undefined)
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all")
   const [keyword, setKeyword] = useState("")
-  const [viewMode, setViewMode] = useState<ViewMode>("table")
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [activeKey, setActiveKey] = useState<string | null>(null)
 
@@ -55,6 +64,13 @@ export default function ComponentsPage() {
     refetchInterval: autoRefresh ? 5_000 : false,
   })
 
+  const traceDetailQ = useQuery({
+    queryKey: ["trace-detail", activeTraceId],
+    queryFn: () => debugApi.getTraceDetail({ traceId: activeTraceId! }),
+    enabled: Boolean(token && activeTraceId),
+    retry: false,
+  })
+
   const refreshNetworkMutation = useMutation({
     mutationFn: () => debugApi.runAction("refreshNetwork"),
     onSuccess: () => {
@@ -64,6 +80,25 @@ export default function ComponentsPage() {
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "刷新网络失败"),
   })
+
+  const handleChangeViewMode = (next: ViewMode) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (next === "table") nextParams.delete("view")
+    else nextParams.set("view", next)
+    if (next !== "flow") nextParams.delete("traceId")
+    setSearchParams(nextParams, { replace: true })
+  }
+
+  const handleChangeTraceId = (nextTraceId: string | null) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (nextTraceId) {
+      nextParams.set("view", "flow")
+      nextParams.set("traceId", nextTraceId)
+    } else {
+      nextParams.delete("traceId")
+    }
+    setSearchParams(nextParams, { replace: true })
+  }
 
   const allItems = useMemo(() => compQ.data?.items ?? [], [compQ.data])
 
@@ -114,6 +149,12 @@ export default function ComponentsPage() {
     })
   }, [allItems, selectedType, healthFilter, keyword])
 
+  const matchedKeySet = useMemo(
+    () => new Set(filteredItems.map((item) => getComponentKey(item))),
+    [filteredItems],
+  )
+  const hasActiveFilter = Boolean(selectedType || healthFilter !== "all" || keyword.trim())
+
   const handleCopyLink = useCallback(
     async (link: string) => {
       try {
@@ -126,13 +167,8 @@ export default function ComponentsPage() {
     [message],
   )
 
-  const toggleHealthFilter = (target: HealthFilter) => {
-    setHealthFilter((prev) => (prev === target ? "all" : target))
-  }
-
   return (
     <div className="space-y-3">
-      {/* 顶部标题与控制栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-2.5">
           <Typography.Title level={4} className="!mb-0">
@@ -153,10 +189,11 @@ export default function ComponentsPage() {
           <Segmented
             size="small"
             value={viewMode}
-            onChange={(v) => setViewMode(v as ViewMode)}
+            onChange={(v) => handleChangeViewMode(v as ViewMode)}
             options={[
               { label: "列表", value: "table", icon: <UnorderedListOutlined /> },
               { label: "分组卡片", value: "cards", icon: <AppstoreOutlined /> },
+              { label: "流程图", value: "flow", icon: <ApartmentOutlined /> },
             ]}
           />
           <Tooltip title="触发手机端重新评估网络条件 (when / deny)">
@@ -180,156 +217,27 @@ export default function ComponentsPage() {
         </Space>
       </div>
 
-      {/* 紧凑状态 KPI 概览条（点击即筛选） */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        {[
-          {
-            key: "all" as HealthFilter,
-            label: "全部组件",
-            value: stats.total,
-            accent: "text-black/88 dark:text-white/90",
-            activeRing: "border-blue-500 ring-1 ring-blue-500/30",
-          },
-          {
-            key: "running" as HealthFilter,
-            label: "运行中",
-            value: stats.running,
-            accent: "text-emerald-600 dark:text-emerald-400",
-            activeRing: "border-emerald-500 ring-1 ring-emerald-500/30",
-          },
-          {
-            key: "problem" as HealthFilter,
-            label: "异常 / 未就绪",
-            value: stats.problem,
-            accent:
-              stats.problem > 0
-                ? "text-red-600 dark:text-red-400"
-                : "text-black/45 dark:text-white/45",
-            activeRing: "border-red-500 ring-1 ring-red-500/30",
-          },
-          {
-            key: "disabled" as HealthFilter,
-            label: "未启用（条件未满足）",
-            value: stats.disabled,
-            accent:
-              stats.disabled > 0
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-black/45 dark:text-white/45",
-            activeRing: "border-amber-500 ring-1 ring-amber-500/30",
-          },
-        ].map((card) => {
-          const active = healthFilter === card.key
-          return (
-            <button
-              key={card.key}
-              type="button"
-              onClick={() =>
-                card.key === "all" ? setHealthFilter("all") : toggleHealthFilter(card.key)
-              }
-              className={`flex cursor-pointer items-center justify-between rounded-lg border bg-[var(--app-header-bg)] px-3.5 py-2.5 text-left transition-all hover:border-blue-400 ${
-                active ? card.activeRing : "border-black/10 dark:border-white/10"
-              }`}
-            >
-              <span className="text-xs text-black/65 dark:text-white/65">{card.label}</span>
-              <span className={`mono text-xl font-semibold ${card.accent}`}>{card.value}</span>
-            </button>
-          )
-        })}
-      </div>
+      <ComponentsFilterBar
+        stats={stats}
+        typeEntries={typeEntries}
+        selectedType={selectedType}
+        healthFilter={healthFilter}
+        keyword={keyword}
+        onSelectType={setSelectedType}
+        onChangeHealth={setHealthFilter}
+        onChangeKeyword={setKeyword}
+        onClearAll={() => {
+          setSelectedType(undefined)
+          setHealthFilter("all")
+          setKeyword("")
+        }}
+      />
 
-      {/* 类型与条件筛选栏 */}
-      <Card size="small">
-        <div className="flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedType(undefined)}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                !selectedType
-                  ? "border-blue-500 bg-blue-500 text-white"
-                  : "border-black/10 bg-transparent text-black/85 hover:border-blue-400 dark:border-white/15 dark:text-white/85"
-              }`}
-            >
-              <span>全部类型</span>
-              <span className="mono opacity-80">{stats.total}</span>
-            </button>
-            {typeEntries.map(([type, stat]) => {
-              const meta = getTypeMeta(type)
-              const active = selectedType === type
-              return (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setSelectedType(active ? undefined : type)}
-                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                    active
-                      ? "border-blue-500 bg-blue-500 text-white"
-                      : "border-black/10 bg-transparent text-black/85 hover:border-blue-400 dark:border-white/15 dark:text-white/85"
-                  }`}
-                >
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: active ? "#fff" : meta.dotColor }}
-                  />
-                  <span>{meta.label}</span>
-                  <span className="mono opacity-80">
-                    {stat.running}/{stat.total}
-                  </span>
-                  {stat.errors > 0 && (
-                    <span className="rounded bg-red-500 px-1 text-[10px] text-white">
-                      错{stat.errors}
-                    </span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-
-          <Space wrap size={8}>
-            <Input
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索 ID / 名称 / URL / Topic / 错误信息"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              style={{ width: 320 }}
-            />
-            <Select<HealthFilter>
-              value={healthFilter}
-              onChange={setHealthFilter}
-              style={{ width: 170 }}
-              options={[
-                { label: "全部状态", value: "all" },
-                { label: `运行中 (${stats.running})`, value: "running" },
-                { label: `异常 / 未就绪 (${stats.problem})`, value: "problem" },
-                { label: `仅异常 (${stats.error})`, value: "error" },
-                { label: `启用但未就绪 (${stats.stopped})`, value: "stopped" },
-                { label: `未启用 (${stats.disabled})`, value: "disabled" },
-              ]}
-            />
-            {(selectedType || healthFilter !== "all" || keyword) && (
-              <Button
-                size="small"
-                type="link"
-                onClick={() => {
-                  setSelectedType(undefined)
-                  setHealthFilter("all")
-                  setKeyword("")
-                }}
-              >
-                清空筛选
-              </Button>
-            )}
-          </Space>
-        </div>
-      </Card>
-
-      {/* 请求失败提示（避免静默显示 0/0 空列表） */}
       {compQ.isError && (
         <Alert
           type="error"
           showIcon
-          message="加载组件状态失败"
+          title="加载组件状态失败"
           description={
             compQ.error instanceof Error ? compQ.error.message : "无法连接到手机调试 API"
           }
@@ -341,7 +249,6 @@ export default function ComponentsPage() {
         />
       )}
 
-      {/* 主展示区：可拖宽表格 或 分组卡片 */}
       {viewMode === "table" ? (
         <ComponentsTableView
           items={filteredItems}
@@ -350,18 +257,38 @@ export default function ComponentsPage() {
           onSelect={setActiveKey}
           onCopyLink={(link) => void handleCopyLink(link)}
         />
-      ) : (
+      ) : viewMode === "cards" ? (
         <ComponentsCardView
           items={filteredItems}
           loading={compQ.isPending || (compQ.isFetching && allItems.length === 0)}
           onSelect={setActiveKey}
           onCopyLink={(link) => void handleCopyLink(link)}
         />
+      ) : (
+        <Suspense
+          fallback={
+            <div className="flex h-64 items-center justify-center">
+              <Spin size="large" />
+            </div>
+          }
+        >
+          <ComponentsFlowView
+            allItems={allItems}
+            topology={compQ.data?.topology}
+            matchedKeys={matchedKeySet}
+            hasActiveFilter={hasActiveFilter}
+            activeTraceId={activeTraceId}
+            traceDetail={traceDetailQ.data ?? null}
+            onChangeTraceId={handleChangeTraceId}
+            onSelectComponent={setActiveKey}
+          />
+        </Suspense>
       )}
 
       <ComponentDetailDrawer
         item={activeItem}
         allItems={allItems}
+        traceDetail={viewMode === "flow" ? (traceDetailQ.data ?? null) : null}
         onSelectItem={setActiveKey}
         onClose={() => setActiveKey(null)}
       />

@@ -150,4 +150,16 @@ class MqttOutput(
         val link = mqttLink ?: return false
         return link.isConnected()
     }
+
+    override fun unavailableReason(): String? {
+        val link = mqttLink
+        return info.loveyu.mfca.output.resolveLinkOutputUnavailableReason(
+            context = context,
+            outputWhen = config.whenCondition,
+            outputDeny = config.deny,
+            linkId = config.linkId,
+            hasLinkInstance = link != null,
+            isLinkConnected = link?.isConnected() == true,
+        )
+    }
 }

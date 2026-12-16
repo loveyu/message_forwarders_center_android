@@ -79,6 +79,14 @@ class Preferences(context: Context) {
         get() = prefs.getLong("debug_api_expires_at_ms", 0L)
         set(value) = prefs.edit().putLong("debug_api_expires_at_ms", value).apply()
 
+    var debugTraceEnabled: Boolean
+        get() = prefs.getBoolean("debug_trace_enabled", true)
+        set(value) = prefs.edit().putBoolean("debug_trace_enabled", value).apply()
+
+    var debugTraceMaxRecords: Int
+        get() = prefs.getInt("debug_trace_max_records", 500)
+        set(value) = prefs.edit().putInt("debug_trace_max_records", value).apply()
+
     fun saveFullConfig(configJson: String) {
         prefs.edit().putString("full_config", configJson).apply()
     }

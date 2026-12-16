@@ -132,4 +132,16 @@ class WebSocketOutput(
         val link = wsLink ?: return false
         return link.isConnected()
     }
+
+    override fun unavailableReason(): String? {
+        val link = wsLink
+        return info.loveyu.mfca.output.resolveLinkOutputUnavailableReason(
+            context = context,
+            outputWhen = config.whenCondition,
+            outputDeny = config.deny,
+            linkId = config.linkId,
+            hasLinkInstance = link != null,
+            isLinkConnected = link?.isConnected() == true,
+        )
+    }
 }

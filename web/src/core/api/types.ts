@@ -79,6 +79,26 @@ export interface ComponentTypeSummary {
   errors: number
 }
 
+export interface ComponentTopologyEdge {
+  fromKey: string
+  toKey: string
+  kind:
+    | "link_in"
+    | "rule_from"
+    | "rule_to"
+    | "rule_error"
+    | "output_queue"
+    | "output_fail_queue"
+    | "output_link"
+    | string
+  label?: string
+}
+
+export interface ComponentTopology {
+  edges: ComponentTopologyEdge[]
+  sourceMap: Record<string, string[]>
+}
+
 export interface ComponentsData {
   total: number
   matched: number
@@ -88,6 +108,7 @@ export interface ComponentsData {
   byType: Record<string, ComponentTypeSummary>
   items?: ComponentItem[]
   problemItems?: ComponentItem[]
+  topology?: ComponentTopology
 }
 
 export interface NetworkData {
@@ -225,6 +246,8 @@ export interface SettingsSnapshot {
     remainingSec: number
     lanAddresses: string[]
   }
+  debugTraceEnabled?: boolean
+  debugTraceMaxRecords?: number
 }
 
 export interface OutputTraceItem {
@@ -234,6 +257,8 @@ export interface OutputTraceItem {
   available: boolean
   queueName?: string
   status: string
+  reason?: string
+  elapsedMs?: number
   dataLength: number
   dataPreview?: string
   headers?: Record<string, string>
@@ -428,5 +453,81 @@ export interface CapturedNotificationsData {
 
 export interface NotificationDeleteResult {
   mode: "ids" | "filtered"
+  deletedCount: number
+}
+
+export type TraceStatus =
+  | "sent"
+  | "enqueued"
+  | "dispatching"
+  | "skipped"
+  | "partial"
+  | "error"
+  | "no_rule"
+  | "paused"
+  | "dropped"
+
+export interface TraceTimelineEvent {
+  atMs: number
+  stage: string
+  status: string
+  ruleName?: string
+  stepIndex?: number
+  target?: string
+  detail?: string
+}
+
+export interface RuleTraceListItem {
+  id: number
+  traceId: string
+  createdAt: number
+  elapsedMs: number
+  source: string
+  triggerType: string
+  status: TraceStatus | string
+  ruleNames: string[]
+  outputNames: string[]
+  summary: string
+  inputSize: number
+  inputPreview: string
+}
+
+export interface RuleTraceDetailPayload {
+  traceId: string
+  source: string
+  triggerType: string
+  createdAt: number
+  elapsedMs: number
+  inputSize: number
+  inputPreview: string
+  inputHeaders: Record<string, string>
+  matchedRuleCount: number
+  rules: RuleTraceItem[]
+  events: TraceTimelineEvent[]
+}
+
+export interface RuleTraceDetail extends RuleTraceListItem {
+  detail: RuleTraceDetailPayload
+}
+
+export interface RuleTracesData {
+  total: number
+  matched: number
+  limit: number
+  offset: number
+  captureEnabled: boolean
+  captureActive: boolean
+  maxRecords: number
+  statusCounts: Record<string, number>
+  filters: {
+    sources: string[]
+    rules: string[]
+    outputs: string[]
+  }
+  items: RuleTraceListItem[]
+}
+
+export interface TraceDeleteResult {
+  mode: "ids" | "filtered" | "all"
   deletedCount: number
 }

@@ -40,6 +40,7 @@ export default defineConfig(({ mode }) => {
             if (id.includes("antd") || id.includes("@ant-design") || id.includes("rc-")) {
               return "antd"
             }
+            if (id.includes("@xyflow")) return "xyflow"
             if (id.includes("codemirror") || id.includes("@lezer")) return "codemirror"
             return "vendor"
           },

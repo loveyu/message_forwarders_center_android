@@ -18,9 +18,12 @@ import type {
   NotificationTimeRange,
   NotifyHistoryData,
   PluginsData,
+  RuleTraceDetail,
+  RuleTracesData,
   ScreenshotData,
   ScreenshotSize,
   SettingsSnapshot,
+  TraceDeleteResult,
 } from "./types"
 
 export const debugApi = {
@@ -193,6 +196,39 @@ export const debugApi = {
         },
   ) =>
     debugRequest<NotificationDeleteResult>("/api/debug/notifications/captured/delete", {
+      method: "POST",
+      body: params,
+    }),
+
+  getTraces: (params?: {
+    q?: string
+    source?: string
+    ruleName?: string
+    outputName?: string
+    status?: string
+    timeRange?: NotificationTimeRange
+    limit?: number
+    offset?: number
+  }) => debugRequest<RuleTracesData>("/api/debug/traces", { query: params }),
+
+  getTraceDetail: (params: { id?: number; traceId?: string }) =>
+    debugRequest<RuleTraceDetail>("/api/debug/traces/detail", { query: params }),
+
+  deleteTraces: (
+    params:
+      | { id?: number; ids?: number[] }
+      | { mode: "all" }
+      | {
+          mode: "filtered"
+          q?: string
+          source?: string
+          ruleName?: string
+          outputName?: string
+          status?: string
+          timeRange?: NotificationTimeRange
+        },
+  ) =>
+    debugRequest<TraceDeleteResult>("/api/debug/traces/delete", {
       method: "POST",
       body: params,
     }),

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react"
 import { Alert, Badge, Card, Descriptions, Drawer, Space, Tag, Tooltip, Typography } from "antd"
 import { LinkOutlined, RightOutlined } from "@ant-design/icons"
-import type { ComponentItem } from "@/core/api/types"
+import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
+import { ComponentTraceSection } from "./ComponentTraceSection"
 import {
   findRelatedComponents,
   getComponentHealth,
@@ -44,6 +45,7 @@ function readStoredDrawerWidth(): number {
 interface ComponentDetailDrawerProps {
   item: ComponentItem | null
   allItems: ComponentItem[]
+  traceDetail?: RuleTraceDetail | null
   onSelectItem: (id: string) => void
   onClose: () => void
 }
@@ -51,6 +53,7 @@ interface ComponentDetailDrawerProps {
 export function ComponentDetailDrawer({
   item,
   allItems,
+  traceDetail,
   onSelectItem,
   onClose,
 }: ComponentDetailDrawerProps) {
@@ -130,6 +133,8 @@ export function ComponentDetailDrawer({
     >
       {item && (
         <div className="space-y-4">
+          {traceDetail && <ComponentTraceSection item={item} traceDetail={traceDetail} />}
+
           {item.error && (
             <Alert
               type="error"
