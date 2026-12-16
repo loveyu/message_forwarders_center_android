@@ -9,10 +9,13 @@
  *   （同时自动兼容仓库根目录 .fg-debug.env，与 scripts/fg-debug.py 共享）
  */
 import { spawnSync } from "node:child_process"
+import { resolve } from "node:path"
 import process from "node:process"
 import { loadEnv } from "vite"
+import { resolveDebugProxyTarget } from "./debug-target.mjs"
 
 const ROOT = process.cwd()
+const REPO_ROOT = resolve(ROOT, "..")
 const SESSION = "flowgate-web-dev"
 
 Object.assign(process.env, loadEnv("development", ROOT, ""))
@@ -96,6 +99,9 @@ async function doStart() {
     VITE_PROXY_TARGET: process.env.VITE_PROXY_TARGET ?? "",
     FG_DEBUG_URL: process.env.FG_DEBUG_URL ?? "",
     FG_DEBUG_PORT: process.env.FG_DEBUG_PORT ?? "",
+    FG_ADB_SERIAL: process.env.FG_ADB_SERIAL ?? "",
+    FG_DEBUG_PACKAGE: process.env.FG_DEBUG_PACKAGE ?? "",
+    FG_DISABLE_ADB: process.env.FG_DISABLE_ADB ?? "",
   }
   const envPrefix = Object.entries(forwardEnv)
     .filter(([, v]) => v !== "")
@@ -113,10 +119,16 @@ async function doStart() {
 
   for (let i = 0; i < 15; i++) {
     if (await portAlive(port)) {
+      const resolved = resolveDebugProxyTarget({
+        env: process.env,
+        repoRoot: REPO_ROOT,
+        setupForward: false,
+      })
       console.log(`已启动：tmux session「${SESSION}」`)
       console.log(`访问地址：http://localhost:${port}/`)
-      if (forwardEnv.FG_DEBUG_URL || forwardEnv.VITE_PROXY_TARGET) {
-        console.log(`API 代理：${forwardEnv.VITE_PROXY_TARGET || forwardEnv.FG_DEBUG_URL}`)
+      console.log(`初始代理：${resolved.summary}（Vite 内置 10s 健康检查，自动在 ADB / IP+端口间探测切换）`)
+      if (resolved.warning) {
+        console.warn(`警告：${resolved.warning}`)
       }
       console.log(`查看输出：tmux attach -t ${SESSION}（脱离按 Ctrl+B 再按 D）`)
       return
