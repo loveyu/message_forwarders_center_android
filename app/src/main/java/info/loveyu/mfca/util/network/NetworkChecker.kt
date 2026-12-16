@@ -1,11 +1,13 @@
 package info.loveyu.mfca.util.network
 
 import android.content.Context
-import info.loveyu.mfca.util.LogManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
+import info.loveyu.mfca.util.LogManager
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.NetworkInterface
 
 /**
@@ -97,11 +99,22 @@ object NetworkChecker {
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
             val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             try {
-                val wifiInfo = wifiManager.connectionInfo
-                ssid = wifiInfo?.ssid?.removeSurrounding("\"")
-                bssid = wifiInfo?.bssid
-                val ip = wifiInfo?.ipAddress
-                if (ip != null && ip != 0) {
+                // Android 12+ 优先从 NetworkCapabilities.transportInfo 读取 WifiInfo，不足时回退 connectionInfo
+                val transportWifi = capabilities.transportInfo as? WifiInfo
+                @Suppress("DEPRECATION")
+                val fallbackWifi = wifiManager.connectionInfo
+
+                ssid =
+                    normalizeSsid(transportWifi?.ssid)
+                        ?: normalizeSsid(fallbackWifi?.ssid)
+                bssid =
+                    normalizeBssid(transportWifi?.bssid)
+                        ?: normalizeBssid(fallbackWifi?.bssid)
+                @Suppress("DEPRECATION")
+                val ip =
+                    transportWifi?.ipAddress?.takeIf { it != 0 }
+                        ?: fallbackWifi?.ipAddress?.takeIf { it != 0 }
+                if (ip != null) {
                     ipAddress = formatIpAddress(ip)
                 }
             } catch (_: SecurityException) {
@@ -121,6 +134,26 @@ object NetworkChecker {
         return queryIpv4AddressesFromInterfaces()
     }
 
+    /** 获取本机所有非回环、非链路本地（排除 fe80::）的 IPv6 地址，去除网卡作用域后缀。 */
+    fun getAllLocalIpv6Addresses(): List<String> {
+        return queryIpv6AddressesFromInterfaces()
+    }
+
+    internal fun normalizeSsid(raw: String?): String? {
+        val cleaned = raw?.removeSurrounding("\"")?.trim() ?: return null
+        return cleaned.takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
+    }
+
+    internal fun normalizeBssid(raw: String?): String? {
+        val cleaned = raw?.trim() ?: return null
+        return cleaned.takeIf { it.isNotEmpty() && it != "02:00:00:00:00:00" }
+    }
+
+    internal fun normalizeIpv6Address(raw: String?): String? {
+        val cleaned = raw?.substringBefore('%')?.trim() ?: return null
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
     private fun queryPrimaryIpFromInterfaces(): String? {
         return queryIpv4AddressesFromInterfaces().firstOrNull()
     }
@@ -137,6 +170,32 @@ object NetworkChecker {
                     val address = inetAddresses.nextElement()
                     if (!address.isLoopbackAddress && address is Inet4Address) {
                         address.hostAddress?.takeIf { it.isNotBlank() }?.let { results.add(it) }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return results.toList()
+    }
+
+    private fun queryIpv6AddressesFromInterfaces(): List<String> {
+        val results = linkedSetOf<String>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val ni = interfaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                val inetAddresses = ni.inetAddresses
+                while (inetAddresses.hasMoreElements()) {
+                    val address = inetAddresses.nextElement()
+                    if (
+                        address is Inet6Address &&
+                            !address.isLoopbackAddress &&
+                            !address.isLinkLocalAddress &&
+                            !address.isAnyLocalAddress &&
+                            !address.isMulticastAddress
+                    ) {
+                        normalizeIpv6Address(address.hostAddress)?.let { results.add(it) }
                     }
                 }
             }

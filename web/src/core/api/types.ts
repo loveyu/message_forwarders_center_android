@@ -111,12 +111,28 @@ export interface ComponentsData {
   topology?: ComponentTopology
 }
 
+export interface CellTowerItem {
+  type: "NR" | "LTE" | "WCDMA" | "GSM" | string
+  id: string
+  cellId: number
+  tacOrLac: number | null
+  pciOrPsc: number | null
+  dbm: number | null
+  operatorName: string | null
+  mcc: string | null
+  mnc: string | null
+  registered: boolean
+}
+
 export interface NetworkData {
   networkType: string | null
   ssid: string | null
   bssid: string | null
   ipAddress: string | null
   allLocalIpv4: string[]
+  allLocalIpv6?: string[]
+  cellPermissionGranted?: boolean
+  cellTowers?: CellTowerItem[]
   screenOn: boolean
   evaluation?: {
     when?: string

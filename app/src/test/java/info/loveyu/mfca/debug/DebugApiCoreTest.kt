@@ -1,10 +1,13 @@
 package info.loveyu.mfca.debug
 
+import info.loveyu.mfca.util.network.CellTowerInfo
+import info.loveyu.mfca.util.network.NetworkChecker
 import java.io.IOException
 import java.net.BindException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -192,5 +195,46 @@ class DebugApiCoreTest {
                 mapOf("x-forwarded-for" to "10.0.0.1\r\nInjected"),
             ),
         )
+    }
+
+    @Test
+    fun `network normalizers strip invalid placeholders and ipv6 scope`() {
+        assertEquals("OfficeWiFi", NetworkChecker.normalizeSsid("\"OfficeWiFi\""))
+        assertNull(NetworkChecker.normalizeSsid("\"<unknown ssid>\""))
+        assertNull(NetworkChecker.normalizeSsid("   "))
+
+        assertEquals("aa:bb:cc:dd:ee:ff", NetworkChecker.normalizeBssid("aa:bb:cc:dd:ee:ff"))
+        assertNull(NetworkChecker.normalizeBssid("02:00:00:00:00:00"))
+        assertNull(NetworkChecker.normalizeBssid(""))
+
+        assertEquals("2409:8a1e::1", NetworkChecker.normalizeIpv6Address("2409:8a1e::1%wlan0"))
+        assertNull(NetworkChecker.normalizeIpv6Address("   "))
+    }
+
+    @Test
+    fun `CellTowerInfo toJson serializes fields and nulls`() {
+        val json =
+            CellTowerInfo(
+                    type = "NR",
+                    id = "nr:1a2b3c",
+                    cellId = 0x1a2b3cL,
+                    tacOrLac = 12345,
+                    pciOrPsc = 321,
+                    dbm = -95,
+                    operatorName = "CMCC",
+                    mcc = "460",
+                    mnc = "00",
+                    registered = true,
+                )
+                .toJson()
+
+        assertEquals("NR", json.getString("type"))
+        assertEquals("nr:1a2b3c", json.getString("id"))
+        assertEquals(0x1a2b3cL, json.getLong("cellId"))
+        assertEquals(12345, json.getInt("tacOrLac"))
+        assertEquals(321, json.getInt("pciOrPsc"))
+        assertEquals(-95, json.getInt("dbm"))
+        assertEquals("CMCC", json.getString("operatorName"))
+        assertTrue(json.getBoolean("registered"))
     }
 }

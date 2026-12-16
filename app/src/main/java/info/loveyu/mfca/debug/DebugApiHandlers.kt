@@ -11,6 +11,8 @@ import info.loveyu.mfca.util.LogLevel
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
 import info.loveyu.mfca.util.ScreenStateTracker
+import info.loveyu.mfca.util.network.CellTowerInfo
+import info.loveyu.mfca.util.network.CellTowerInspector
 import info.loveyu.mfca.util.network.NetworkChecker
 import org.json.JSONArray
 import org.json.JSONObject
@@ -177,13 +179,19 @@ internal class DebugApiHandlers(private val context: Context) {
         val whenCond = query["when"]?.takeIf { it.isNotBlank() }
         val denyCond = query["deny"]?.takeIf { it.isNotBlank() }
 
+        val cellPermissionGranted = CellTowerInspector.hasLocationPermission(context)
+        val cellTowers = CellTowerInspector.getRegisteredCellTowers(context)
+
         val data =
             JSONObject().apply {
                 put("networkType", snapshot.networkType ?: JSONObject.NULL)
                 put("ssid", snapshot.ssid ?: JSONObject.NULL)
-                put("bssid", snapshot.bssid ?: JSONObject.NULL)
+                put("bssid", NetworkChecker.normalizeBssid(snapshot.bssid) ?: JSONObject.NULL)
                 put("ipAddress", snapshot.ipAddress ?: JSONObject.NULL)
                 put("allLocalIpv4", JSONArray(NetworkChecker.getAllLocalIpv4Addresses()))
+                put("allLocalIpv6", JSONArray(NetworkChecker.getAllLocalIpv6Addresses()))
+                put("cellPermissionGranted", cellPermissionGranted)
+                put("cellTowers", JSONArray(cellTowers.map { it.toJson() }))
                 put("screenOn", ScreenStateTracker.isScreenOn)
                 if (whenCond != null || denyCond != null) {
                     val eval =
@@ -379,4 +387,18 @@ internal fun ComponentStatus.toJson(): JSONObject =
                 ),
             )
         }
+    }
+
+internal fun CellTowerInfo.toJson(): JSONObject =
+    JSONObject().apply {
+        put("type", type)
+        put("id", id)
+        put("cellId", cellId)
+        put("tacOrLac", tacOrLac ?: JSONObject.NULL)
+        put("pciOrPsc", pciOrPsc ?: JSONObject.NULL)
+        put("dbm", dbm ?: JSONObject.NULL)
+        put("operatorName", operatorName ?: JSONObject.NULL)
+        put("mcc", mcc ?: JSONObject.NULL)
+        put("mnc", mnc ?: JSONObject.NULL)
+        put("registered", registered)
     }
