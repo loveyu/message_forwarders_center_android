@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>FlowGate 控制台</title>
+    <script>
+      ;(function () {
+        var theme = "auto"
+        try {
+          var raw = localStorage.getItem("flowgate-web-store")
+          if (raw) theme = (JSON.parse(raw).state || {}).theme || "auto"
+        } catch (e) {}
+        var dark =
+          theme === "dark" ||
+          (theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches)
+        var root = document.documentElement
+        root.classList.toggle("dark", dark)
+        root.style.backgroundColor = dark ? "#0a0f1e" : "#f5f5f5"
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/app/main.tsx"></script>
+  </body>
+</html>

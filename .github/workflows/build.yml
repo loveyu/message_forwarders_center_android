@@ -59,6 +59,25 @@ jobs:
         with:
           cache-ndk: 'true'
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build Web Console assets
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm run build
+
       - name: Run Spotless check and unit tests
         run: ./gradlew spotlessCheck testDebugUnitTest
 
@@ -117,6 +136,24 @@ jobs:
         uses: ./.github/actions/setup-android-env
         with:
           cache-ndk: 'true'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build Web Console assets
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
 
       - name: Determine version name
         id: build_info

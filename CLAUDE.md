@@ -59,6 +59,7 @@ Spotless + ktfmt（kotlinlangStyle），详细规范见 `.editorconfig` 和 `app
 | Go/Rust 插件示例 | `plugin-examples/{input,output}/{go,rust}/` |
 | 插件测试界面 | `test/input_plugin/InputPluginTestActivity.kt` / `test/output_plugin/OutputPluginTestActivity.kt` |
 | 远程调试 API 与 CLI | `debug/` + `scripts/fg-debug.py`（设置页开启，局域网随机端口 + Token，默认 1 小时自动关闭） |
+| 本地 Web 管理控制台 | `web/`（React + Antd + CodeMirror，构建产物输出到 `app/src/main/assets/web/`，由调试服务直接托管） |
 
 ## 远程调试 API（无线 ADB / 配置流程调试）
 
@@ -79,4 +80,14 @@ python3 scripts/fg-debug.py --adb config backups
 python3 scripts/fg-debug.py --adb action extendDebugApi --minutes 120
 python3 scripts/fg-debug.py --adb screenshot --out /tmp/screen.jpg   # 默认 size=small (480px jpeg)
 python3 scripts/fg-debug.py --adb inject --source http_in --data '{"title":"test"}'
+```
+
+## 本地 Web 控制台（PC 管理与状态查看）
+
+开启「远程调试 API」后，可点击设置页「复制 Web 链接」直接在 PC 浏览器打开内置控制台（`http://<手机IP>:<端口>/#token=<token>`）；前端开发时支持 Vite 本地直连代理到手机 API：
+
+```bash
+pnpm --dir web build                                              # 构建并输出到 app/src/main/assets/web/
+FG_DEBUG_URL=http://<手机IP>:<端口> pnpm --dir web dev             # 本地热更新开发（自动读取 .fg-debug.env，/api/debug 代理至手机）
+FG_DEBUG_URL=http://<手机IP>:<端口> pnpm --dir web dev:tmux start  # 后台 tmux 启动（支持 start/stop/restart/status/logs）
 ```

@@ -1,0 +1,98 @@
+import { useAppStore } from "@/core/store/app"
+import type { ApiEnvelope } from "./types"
+
+export class DebugApiError extends Error {
+  readonly status: number
+  readonly details?: Record<string, unknown>
+
+  constructor(message: string, status: number, details?: Record<string, unknown>) {
+    super(message)
+    this.name = "DebugApiError"
+    this.status = status
+    this.details = details
+  }
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST"
+  query?: Record<string, string | number | boolean | undefined | null>
+  body?: unknown
+  tokenOverride?: string
+}
+
+/**
+ * 统一请求调试 API（自动附加 Bearer Token、解析 {ok, data, error, details} 信封，
+ * 并在 401 时触发认证弹窗）。
+ */
+export async function debugRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = "GET", query, body, tokenOverride } = options
+  const token = (tokenOverride ?? useAppStore.getState().token).trim()
+
+  const search = new URLSearchParams()
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== null && v !== "") {
+        search.set(k, String(v))
+      }
+    }
+  }
+  const qs = search.toString()
+  const url = qs ? `${path}?${qs}` : path
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  let payload: string | undefined
+  if (body !== undefined) {
+    if (typeof body === "string") {
+      headers["Content-Type"] = "text/plain; charset=utf-8"
+      payload = body
+    } else {
+      headers["Content-Type"] = "application/json; charset=utf-8"
+      payload = JSON.stringify(body)
+    }
+  }
+
+  let response: Response
+  try {
+    response = await fetch(url, { method, headers, body: payload })
+  } catch (err) {
+    throw new DebugApiError(
+      `无法连接到调试服务: ${err instanceof Error ? err.message : String(err)}`,
+      0,
+    )
+  }
+
+  if (response.status === 401) {
+    if (!tokenOverride) {
+      useAppStore.getState().setAuthPromptOpen(true)
+    }
+    throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
+  }
+
+  let envelope: ApiEnvelope<T>
+  try {
+    envelope = (await response.json()) as ApiEnvelope<T>
+  } catch {
+    throw new DebugApiError(
+      response.status >= 500
+        ? `调试服务不可达或代理连接失败 (HTTP ${response.status})`
+        : `响应解析失败 (HTTP ${response.status})`,
+      response.status,
+    )
+  }
+
+  if (!response.ok || !envelope.ok || envelope.data === undefined) {
+    throw new DebugApiError(
+      envelope.error || `请求失败 (HTTP ${response.status})`,
+      response.status,
+      envelope.details,
+    )
+  }
+
+  return envelope.data
+}

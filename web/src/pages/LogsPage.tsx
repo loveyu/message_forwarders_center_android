@@ -1,0 +1,219 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+import { App as AntdApp, Button, Card, Input, Select, Space, Switch, Tag, Typography } from "antd"
+import {
+  ClearOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  ReloadOutlined,
+} from "@ant-design/icons"
+import { useMutation } from "@tanstack/react-query"
+import { debugApi } from "@/core/api/endpoints"
+import type { LogItem } from "@/core/api/types"
+import { useAppStore } from "@/core/store/app"
+
+const LEVEL_COLORS: Record<string, string> = {
+  DEBUG: "default",
+  INFO: "blue",
+  WARN: "orange",
+  ERROR: "red",
+}
+
+const MAX_CLIENT_LOGS = 1_500
+
+export default function LogsPage() {
+  const { message } = AntdApp.useApp()
+  const token = useAppStore((s) => s.token)
+
+  const [items, setItems] = useState<LogItem[]>([])
+  const [appLogLevel, setAppLogLevel] = useState<string>("INFO")
+  const [totalBuffered, setTotalBuffered] = useState<number>(0)
+  const [polling, setPolling] = useState(true)
+  const [autoScroll, setAutoScroll] = useState(true)
+  const [minLevel, setMinLevel] = useState<string | undefined>(undefined)
+  const [tagFilter, setTagFilter] = useState("")
+  const [keyword, setKeyword] = useState("")
+  const [loading, setLoading] = useState(false)
+
+  const lastIdRef = useRef<number>(0)
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  const fetchLogs = useCallback(
+    async (reset: boolean) => {
+      if (!token) return
+      if (reset) setLoading(true)
+      try {
+        const res = await debugApi.getLogs({
+          sinceId: reset ? 0 : lastIdRef.current,
+          level: minLevel,
+          tag: tagFilter.trim() || undefined,
+          q: keyword.trim() || undefined,
+          limit: reset ? 300 : 200,
+        })
+        setAppLogLevel(res.logLevel)
+        setTotalBuffered(res.totalBuffered)
+        if (reset) {
+          setItems(res.items)
+        } else if (res.items.length > 0) {
+          setItems((prev) => {
+            const merged = [...prev, ...res.items]
+            return merged.length > MAX_CLIENT_LOGS ? merged.slice(-MAX_CLIENT_LOGS) : merged
+          })
+        }
+        if (res.lastLogId > lastIdRef.current || reset) {
+          lastIdRef.current = res.lastLogId
+        }
+      } catch (err) {
+        if (reset) message.error(err instanceof Error ? err.message : "加载日志失败")
+      } finally {
+        if (reset) setLoading(false)
+      }
+    },
+    [token, minLevel, tagFilter, keyword, message],
+  )
+
+  useEffect(() => {
+    lastIdRef.current = 0
+    void fetchLogs(true)
+  }, [fetchLogs])
+
+  useEffect(() => {
+    if (!polling || !token) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void fetchLogs(false)
+      }
+    }, 2_000)
+    return () => window.clearInterval(timer)
+  }, [polling, token, fetchLogs])
+
+  useEffect(() => {
+    if (autoScroll && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight
+    }
+  }, [items, autoScroll])
+
+  const levelMutation = useMutation({
+    mutationFn: (level: string) => debugApi.setLogLevel(level),
+    onSuccess: (res) => {
+      setAppLogLevel(res.logLevel)
+      message.success(`App 日志等级已切换为 ${res.logLevel}`)
+    },
+    onError: (err) => message.error(err instanceof Error ? err.message : "切换失败"),
+  })
+
+  const clearMutation = useMutation({
+    mutationFn: () => debugApi.runAction("clearLogs"),
+    onSuccess: () => {
+      setItems([])
+      lastIdRef.current = 0
+      message.success("已清空内存日志")
+    },
+    onError: (err) => message.error(err instanceof Error ? err.message : "清空失败"),
+  })
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Typography.Title level={4} className="!mb-0">
+          实时日志
+          <Typography.Text type="secondary" className="ml-2 text-xs font-normal">
+            显示 {items.length} 条 · 设备缓冲 {totalBuffered} 条
+          </Typography.Text>
+        </Typography.Title>
+        <Space wrap>
+          <span className="text-xs opacity-70">App 等级:</span>
+          <Select
+            size="small"
+            value={appLogLevel}
+            loading={levelMutation.isPending}
+            onChange={(v) => levelMutation.mutate(v)}
+            style={{ width: 95 }}
+            options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
+          />
+          <Button
+            size="small"
+            icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+            onClick={() => setPolling((p) => !p)}
+          >
+            {polling ? "暂停轮询" : "继续轮询"}
+          </Button>
+          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => fetchLogs(true)}>
+            重新拉取
+          </Button>
+          <Button
+            size="small"
+            danger
+            icon={<ClearOutlined />}
+            loading={clearMutation.isPending}
+            onClick={() => clearMutation.mutate()}
+          >
+            清空设备日志
+          </Button>
+        </Space>
+      </div>
+
+      <Card size="small">
+        <Space wrap className="mb-3">
+          <Select
+            allowClear
+            placeholder="最低级别"
+            value={minLevel}
+            onChange={setMinLevel}
+            style={{ width: 120 }}
+            options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
+          />
+          <Input
+            allowClear
+            placeholder="Tag 过滤 (逗号分隔, 如 RULE,CONFIG)"
+            value={tagFilter}
+            onChange={(e) => setTagFilter(e.target.value)}
+            style={{ width: 240 }}
+          />
+          <Input
+            allowClear
+            placeholder="关键词搜索"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            style={{ width: 220 }}
+          />
+          <Space size={6}>
+            <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
+            <Typography.Text className="text-xs">自动滚动底部</Typography.Text>
+          </Space>
+        </Space>
+
+        <div
+          ref={listRef}
+          className="mono h-[calc(100vh-260px)] min-h-80 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 dark:border-white/10 dark:bg-white/[0.02]"
+        >
+          {items.length === 0 ? (
+            <div className="py-12 text-center opacity-50">暂无匹配的日志</div>
+          ) : (
+            items.map((log) => (
+              <div
+                key={log.id}
+                className="border-b border-black/5 py-1 last:border-b-0 dark:border-white/5"
+              >
+                <span className="mr-2 opacity-50">#{log.id}</span>
+                <span className="mr-2 opacity-60">{log.timestamp}</span>
+                <Tag
+                  color={LEVEL_COLORS[log.level] || "default"}
+                  className="!mr-1.5 !px-1 !text-[11px] !leading-4"
+                >
+                  {log.level}
+                </Tag>
+                <Tag className="!mr-1.5 !px-1 !text-[11px] !leading-4">{log.tag}</Tag>
+                <span className="break-all whitespace-pre-wrap">{log.message}</span>
+                {log.context && (
+                  <pre className="mt-1 mb-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5">
+                    {log.context}
+                  </pre>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </Card>
+    </div>
+  )
+}

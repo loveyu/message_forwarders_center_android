@@ -11,9 +11,10 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 /**
- * 远程调试 HTTP API 服务端（基于项目已有 NanoHTTPD，监听 0.0.0.0 局域网可用端口）。
+ * 远程调试 HTTP API 与内置 Web 控制台服务端（基于项目已有 NanoHTTPD，监听 0.0.0.0 局域网可用端口）。
  *
- * 所有接口强制校验 Bearer Token（或 X-Debug-Token 请求头），响应统一为 JSON 结构。
+ * - `/api/debug/` 下所有接口强制校验 Bearer Token（或 X-Debug-Token 请求头），响应统一为 JSON 结构；
+ * - 非 `/api/` 的 GET 请求从 APK `assets/web/` 提供本地 Web 控制台静态资源（免 Token，前端携带 Token 调 API）。
  */
 internal class DebugApiServer(
     context: Context,
@@ -21,10 +22,54 @@ internal class DebugApiServer(
     initialToken: String,
 ) : NanoHTTPD("0.0.0.0", listenPort) {
 
+    private val appContext = context.applicationContext
+
     companion object {
         private const val TAG = "DEBUG_API"
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024 // 4 MB
         private const val MIME_JSON = "application/json; charset=utf-8"
+        private const val WEB_ASSET_ROOT = "web"
+
+        /**
+         * 将 HTTP 路径安全映射为 `assets/web/...` 路径，阻止路径穿越（`..`、反斜杠、空字节）。
+         * 返回 null 表示路径非法。
+         */
+        fun resolveWebAssetPath(uri: String): String? {
+            val cleaned = uri.substringBefore('?').substringBefore('#')
+            if (cleaned.contains('\\') || cleaned.contains('\u0000')) return null
+            val segments = cleaned.split('/').filter { it.isNotEmpty() }
+            if (segments.any { it == ".." || it == "." }) return null
+            return if (segments.isEmpty()) {
+                "$WEB_ASSET_ROOT/index.html"
+            } else {
+                "$WEB_ASSET_ROOT/${segments.joinToString("/")}"
+            }
+        }
+
+        /** 判断路径是否指向静态资源文件（缺失时应直接 404 而非 SPA 回退 index.html）。 */
+        fun isStaticAssetPath(uri: String): Boolean {
+            if (uri.startsWith("/static/")) return true
+            val lastSegment = uri.substringAfterLast('/')
+            return lastSegment.contains('.')
+        }
+
+        fun guessMimeType(assetPath: String): String {
+            return when (assetPath.substringAfterLast('.', "").lowercase()) {
+                "html", "htm" -> "text/html; charset=utf-8"
+                "js", "mjs" -> "application/javascript; charset=utf-8"
+                "css" -> "text/css; charset=utf-8"
+                "json" -> "application/json; charset=utf-8"
+                "svg" -> "image/svg+xml"
+                "png" -> "image/png"
+                "jpg", "jpeg" -> "image/jpeg"
+                "webp" -> "image/webp"
+                "ico" -> "image/x-icon"
+                "woff2" -> "font/woff2"
+                "woff" -> "font/woff"
+                "txt" -> "text/plain; charset=utf-8"
+                else -> "application/octet-stream"
+            }
+        }
 
         /**
          * 常量时间校验请求头中的调试 Token。
@@ -83,6 +128,10 @@ internal class DebugApiServer(
     override fun serve(session: IHTTPSession): Response {
         val uri = (session.uri ?: "/").trimEnd('/').ifEmpty { "/" }
         val method = session.method
+
+        if (!uri.startsWith("/api/")) {
+            return serveWebAsset(method, uri)
+        }
 
         if (!isAuthorized(session.headers, authToken)) {
             LogManager.logWarn(
@@ -198,6 +247,79 @@ internal class DebugApiServer(
                 jsonError(status, err.message ?: err::class.java.simpleName)
             },
         )
+    }
+
+    private fun serveWebAsset(method: Method, uri: String): Response {
+        if (method != Method.GET && method != Method.HEAD) {
+            return newFixedLengthResponse(
+                Response.Status.METHOD_NOT_ALLOWED,
+                MIME_PLAINTEXT,
+                "Method Not Allowed",
+            )
+        }
+        val assetPath =
+            resolveWebAssetPath(uri)
+                ?: return newFixedLengthResponse(
+                    Response.Status.FORBIDDEN,
+                    MIME_PLAINTEXT,
+                    "Forbidden",
+                )
+
+        val bytes = readAssetBytesOrNull(assetPath)
+        if (bytes != null) {
+            return buildAssetResponse(assetPath, bytes)
+        }
+
+        if (isStaticAssetPath(uri)) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not Found")
+        }
+
+        val indexPath = "$WEB_ASSET_ROOT/index.html"
+        val indexBytes = readAssetBytesOrNull(indexPath)
+        if (indexBytes != null) {
+            return buildAssetResponse(indexPath, indexBytes)
+        }
+
+        val hintHtml =
+            """
+            <!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>FlowGate Web 控制台未构建</title></head>
+            <body style="font-family:sans-serif;max-width:600px;margin:48px auto;line-height:1.6;padding:0 16px;">
+              <h2>FlowGate 内置 Web 控制台尚未构建</h2>
+              <p>当前 APK 未包含 <code>assets/web/index.html</code>。</p>
+              <p>请在项目根目录执行 <code>pnpm --dir web build</code> 后重新打包，或在开发机执行 <code>cd web &amp;&amp; pnpm dev</code> 代理到本机调试 API。</p>
+            </body></html>
+            """.trimIndent()
+        return newFixedLengthResponse(
+            Response.Status.SERVICE_UNAVAILABLE,
+            "text/html; charset=utf-8",
+            hintHtml,
+        )
+    }
+
+    private fun readAssetBytesOrNull(assetPath: String): ByteArray? {
+        return try {
+            appContext.assets.open(assetPath).use { it.readBytes() }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private fun buildAssetResponse(assetPath: String, bytes: ByteArray): Response {
+        val response =
+            newFixedLengthResponse(
+                Response.Status.OK,
+                guessMimeType(assetPath),
+                ByteArrayInputStream(bytes),
+                bytes.size.toLong(),
+            )
+        val cacheControl =
+            if (assetPath.startsWith("$WEB_ASSET_ROOT/static/")) {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            }
+        response.addHeader("Cache-Control", cacheControl)
+        return response
     }
 
     private fun readRequestBody(session: IHTTPSession): String {

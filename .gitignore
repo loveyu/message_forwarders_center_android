@@ -40,3 +40,4 @@ keystore.properties
 
 .kotlin/sessions
 .fg-debug.env
+app/src/main/assets/web/

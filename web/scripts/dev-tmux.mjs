@@ -1,0 +1,177 @@
+/**
+ * 在后台 tmux session（flowgate-web-dev）中管理本地 Vite 开发服务器。
+ *
+ * 用法：
+ *   pnpm --dir web dev:tmux [start|stop|restart|status|logs] [端口]
+ *
+ * 环境变量：
+ *   FG_DEBUG_URL / VITE_PROXY_TARGET / FG_DEBUG_PORT / VITE_DEV_PORT / VITE_HOST
+ *   （同时自动兼容仓库根目录 .fg-debug.env，与 scripts/fg-debug.py 共享）
+ */
+import { spawnSync } from "node:child_process"
+import process from "node:process"
+import { loadEnv } from "vite"
+
+const ROOT = process.cwd()
+const SESSION = "flowgate-web-dev"
+
+Object.assign(process.env, loadEnv("development", ROOT, ""))
+
+const args = process.argv.slice(2)
+let action = "start"
+let port = Number(process.env.VITE_DEV_PORT) || 17325
+
+for (const arg of args) {
+  if (["start", "stop", "restart", "status", "logs"].includes(arg)) {
+    action = arg
+  } else if (arg !== "--" && /^\d+$/.test(arg)) {
+    port = Number(arg)
+  }
+}
+
+if (process.platform === "win32") {
+  console.error("错误：tmux 不支持 Windows，请直接使用 `pnpm --dir web dev`。")
+  process.exit(1)
+}
+if (spawnSync("tmux", ["-V"], { encoding: "utf-8" }).status !== 0) {
+  console.error("错误：未安装 tmux（请先安装 tmux）")
+  process.exit(1)
+}
+
+function tmux(tmuxArgs, inherit = false) {
+  return spawnSync("tmux", tmuxArgs, {
+    cwd: ROOT,
+    encoding: "utf-8",
+    stdio: inherit ? "inherit" : "pipe",
+  })
+}
+
+function sessionExists() {
+  return tmux(["has-session", "-t", SESSION]).status === 0
+}
+
+async function portAlive(targetPort) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${targetPort}/`)
+    return res.status < 500
+  } catch {
+    return false
+  }
+}
+
+function killPortListener(targetPort) {
+  if (process.platform === "linux") {
+    spawnSync("fuser", ["-k", `${targetPort}/tcp`], { stdio: "ignore" })
+  } else if (process.platform === "darwin") {
+    spawnSync("sh", ["-c", `lsof -ti:${targetPort} -sTCP:LISTEN | xargs kill -9`], {
+      stdio: "ignore",
+    })
+  }
+}
+
+function shellEscape(val) {
+  return `'${String(val).replace(/'/g, "'\\''")}'`
+}
+
+async function doStart() {
+  if (sessionExists()) {
+    console.log(`已在运行：tmux session「${SESSION}」已存在 -> http://localhost:${port}/`)
+    console.log(`查看日志：tmux attach -t ${SESSION}（或运行 pnpm --dir web dev:tmux restart）`)
+    return
+  }
+
+  if (await portAlive(port)) {
+    console.log(`端口 ${port} 已被占用，尝试清理残留进程...`)
+    killPortListener(port)
+    await new Promise((r) => setTimeout(r, 800))
+    if (await portAlive(port)) {
+      console.error(`错误：端口 ${port} 仍被其他进程占用，请改用其他端口或手动释放。`)
+      process.exit(1)
+    }
+  }
+
+  const forwardEnv = {
+    VITE_DEV_PORT: String(port),
+    VITE_HOST: process.env.VITE_HOST ?? "",
+    VITE_PROXY_TARGET: process.env.VITE_PROXY_TARGET ?? "",
+    FG_DEBUG_URL: process.env.FG_DEBUG_URL ?? "",
+    FG_DEBUG_PORT: process.env.FG_DEBUG_PORT ?? "",
+  }
+  const envPrefix = Object.entries(forwardEnv)
+    .filter(([, v]) => v !== "")
+    .map(([k, v]) => `${k}=${shellEscape(v)}`)
+    .join(" ")
+
+  const viteBin = `${ROOT}/node_modules/vite/bin/vite.js`
+  const cmd = `${envPrefix} ${shellEscape(process.execPath)} ${shellEscape(viteBin)} --port ${port} --strictPort`
+
+  const res = tmux(["new-session", "-d", "-s", SESSION, "-c", ROOT, cmd])
+  if (res.status !== 0) {
+    console.error(`启动 tmux session 失败：${res.stderr || res.stdout}`)
+    process.exit(1)
+  }
+
+  for (let i = 0; i < 15; i++) {
+    if (await portAlive(port)) {
+      console.log(`已启动：tmux session「${SESSION}」`)
+      console.log(`访问地址：http://localhost:${port}/`)
+      if (forwardEnv.FG_DEBUG_URL || forwardEnv.VITE_PROXY_TARGET) {
+        console.log(`API 代理：${forwardEnv.VITE_PROXY_TARGET || forwardEnv.FG_DEBUG_URL}`)
+      }
+      console.log(`查看输出：tmux attach -t ${SESSION}（脱离按 Ctrl+B 再按 D）`)
+      return
+    }
+    if (!sessionExists()) {
+      console.error(`启动失败：tmux session「${SESSION}」已异常退出。`)
+      process.exit(1)
+    }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+
+  console.log(`提示：端口 ${port} 尚未就绪，请查看输出：tmux attach -t ${SESSION}`)
+}
+
+function doStop() {
+  if (sessionExists()) {
+    tmux(["kill-session", "-t", SESSION])
+    console.log(`已停止：tmux session「${SESSION}」`)
+  } else {
+    console.log(`未运行：tmux session「${SESSION}」不存在`)
+  }
+  killPortListener(port)
+}
+
+async function doStatus() {
+  const running = sessionExists() ? "运行中" : "未运行"
+  const alive = (await portAlive(port)) ? "存活" : "未响应"
+  console.log(`session：${SESSION}（${running}）`)
+  console.log(`地址：http://localhost:${port}/（${alive}）`)
+}
+
+function doLogs() {
+  if (!sessionExists()) {
+    console.log(`未运行：tmux session「${SESSION}」不存在`)
+    process.exit(1)
+  }
+  const out = tmux(["capture-pane", "-t", SESSION, "-p", "-S", "-80"])
+  process.stdout.write(out.stdout || "")
+}
+
+switch (action) {
+  case "start":
+    await doStart()
+    break
+  case "stop":
+    doStop()
+    break
+  case "restart":
+    doStop()
+    await new Promise((r) => setTimeout(r, 600))
+    await doStart()
+    break
+  case "logs":
+    doLogs()
+    break
+  default:
+    await doStatus()
+}

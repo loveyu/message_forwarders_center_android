@@ -1,0 +1,41 @@
+import { lazy, Suspense } from "react"
+import { createBrowserRouter, Navigate } from "react-router"
+import { Spin } from "antd"
+import { AdminLayout } from "@/core/layout/AdminLayout"
+
+const DashboardPage = lazy(() => import("@/pages/DashboardPage"))
+const ComponentsPage = lazy(() => import("@/pages/ComponentsPage"))
+const LogsPage = lazy(() => import("@/pages/LogsPage"))
+const ConfigPage = lazy(() => import("@/pages/ConfigPage"))
+const RuleLabPage = lazy(() => import("@/pages/RuleLabPage"))
+const SettingsPage = lazy(() => import("@/pages/SettingsPage"))
+
+function wrapLazy(node: React.ReactNode) {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex h-64 items-center justify-center">
+          <Spin size="large" />
+        </div>
+      }
+    >
+      {node}
+    </Suspense>
+  )
+}
+
+export const router = createBrowserRouter([
+  {
+    path: "/",
+    element: <AdminLayout />,
+    children: [
+      { index: true, element: wrapLazy(<DashboardPage />) },
+      { path: "components", element: wrapLazy(<ComponentsPage />) },
+      { path: "logs", element: wrapLazy(<LogsPage />) },
+      { path: "config", element: wrapLazy(<ConfigPage />) },
+      { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },
+      { path: "settings", element: wrapLazy(<SettingsPage />) },
+      { path: "*", element: <Navigate to="/" replace /> },
+    ],
+  },
+])

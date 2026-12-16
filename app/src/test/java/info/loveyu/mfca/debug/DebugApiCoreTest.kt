@@ -135,4 +135,28 @@ class DebugApiCoreTest {
         // 原图宽度小于目标档位时不放大
         assertEquals(400 to 800, DebugScreenshotHelper.computeTargetDimensions(400, 800, ScreenshotSize.SMALL))
     }
+
+    @Test
+    fun `resolveWebAssetPath normalizes routes and blocks traversal`() {
+        assertEquals("web/index.html", DebugApiServer.resolveWebAssetPath("/"))
+        assertEquals("web/index.html", DebugApiServer.resolveWebAssetPath(""))
+        assertEquals("web/static/app.js", DebugApiServer.resolveWebAssetPath("/static/app.js"))
+        assertEquals("web/components", DebugApiServer.resolveWebAssetPath("/components?tab=1"))
+        assertEquals(null, DebugApiServer.resolveWebAssetPath("/../config_schema.md"))
+        assertEquals(null, DebugApiServer.resolveWebAssetPath("/static/../../etc/passwd"))
+        assertEquals(null, DebugApiServer.resolveWebAssetPath("/static\\app.js"))
+
+        assertTrue(DebugApiServer.isStaticAssetPath("/static/index-abc.js"))
+        assertTrue(DebugApiServer.isStaticAssetPath("/favicon.svg"))
+        assertFalse(DebugApiServer.isStaticAssetPath("/components"))
+        assertFalse(DebugApiServer.isStaticAssetPath("/rule-lab"))
+
+        assertEquals("text/html; charset=utf-8", DebugApiServer.guessMimeType("web/index.html"))
+        assertEquals(
+            "application/javascript; charset=utf-8",
+            DebugApiServer.guessMimeType("web/static/index.js"),
+        )
+        assertEquals("text/css; charset=utf-8", DebugApiServer.guessMimeType("web/static/index.css"))
+        assertEquals("image/svg+xml", DebugApiServer.guessMimeType("web/favicon.svg"))
+    }
 }

@@ -1,0 +1,114 @@
+import { debugRequest } from "./client"
+import type {
+  BackupsData,
+  ComponentsData,
+  ConfigApplyData,
+  ConfigGetData,
+  ConfigValidationData,
+  DebugStatusData,
+  InjectTraceData,
+  LogsData,
+  M2mData,
+  NetworkData,
+  ScreenshotData,
+  ScreenshotSize,
+  SettingsSnapshot,
+} from "./types"
+
+export const debugApi = {
+  getStatus: (tokenOverride?: string) =>
+    debugRequest<DebugStatusData>("/api/debug/status", { tokenOverride }),
+
+  getComponents: (params?: {
+    summary?: boolean
+    type?: string
+    enabled?: boolean
+    running?: boolean
+    hasError?: boolean
+    q?: string
+  }) => debugRequest<ComponentsData>("/api/debug/components", { query: params }),
+
+  getNetwork: (params?: { refresh?: boolean; when?: string; deny?: string }) =>
+    debugRequest<NetworkData>("/api/debug/network", { query: params }),
+
+  getM2m: () => debugRequest<M2mData>("/api/debug/m2m"),
+
+  getLogs: (params?: {
+    sinceId?: number
+    level?: string
+    tag?: string
+    q?: string
+    limit?: number
+  }) => debugRequest<LogsData>("/api/debug/logs", { query: params }),
+
+  setLogLevel: (level: string) =>
+    debugRequest<{ logLevel: string }>("/api/debug/log-level", {
+      method: "POST",
+      body: { level },
+    }),
+
+  getConfig: () => debugRequest<ConfigGetData>("/api/debug/config"),
+
+  validateConfig: (yaml: string) =>
+    debugRequest<ConfigValidationData>("/api/debug/config/validate", {
+      method: "POST",
+      body: { yaml },
+    }),
+
+  applyConfig: (params: { yaml: string; persist: boolean; configUrl?: string }) =>
+    debugRequest<ConfigApplyData>("/api/debug/config/apply", {
+      method: "POST",
+      body: params,
+    }),
+
+  downloadConfig: (params: {
+    url?: string
+    insecure?: boolean
+    apply: boolean
+    persist: boolean
+    backup: boolean
+  }) =>
+    debugRequest<ConfigApplyData & { yaml?: string }>("/api/debug/config/download", {
+      method: "POST",
+      body: params,
+    }),
+
+  getBackups: () => debugRequest<BackupsData>("/api/debug/config/backups"),
+
+  restoreBackup: (params: { fileName: string; apply: boolean; persist: boolean }) =>
+    debugRequest<ConfigApplyData & { yaml?: string }>("/api/debug/config/backups/restore", {
+      method: "POST",
+      body: params,
+    }),
+
+  getSettings: () => debugRequest<SettingsSnapshot>("/api/debug/settings"),
+
+  updateSettings: (patch: Record<string, unknown>) =>
+    debugRequest<{ updated: string[]; settings: SettingsSnapshot }>("/api/debug/settings", {
+      method: "POST",
+      body: patch,
+    }),
+
+  runAction: (action: string, extra?: Record<string, unknown>) =>
+    debugRequest<Record<string, unknown>>("/api/debug/action", {
+      method: "POST",
+      body: { action, ...extra },
+    }),
+
+  inject: (params: {
+    source?: string
+    ruleName?: string
+    data?: string
+    headers?: Record<string, string>
+    dryRun: boolean
+    executeCalls: boolean
+    yaml?: string
+  }) =>
+    debugRequest<InjectTraceData>("/api/debug/inject", {
+      method: "POST",
+      body: params,
+    }),
+
+  getScreenshot: (params: { size: ScreenshotSize; format?: string; quality?: number }) =>
+    debugRequest<ScreenshotData>("/api/debug/screenshot", { query: params }),
+}

@@ -126,6 +126,14 @@ fun DebugApiSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     OutlinedButton(
+                        onClick = {
+                            val webUrl = "$primaryUrl/#token=${state.token}"
+                            copyText(context, "Web 控制台链接", webUrl)
+                        },
+                    ) {
+                        Text("复制 Web 链接")
+                    }
+                    OutlinedButton(
                         onClick = { copyText(context, "调试地址", primaryUrl) },
                     ) {
                         Text("复制地址")
