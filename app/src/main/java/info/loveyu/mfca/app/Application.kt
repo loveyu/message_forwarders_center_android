@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Process
 import info.loveyu.mfca.debug.DebugApiManager
+import info.loveyu.mfca.debug.DebugScreenshotHelper
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.theme.ThemeModeManager
@@ -29,6 +30,7 @@ class Application : Application() {
             }
 
             override fun onActivityResumed(activity: Activity) {
+                DebugScreenshotHelper.onActivityResumed(activity)
                 if (ForwardService.isServiceAlive()) {
                     LinkManager.refreshNetworkState()
                 }
@@ -40,11 +42,17 @@ class Application : Application() {
                 lastActivityResumeTime = System.currentTimeMillis()
             }
 
-            override fun onActivityStarted(activity: Activity) {}
-            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStarted(activity: Activity) {
+                DebugScreenshotHelper.onActivityStarted(activity)
+            }
+            override fun onActivityPaused(activity: Activity) {
+                DebugScreenshotHelper.onActivityPaused(activity)
+            }
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+            override fun onActivityDestroyed(activity: Activity) {
+                DebugScreenshotHelper.onActivityDestroyed(activity)
+            }
         })
     }
 

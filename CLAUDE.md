@@ -66,11 +66,17 @@ Spotless + ktfmt（kotlinlangStyle），详细规范见 `.editorconfig` 和 `app
 
 ```bash
 python3 scripts/fg-debug.py --adb status
+python3 scripts/fg-debug.py --adb settings get
+python3 scripts/fg-debug.py --adb settings set --log-level DEBUG --insecure-ssl true --extend-minutes 120
 python3 scripts/fg-debug.py --adb components --summary
 python3 scripts/fg-debug.py --adb components --errors
 python3 scripts/fg-debug.py --adb network --when "network=wifi"
 python3 scripts/fg-debug.py --adb logs --since 0 --tag CONFIG,RULE --plain
 python3 scripts/fg-debug.py --adb config validate samples/full.yaml
 python3 scripts/fg-debug.py --adb config apply samples/full.yaml
+python3 scripts/fg-debug.py --adb config download https://example.com/config.yaml
+python3 scripts/fg-debug.py --adb config backups
+python3 scripts/fg-debug.py --adb action extendDebugApi --minutes 120
+python3 scripts/fg-debug.py --adb screenshot --out /tmp/screen.jpg   # 默认 size=small (480px jpeg)
 python3 scripts/fg-debug.py --adb inject --source http_in --data '{"title":"test"}'
 ```

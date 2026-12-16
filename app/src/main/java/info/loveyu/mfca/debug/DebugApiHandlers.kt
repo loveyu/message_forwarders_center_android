@@ -82,6 +82,10 @@ internal class DebugApiHandlers(private val context: Context) {
                         put("lastLogId", lastLogId)
                         put("bufferedLogCount", logs.size)
                         put("screenOn", ScreenStateTracker.isScreenOn)
+                        put(
+                            "currentActivity",
+                            DebugScreenshotHelper.currentActivityName() ?: JSONObject.NULL,
+                        )
                     },
                 )
                 put(

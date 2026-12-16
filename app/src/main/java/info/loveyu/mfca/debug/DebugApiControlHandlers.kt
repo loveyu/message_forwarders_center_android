@@ -17,6 +17,8 @@ import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.component.getAllComponentStatuses
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
+import info.loveyu.mfca.util.cache.IconCacheManager
+import info.loveyu.mfca.util.config.ConfigBackupManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.Base64
 import org.json.JSONArray
@@ -120,6 +122,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 ?: json?.optString("action")?.takeIf { it.isNotBlank() }
                 ?: return ApiResult.error(Status.BAD_REQUEST, "缺少参数 action")
 
+        val extra = JSONObject()
         when (action) {
             "start" -> sendServiceAction(ForwardService.ACTION_START)
             "stop" -> sendServiceAction(ForwardService.ACTION_STOP)
@@ -136,8 +139,33 @@ internal class DebugApiControlHandlers(private val context: Context) {
             "toggleWakeLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WAKELOCK)
             "toggleWifiLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WIFILOCK)
             "clearLogs" -> LogManager.clearLogs()
+            "clearAllLogs" -> LogManager.clearAllLogs(context)
+            "clearIconCache" -> {
+                IconCacheManager.getInstance(context).clearAll()
+                ForwardService.clearIconCaches()
+            }
+            "clearBackups" -> {
+                val ok = ConfigBackupManager.clearAllBackups(context)
+                extra.put("cleared", ok)
+            }
             "refreshNetwork" -> NetworkChecker.refreshCache(context)
-            "extendDebugApi" -> DebugApiManager.extend()
+            "extendDebugApi" -> {
+                val minutes =
+                    query["minutes"]?.toIntOrNull()
+                        ?: json?.takeIf { it.has("minutes") }?.optInt("minutes", -1)
+                        ?: 60
+                if (minutes !in 1..(24 * 60)) {
+                    return ApiResult.error(Status.BAD_REQUEST, "minutes 必须在 1..1440 之间")
+                }
+                val updated = DebugApiManager.extend(minutes * 60_000L)
+                extra.put("minutes", minutes)
+                extra.put("expiresAtMs", updated.expiresAtMs)
+                extra.put("remainingSec", updated.remainingMs() / 1000L)
+            }
+            "disableDebugApi" -> {
+                DebugApiManager.disableAsync(reason = "api_request")
+                extra.put("closing", true)
+            }
             else -> return ApiResult.error(Status.BAD_REQUEST, "未知 action: $action")
         }
 
@@ -146,6 +174,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 put("action", action)
                 put("serviceAlive", ForwardService.isServiceAlive())
                 put("serviceRunning", ForwardService.isRunning)
+                extra.keys().forEach { key -> put(key, extra.get(key)) }
             }
         return ApiResult.ok(data)
     }
@@ -228,7 +257,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
 
     // ── 辅助方法 ──
 
-    private fun sendServiceAction(serviceAction: String) {
+    internal fun sendServiceAction(serviceAction: String) {
         val intent = Intent(context, ForwardService::class.java).apply { action = serviceAction }
         if (serviceAction == ForwardService.ACTION_STOP) {
             context.startService(intent)
@@ -278,7 +307,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
         return YamlPayload(yaml = body)
     }
 
-    private data class ValidationReport(
+    internal data class ValidationReport(
         val valid: Boolean,
         val errors: List<String>,
         val warnings: List<String>,
@@ -312,7 +341,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
             }
     }
 
-    private fun validateYamlDetailed(yamlText: String): ValidationReport {
+    internal fun validateYamlDetailed(yamlText: String): ValidationReport {
         val warnings = mutableListOf<String>()
         val rawMap =
             try {

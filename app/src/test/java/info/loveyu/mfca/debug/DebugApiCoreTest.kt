@@ -118,4 +118,21 @@ class DebugApiCoreTest {
         val stopped = DebugApiState(isRunning = false, expiresAtMs = 10_000L)
         assertEquals(0L, stopped.remainingMs(nowMs = 6_000L))
     }
+
+    @Test
+    fun `ScreenshotSize parses presets and scales proportionally`() {
+        assertEquals(ScreenshotSize.SMALL, ScreenshotSize.parseOrNull("small"))
+        assertEquals(ScreenshotSize.MEDIUM, ScreenshotSize.parseOrNull("MEDIUM"))
+        assertEquals(ScreenshotSize.LARGE, ScreenshotSize.parseOrNull("large"))
+        assertEquals(ScreenshotSize.ORIGINAL, ScreenshotSize.parseOrNull("original"))
+        assertEquals(null, ScreenshotSize.parseOrNull(null))
+        assertEquals(null, ScreenshotSize.parseOrNull("invalid"))
+
+        assertEquals(480 to 1067, DebugScreenshotHelper.computeTargetDimensions(1220, 2712, ScreenshotSize.SMALL))
+        assertEquals(720 to 1601, DebugScreenshotHelper.computeTargetDimensions(1220, 2712, ScreenshotSize.MEDIUM))
+        assertEquals(1080 to 2401, DebugScreenshotHelper.computeTargetDimensions(1220, 2712, ScreenshotSize.LARGE))
+        assertEquals(1220 to 2712, DebugScreenshotHelper.computeTargetDimensions(1220, 2712, ScreenshotSize.ORIGINAL))
+        // 原图宽度小于目标档位时不放大
+        assertEquals(400 to 800, DebugScreenshotHelper.computeTargetDimensions(400, 800, ScreenshotSize.SMALL))
+    }
 }

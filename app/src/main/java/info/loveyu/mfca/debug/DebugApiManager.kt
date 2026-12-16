@@ -189,6 +189,11 @@ object DebugApiManager {
         }
     }
 
+    /** 延迟一小段时间后异步关闭（用于 HTTP API 响应写回客户端后再断开监听）。 */
+    fun disableAsync(delayMs: Long = 150L, reason: String = "api_request") {
+        scheduler.schedule({ disable(reason = reason) }, delayMs.coerceAtLeast(10L), TimeUnit.MILLISECONDS)
+    }
+
     /** 将自动关闭时间重置为当前时间起 [durationMs]（默认 1 小时）。 */
     fun extend(durationMs: Long = DEFAULT_DURATION_MS): DebugApiState {
         synchronized(lock) {

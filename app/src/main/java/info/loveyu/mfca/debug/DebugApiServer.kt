@@ -3,6 +3,7 @@ package info.loveyu.mfca.debug
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD
 import info.loveyu.mfca.util.LogManager
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLDecoder
@@ -63,6 +64,8 @@ internal class DebugApiServer(
 
     private val handlers = DebugApiHandlers(context.applicationContext)
     private val controlHandlers = DebugApiControlHandlers(context.applicationContext)
+    private val settingsHandlers =
+        DebugApiSettingsHandlers(context.applicationContext, controlHandlers)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -104,8 +107,12 @@ internal class DebugApiServer(
             }
 
         return try {
-            val result = route(method, uri, query, body)
-            jsonResponse(result.status, result.body)
+            if (uri == "/api/debug/screenshot" && method == Method.GET) {
+                handleScreenshotRequest(query)
+            } else {
+                val result = route(method, uri, query, body)
+                jsonResponse(result.status, result.body)
+            }
         } catch (e: Exception) {
             LogManager.logError(TAG, "处理请求异常 ${method.name} $uri: ${e.message}")
             jsonError(Response.Status.INTERNAL_ERROR, e.message ?: e::class.java.simpleName)
@@ -132,12 +139,65 @@ internal class DebugApiServer(
                 controlHandlers.handleValidateConfig(body)
             uri == "/api/debug/config/apply" && method == Method.POST ->
                 controlHandlers.handleApplyConfig(query, body)
+            uri == "/api/debug/config/download" && method == Method.POST ->
+                settingsHandlers.handleDownloadConfig(body)
+            uri == "/api/debug/config/backups" && method == Method.GET ->
+                settingsHandlers.handleListBackups()
+            uri == "/api/debug/config/backups/restore" && method == Method.POST ->
+                settingsHandlers.handleRestoreBackup(body)
+            uri == "/api/debug/settings" && method == Method.GET ->
+                settingsHandlers.handleGetSettings()
+            uri == "/api/debug/settings" && method == Method.POST ->
+                settingsHandlers.handleUpdateSettings(body)
             uri == "/api/debug/action" && method == Method.POST ->
                 controlHandlers.handleAction(query, body)
             uri == "/api/debug/inject" && method == Method.POST ->
                 controlHandlers.handleInject(body)
             else -> ApiResult.error(Response.Status.NOT_FOUND, "not found: ${method.name} $uri")
         }
+    }
+
+    private fun handleScreenshotRequest(query: Map<String, String>): Response {
+        val rawSize = query["size"]?.takeIf { it.isNotBlank() }
+        val size =
+            if (rawSize == null) {
+                ScreenshotSize.SMALL
+            } else {
+                ScreenshotSize.parseOrNull(rawSize)
+                    ?: return jsonError(
+                        Response.Status.BAD_REQUEST,
+                        "不支持的 size: $rawSize（可选: ${ScreenshotSize.allowedKeysText}，默认 small）",
+                    )
+            }
+        val format = query["format"]?.takeIf { it.isNotBlank() }
+        val quality = query["quality"]?.toIntOrNull()
+        val rawBinary = query["raw"].equals("true", ignoreCase = true)
+
+        val result = DebugScreenshotHelper.captureCurrentActivity(size, format, quality)
+        return result.fold(
+            onSuccess = { shot ->
+                if (rawBinary) {
+                    newFixedLengthResponse(
+                        Response.Status.OK,
+                        shot.mimeType,
+                        ByteArrayInputStream(shot.bytes),
+                        shot.bytes.size.toLong(),
+                    )
+                } else {
+                    val apiResult = ApiResult.ok(shot.toJson())
+                    jsonResponse(apiResult.status, apiResult.body)
+                }
+            },
+            onFailure = { err ->
+                val status =
+                    when (err) {
+                        is IllegalArgumentException -> Response.Status.BAD_REQUEST
+                        is IllegalStateException -> Response.Status.CONFLICT
+                        else -> Response.Status.INTERNAL_ERROR
+                    }
+                jsonError(status, err.message ?: err::class.java.simpleName)
+            },
+        )
     }
 
     private fun readRequestBody(session: IHTTPSession): String {

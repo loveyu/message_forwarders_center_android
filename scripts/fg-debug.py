@@ -226,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lvl = sub.add_parser("log-level", help="动态切换日志级别")
     p_lvl.add_argument("level", choices=["DEBUG", "INFO", "WARN", "ERROR"])
 
-    p_cfg = sub.add_parser("config", help="配置读取、校验与热更新")
+    p_cfg = sub.add_parser("config", help="配置读取、校验、下载、备份与热更新")
     cfg_sub = p_cfg.add_subparsers(dest="cfg_cmd", required=True)
     p_cfg_get = cfg_sub.add_parser("get", help="获取当前保存的 YAML 配置")
     p_cfg_get.add_argument("--yaml-only", action="store_true", help="仅输出纯 YAML 文本")
@@ -236,8 +236,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg_apply.add_argument("file", help="YAML 文件路径")
     p_cfg_apply.add_argument("--persist", action="store_true", help="同时持久化到手机存储")
     p_cfg_apply.add_argument("--config-url", default="", help="可选：更新记录的 configUrl")
+    p_cfg_dl = cfg_sub.add_parser("download", help="通过 App 自身网络从 URL 下载并校验/应用配置")
+    p_cfg_dl.add_argument("url", nargs="?", default="", help="配置 URL（省略则复用已保存的 configUrl）")
+    p_cfg_dl.add_argument("--insecure", choices=["true", "false"], help="是否跳过 SSL 校验（默认跟随系统设置）")
+    p_cfg_dl.add_argument("--no-apply", action="store_true", help="仅下载校验，不应用到运行态")
+    p_cfg_dl.add_argument("--no-persist", action="store_true", help="不持久化到手机存储")
+    p_cfg_dl.add_argument("--no-backup", action="store_true", help="应用前不备份旧配置")
+    cfg_sub.add_parser("backups", help="列出手机端保存的配置备份")
+    p_cfg_restore = cfg_sub.add_parser("restore", help="从指定备份文件恢复配置")
+    p_cfg_restore.add_argument("file_name", help="备份文件名（从 config backups 获取）")
+    p_cfg_restore.add_argument("--no-apply", action="store_true", help="仅读取/保存，不立即应用")
+    p_cfg_restore.add_argument("--no-persist", action="store_true", help="不覆盖已持久化配置")
 
-    p_act = sub.add_parser("action", help="执行服务控制动作")
+    p_set = sub.add_parser("settings", help="查看或调整系统设置页开关与运行参数")
+    set_sub = p_set.add_subparsers(dest="set_cmd", required=True)
+    set_sub.add_parser("get", help="获取所有系统设置、缓存/备份统计与调试 API 剩余时间")
+    p_set_upd = set_sub.add_parser("set", help="局部修改一项或多项系统设置")
+    p_set_upd.add_argument("--auto-start", choices=["true", "false"], help="开机自启动")
+    p_set_upd.add_argument("--show-tab-label", choices=["true", "false"], help="显示底部标签文字")
+    p_set_upd.add_argument("--insecure-ssl", choices=["true", "false"], help="跳过配置下载 SSL 校验")
+    p_set_upd.add_argument("--theme", choices=["auto", "light", "dark"], help="主题样式")
+    p_set_upd.add_argument("--log-level", choices=["DEBUG", "INFO", "WARN", "ERROR"], help="日志等级")
+    p_set_upd.add_argument("--log-to-file", choices=["true", "false"], help="日志保存到文件")
+    p_set_upd.add_argument("--logcat-all", choices=["true", "false"], help="所有日志记录到 Logcat")
+    p_set_upd.add_argument("--max-log-lines", type=int, help="内存日志最大条数 (100..20000)")
+    p_set_upd.add_argument("--receive", choices=["true", "false"], help="接收消息开关")
+    p_set_upd.add_argument("--forward", choices=["true", "false"], help="转发消息开关")
+    p_set_upd.add_argument("--wakelock", choices=["true", "false"], help="WakeLock 开关")
+    p_set_upd.add_argument("--wifilock", choices=["true", "false"], help="WiFiLock 开关")
+    p_set_upd.add_argument("--extend-minutes", type=int, help="重置远程调试 API 剩余分钟数 (1..1440)")
+
+    p_act = sub.add_parser("action", help="执行服务控制或维护动作")
     p_act.add_argument(
         "name",
         choices=[
@@ -250,10 +279,15 @@ def build_parser() -> argparse.ArgumentParser:
             "toggleWakeLock",
             "toggleWifiLock",
             "clearLogs",
+            "clearAllLogs",
+            "clearIconCache",
+            "clearBackups",
             "refreshNetwork",
             "extendDebugApi",
+            "disableDebugApi",
         ],
     )
+    p_act.add_argument("--minutes", type=int, help="配合 extendDebugApi 指定延长分钟数 (默认 60)")
 
     p_inj = sub.add_parser("inject", help="注入测试消息并追踪规则引擎完整 Pipeline")
     p_inj.add_argument("--source", default="", help="输入源名称 (rule.from)")
@@ -269,6 +303,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--live", action="store_true", help="非 dryRun，实际派发到 Output")
     p_inj.add_argument("--execute-calls", action="store_true", help="dryRun 时也执行外部 HTTP call")
     p_inj.add_argument("--yaml", default=None, help="使用本地临时 YAML 文件离线演练（强制 dryRun）")
+
+    p_shot = sub.add_parser("screenshot", help="获取 App 当前页面截图（默认 small 压缩档位）")
+    p_shot.add_argument(
+        "--size",
+        default="small",
+        choices=["small", "medium", "large", "original"],
+        help="分辨率档位（默认 small）: small(480px) / medium(720px) / large(1080px) / original(原图)",
+    )
+    p_shot.add_argument("--format", choices=["png", "jpeg", "webp"], default="", help="可选图片格式（默认压缩档用 jpeg，original 用 png）")
+    p_shot.add_argument("--quality", type=int, default=0, help="可选压缩质量 1-100（默认按档位自动选择）")
+    p_shot.add_argument("--out", default="", help="可选：解码并保存到本地图片文件（输出精简元信息）")
+    p_shot.add_argument("--base64-only", action="store_true", help="仅输出纯 Base64 字符串")
 
     return parser
 
@@ -346,6 +392,48 @@ def main() -> int:
                 return 0
             return print_result(status, payload, args.raw)
 
+        if args.cfg_cmd == "backups":
+            status, payload = request_api(base_url, token, "GET", "/api/debug/config/backups")
+            return print_result(status, payload, args.raw)
+
+        if args.cfg_cmd == "restore":
+            req_body = json.dumps(
+                {
+                    "fileName": args.file_name,
+                    "apply": not args.no_apply,
+                    "persist": not args.no_persist,
+                }
+            ).encode("utf-8")
+            status, payload = request_api(
+                base_url,
+                token,
+                "POST",
+                "/api/debug/config/backups/restore",
+                body=req_body,
+                timeout=30.0,
+            )
+            return print_result(status, payload, args.raw)
+
+        if args.cfg_cmd == "download":
+            req_obj: dict[str, Any] = {
+                "apply": not args.no_apply,
+                "persist": not args.no_persist,
+                "backup": not args.no_backup,
+            }
+            if args.url:
+                req_obj["url"] = args.url
+            if args.insecure is not None:
+                req_obj["insecure"] = args.insecure == "true"
+            status, payload = request_api(
+                base_url,
+                token,
+                "POST",
+                "/api/debug/config/download",
+                body=json.dumps(req_obj).encode("utf-8"),
+                timeout=30.0,
+            )
+            return print_result(status, payload, args.raw)
+
         yaml_text = Path(args.file).read_text(encoding="utf-8")
         if args.cfg_cmd == "validate":
             status, payload = request_api(
@@ -371,8 +459,52 @@ def main() -> int:
             )
             return print_result(status, payload, args.raw)
 
+    if args.cmd == "settings":
+        if args.set_cmd == "get":
+            status, payload = request_api(base_url, token, "GET", "/api/debug/settings")
+            return print_result(status, payload, args.raw)
+
+        if args.set_cmd == "set":
+            updates: dict[str, Any] = {}
+            bool_map = [
+                ("auto_start", "autoStart"),
+                ("show_tab_label", "showTabLabel"),
+                ("insecure_ssl", "insecureConfigDownload"),
+                ("log_to_file", "logToFile"),
+                ("logcat_all", "logToLogcatAll"),
+                ("receive", "receivingEnabled"),
+                ("forward", "forwardingEnabled"),
+                ("wakelock", "wakeLockEnabled"),
+                ("wifilock", "wifiLockEnabled"),
+            ]
+            for attr, field in bool_map:
+                val = getattr(args, attr, None)
+                if val is not None:
+                    updates[field] = val == "true"
+            if args.theme is not None:
+                updates["themeMode"] = args.theme
+            if args.log_level is not None:
+                updates["logLevel"] = args.log_level
+            if args.max_log_lines is not None:
+                updates["maxLogLines"] = args.max_log_lines
+            if args.extend_minutes is not None:
+                updates["debugApiExtendMinutes"] = args.extend_minutes
+            if not updates:
+                raise SystemExit("请至少指定一项需要修改的设置参数（可运行 settings set --help 查看）")
+            status, payload = request_api(
+                base_url,
+                token,
+                "POST",
+                "/api/debug/settings",
+                body=json.dumps(updates).encode("utf-8"),
+            )
+            return print_result(status, payload, args.raw)
+
     if args.cmd == "action":
-        body = json.dumps({"action": args.name}).encode("utf-8")
+        act_obj: dict[str, Any] = {"action": args.name}
+        if args.minutes is not None:
+            act_obj["minutes"] = args.minutes
+        body = json.dumps(act_obj).encode("utf-8")
         status, payload = request_api(base_url, token, "POST", "/api/debug/action", body=body)
         return print_result(status, payload, args.raw)
 
@@ -404,6 +536,32 @@ def main() -> int:
         status, payload = request_api(
             base_url, token, "POST", "/api/debug/inject", body=body, timeout=30.0
         )
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "screenshot":
+        query = {
+            "size": args.size,
+            "format": args.format,
+            "quality": str(args.quality) if args.quality > 0 else "",
+        }
+        status, payload = request_api(
+            base_url, token, "GET", "/api/debug/screenshot", query=query, timeout=15.0
+        )
+        if not payload.get("ok"):
+            return print_result(status, payload, args.raw)
+        data = payload["data"]
+        if args.out:
+            img_bytes = base64.b64decode(data["base64"])
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(img_bytes)
+            meta = {k: v for k, v in data.items() if k != "base64"}
+            meta["savedTo"] = str(out_path.resolve())
+            print(json.dumps(meta, ensure_ascii=False, indent=2))
+            return 0
+        if args.base64_only:
+            print(data.get("base64", ""), end="")
+            return 0
         return print_result(status, payload, args.raw)
 
     return 1

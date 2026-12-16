@@ -21,35 +21,48 @@ object ConfigDownloader {
         insecure: Boolean = false,
         callback: (Result<String>) -> Unit,
     ) {
-        LogManager.logDebug(TAG, "开始下载配置: $url")
         Thread {
             val result = try {
-                val content = when {
-                    url.startsWith("http://") || url.startsWith("https://") -> {
-                        LogManager.logDebug(TAG, "检测到HTTP(S)协议，开始网络下载: $url")
-                        HttpDownloader.downloadString(
-                            url,
-                            HttpDownloader.Config(
-                                connectTimeoutMs = 10_000L,
-                                readTimeoutMs = 10_000L,
-                                tag = TAG,
-                                insecure = insecure,
-                            ),
-                        )
-                    }
-                    else -> {
-                        LogManager.logDebug(TAG, "检测到本地路径协议，从本地读取: $url")
-                        downloadFromLocalPath(context, url)
-                    }
-                }
-                LogManager.logDebug(TAG, "配置下载完成，内容大小: ${content.length} 字符")
-                Result.success(content)
+                Result.success(downloadConfigSync(context, url, insecure))
             } catch (e: Exception) {
-                LogManager.logError(TAG, "配置下载失败: ${e.javaClass.simpleName}: ${e.message}")
                 Result.failure<String>(e)
             }
             mainHandler.post { callback(result) }
         }.start()
+    }
+
+    /** 同步下载配置内容（供调试 API 及异步下载复用）。 */
+    fun downloadConfigSync(
+        context: Context,
+        url: String,
+        insecure: Boolean = false,
+    ): String {
+        LogManager.logDebug(TAG, "开始下载配置: $url")
+        return try {
+            val content = when {
+                url.startsWith("http://") || url.startsWith("https://") -> {
+                    LogManager.logDebug(TAG, "检测到HTTP(S)协议，开始网络下载: $url")
+                    HttpDownloader.downloadString(
+                        url,
+                        HttpDownloader.Config(
+                            connectTimeoutMs = 10_000L,
+                            readTimeoutMs = 10_000L,
+                            tag = TAG,
+                            insecure = insecure,
+                        ),
+                    )
+                }
+                else -> {
+                    LogManager.logDebug(TAG, "检测到本地路径协议，从本地读取: $url")
+                    downloadFromLocalPath(context, url)
+                }
+            }
+            LogManager.logDebug(TAG, "配置下载完成，内容大小: ${content.length} 字符")
+            content
+        } catch (e: Exception) {
+            LogManager.logError(TAG, "配置下载失败: ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
     }
 
     private fun downloadFromLocalPath(context: Context, path: String): String {
