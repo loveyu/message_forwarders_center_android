@@ -9,12 +9,21 @@
  *   若无可用 ADB 设备或不可达，则回退至仓库根目录 `.fg-debug.env` 的 `FG_DEBUG_URL` → `FG_DEBUG_PORT` → 默认本地端口。
  * - Vite dev server 运行期间每 10 秒执行一次健康检查；当前目标不可达时自动重新探测并热切换，无需重启 Vite。
  */
-import { execFile, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import http from "node:http"
 import https from "node:https"
 import os from "node:os"
 import { resolve } from "node:path"
+import {
+  DEFAULT_ADB_CONNECT_TARGET,
+  ensureAdbConnected,
+  parseAdbDevices,
+  parseAdbTargetList,
+  resolveInitialAdbReconnectConfig,
+  runAdbAsync,
+  sortAdbSerials,
+} from "./adb-reconnect.mjs"
 
 const DEFAULT_DEBUG_PACKAGE = "info.loveyu.mfca.debug"
 const DEFAULT_DEBUG_PORT = 27345
@@ -26,6 +35,7 @@ const AUTO_EXTEND_MINUTES = 60
 const AUTO_EXTEND_CHECK_INTERVAL_MS = 60_000
 const AUTO_EXTEND_IDLE_TIMEOUT_MS = 6 * 60 * 60 * 1000
 const PROXY_PREFIX = "/api/debug"
+const PROXY_ADMIN_PREFIX = "/__fg_proxy"
 const HEALTH_PROBE_PATH = `${PROXY_PREFIX}/health`
 const VIRTUAL_IFACE_PATTERN = /^(lo|docker|br-|veth|virbr|vmnet|vboxnet|wg|tailscale|tun|tap|utun|zt|cni|flannel|kube)/i
 
@@ -151,22 +161,16 @@ function parsePort(raw) {
   return Number.isInteger(n) && n > 0 && n <= 65535 ? n : 0
 }
 
-function pickOnlineSerial(stdout, preferredSerial) {
-  const serials = (stdout || "")
-    .split(/\r?\n/)
-    .slice(1)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => line.split(/\s+/))
-    .filter((parts) => parts.length >= 2 && parts[1] === "device")
-    .map((parts) => parts[0])
+function pickOnlineSerial(stdout, preferredSerial, configuredTargets = []) {
+  const serials = parseAdbDevices(stdout)
+    .filter((d) => d.state === "device")
+    .map((d) => d.serial)
 
   if (serials.length === 0) return null
   if (preferredSerial) {
     return serials.includes(preferredSerial) ? preferredSerial : null
   }
-  // 优先选择 USB 设备（不带冒号），否则取首个在线设备（含无线 ADB）
-  return serials.find((s) => !s.includes(":")) || serials[0]
+  return sortAdbSerials(serials, configuredTargets)[0] || null
 }
 
 function parsePrefsXml(xml) {
@@ -184,19 +188,6 @@ function runAdbSync(args) {
   return spawnSync("adb", args, {
     encoding: "utf-8",
     timeout: ADB_TIMEOUT_MS,
-  })
-}
-
-function runAdbAsync(args) {
-  return new Promise((resolveResult) => {
-    execFile("adb", args, { encoding: "utf-8", timeout: ADB_TIMEOUT_MS }, (error, stdout, stderr) => {
-      resolveResult({
-        ok: !error,
-        stdout: stdout || "",
-        stderr: stderr || "",
-        error: error ? error.message : "",
-      })
-    })
   })
 }
 
@@ -388,32 +379,51 @@ function extractBearerToken(headers) {
   return match ? match[1].trim() : ""
 }
 
-async function resolveAdbCandidateAsync(env, repoDebugEnv) {
-  if (!isAdbEnabled(env, repoDebugEnv)) return null
-  const preferredSerial = (env.FG_ADB_SERIAL || repoDebugEnv.FG_ADB_SERIAL || "").trim()
-  const devRes = await runAdbAsync(["devices"])
-  if (!devRes.ok) return null
+function readJsonBody(req, maxBytes = 16 * 1024) {
+  return new Promise((resolveBody, rejectBody) => {
+    let raw = ""
+    let size = 0
+    req.setEncoding("utf-8")
+    req.on("data", (chunk) => {
+      size += Buffer.byteLength(chunk)
+      if (size > maxBytes) {
+        rejectBody(new Error("请求体过大"))
+        req.destroy()
+        return
+      }
+      raw += chunk
+    })
+    req.on("end", () => {
+      if (!raw.trim()) {
+        resolveBody({})
+        return
+      }
+      try {
+        resolveBody(JSON.parse(raw))
+      } catch {
+        rejectBody(new Error("JSON 格式无效"))
+      }
+    })
+    req.on("error", rejectBody)
+  })
+}
 
-  const serial = pickOnlineSerial(devRes.stdout, preferredSerial)
-  if (!serial) return null
-
+async function resolveAdbSerialCandidate(serial, env, repoDebugEnv) {
   const pkg =
     (env.FG_DEBUG_PACKAGE || repoDebugEnv.FG_DEBUG_PACKAGE || "").trim() || DEFAULT_DEBUG_PACKAGE
   const envPort = parsePort(env.FG_DEBUG_PORT || repoDebugEnv.FG_DEBUG_PORT)
   let prefs = null
-  if (!envPort) {
-    const prefRes = await runAdbAsync([
-      "-s",
-      serial,
-      "shell",
-      "run-as",
-      pkg,
-      "cat",
-      "shared_prefs/mfca_prefs.xml",
-    ])
-    if (prefRes.ok) {
-      prefs = parsePrefsXml(prefRes.stdout)
-    }
+  const prefRes = await runAdbAsync([
+    "-s",
+    serial,
+    "shell",
+    "run-as",
+    pkg,
+    "cat",
+    "shared_prefs/mfca_prefs.xml",
+  ])
+  if (prefRes.ok) {
+    prefs = parsePrefsXml(prefRes.stdout)
   }
   const port = envPort || prefs?.port || 0
   if (port <= 0) return null
@@ -438,55 +448,83 @@ async function resolveAdbCandidateAsync(env, repoDebugEnv) {
 
 /**
  * 异步自动探测当前可用的最佳代理目标（按优先级尝试健康探测，全部不可达时保留首选候选）。
+ * 支持多 ADB 设备优先级（USB > 局域网直连 > 本机转发）与断线自动 `adb connect`。
  */
-export async function probeBestDebugTarget({ env = {}, repoRoot }) {
+export async function probeBestDebugTarget({
+  env = {},
+  repoRoot,
+  adbReconnectConfig,
+  forceReconnect = false,
+}) {
   const repoDebugEnv = loadRepoDebugEnv(repoRoot)
   const explicitRaw = (env.VITE_PROXY_TARGET || env.FG_DEBUG_URL || "").trim()
   const hasExplicitUrl = Boolean(explicitRaw && explicitRaw.toLowerCase() !== "auto")
 
-  const candidates = []
-  const seenTargets = new Set()
-  const pushCandidate = (candidate) => {
-    if (!candidate || !candidate.target || seenTargets.has(candidate.target)) return
-    seenTargets.add(candidate.target)
-    candidates.push(candidate)
+  const initialReconnect = adbReconnectConfig || resolveInitialAdbReconnectConfig(env, repoDebugEnv)
+  let adbDevices = []
+  let reconnected = []
+  let firstUnhealthy = null
+
+  const tryCandidate = async (candidate) => {
+    if (!candidate || !candidate.target) return null
+    if (!firstUnhealthy) firstUnhealthy = candidate
+    if (await probeDebugTargetHealth(candidate.target)) {
+      return { ...candidate, healthy: true, adbDevices, reconnected }
+    }
+    return null
   }
 
   // 1. 若命令行/web/.env 显式指定了 IP+端口，优先探测该直连地址
   if (hasExplicitUrl) {
     const target = normalizeUrl(explicitRaw)
-    pushCandidate({ target, mode: "url", summary: `${target}（直连）` })
+    const hit = await tryCandidate({ target, mode: "url", summary: `${target}（直连）` })
+    if (hit) return hit
   }
 
-  // 2. 自动识别在线 ADB 设备并建立端口转发（显式直连失败时也可自动回退到 ADB）
-  const adbCandidate = await resolveAdbCandidateAsync(env, repoDebugEnv)
-  if (adbCandidate) {
-    pushCandidate(adbCandidate)
+  // 2. 自动识别/重连 ADB 设备，按 USB > 局域网 > 回环转发 顺序逐个建立转发并探活
+  if (isAdbEnabled(env, repoDebugEnv)) {
+    const preferredSerial = (env.FG_ADB_SERIAL || repoDebugEnv.FG_ADB_SERIAL || "").trim()
+    const adbState = await ensureAdbConnected({
+      adbAutoConnect: initialReconnect.adbAutoConnect,
+      adbTargets: initialReconnect.adbTargets,
+      knownLanIps: initialReconnect.knownLanIps || [],
+      preferredSerial,
+      forceReconnect,
+    })
+    adbDevices = adbState.devices
+    reconnected = adbState.reconnected
+
+    for (const serial of adbState.onlineSerials) {
+      const candidate = await resolveAdbSerialCandidate(serial, env, repoDebugEnv)
+      const hit = await tryCandidate(candidate)
+      if (hit) return hit
+    }
   }
 
   // 3. 回退到 .fg-debug.env 中配置的 IP+端口（每次重读，修改文件无需重启 Vite）
   const repoUrl = normalizeUrl(repoDebugEnv.FG_DEBUG_URL)
   if (repoUrl) {
-    pushCandidate({ target: repoUrl, mode: "env-url", summary: `${repoUrl}（.fg-debug.env 直连）` })
+    const hit = await tryCandidate({
+      target: repoUrl,
+      mode: "env-url",
+      summary: `${repoUrl}（.fg-debug.env 直连）`,
+    })
+    if (hit) return hit
   }
 
   // 4. 兜底本地端口
   const fallbackPort = parsePort(env.FG_DEBUG_PORT || repoDebugEnv.FG_DEBUG_PORT) || DEFAULT_DEBUG_PORT
   const fallbackTarget = `http://127.0.0.1:${fallbackPort}`
-  pushCandidate({
+  const fallbackCandidate = {
     target: fallbackTarget,
     mode: "default",
     port: fallbackPort,
     summary: `${fallbackTarget}（默认本地端口）`,
-  })
-
-  for (const candidate of candidates) {
-    if (await probeDebugTargetHealth(candidate.target)) {
-      return { ...candidate, healthy: true }
-    }
   }
+  const hit = await tryCandidate(fallbackCandidate)
+  if (hit) return hit
 
-  return { ...candidates[0], healthy: false }
+  return { ...(firstUnhealthy || fallbackCandidate), healthy: false, adbDevices, reconnected }
 }
 
 /**
@@ -503,6 +541,11 @@ export function createDebugProxyPlugin({
     name: "flowgate-debug-proxy",
     apply: "serve",
     configureServer(server) {
+      const initialAdbCfg = resolveInitialAdbReconnectConfig(env, loadRepoDebugEnv(repoRoot))
+      let adbAutoConnect = initialAdbCfg.adbAutoConnect
+      let adbTargets = initialAdbCfg.adbTargets
+      let knownLanIps = []
+      let latestAdbDevices = []
       let current = {
         ...resolveDebugProxyTarget({ env, repoRoot, setupForward: true }),
         healthy: false,
@@ -553,7 +596,15 @@ export function createDebugProxyPlugin({
             lastValidToken = ""
             return
           }
-          const remainSec = statusRes.data?.data?.debugApi?.remainingSec
+          const statusData = statusRes.data?.data
+          const lanList = statusData?.debugApi?.lanAddresses
+          if (Array.isArray(lanList) && lanList.length > 0) {
+            knownLanIps = lanList
+              .map((ip) => normalizeIp(ip))
+              .filter((ip) => ip && !isLoopbackIp(ip) && !isLinkLocalIp(ip))
+              .slice(0, 5)
+          }
+          const remainSec = statusData?.debugApi?.remainingSec
           if (typeof remainSec === "number" && remainSec > 0 && remainSec <= AUTO_EXTEND_THRESHOLD_SEC) {
             const extendRes = await requestDebugJson(current.target, `${PROXY_PREFIX}/action`, {
               method: "POST",
@@ -574,7 +625,7 @@ export function createDebugProxyPlugin({
 
       const logState = (prefix, state) => {
         const statusText = state.healthy ? "健康" : "暂不可达"
-        const signature = `${state.target}|${state.mode}|${state.healthy}|${state.warning || ""}`
+        const signature = `${state.target}|${state.serial || ""}|${state.mode}|${state.healthy}|${state.warning || ""}`
         if (signature === lastLogSignature) return
         lastLogSignature = signature
         server.config.logger.info(
@@ -599,12 +650,27 @@ export function createDebugProxyPlugin({
             }
 
             const prevTarget = current.target
+            const prevSerial = current.serial
             const prevHealthy = current.healthy
-            const next = await probeBestDebugTarget({ env, repoRoot })
+            const next = await probeBestDebugTarget({
+              env,
+              repoRoot,
+              adbReconnectConfig: { adbAutoConnect, adbTargets, knownLanIps },
+              forceReconnect: forceRediscover || !current.healthy,
+            })
             current = next
+            if (Array.isArray(next.adbDevices)) {
+              latestAdbDevices = next.adbDevices
+            }
+            if (Array.isArray(next.reconnected) && next.reconnected.length > 0) {
+              server.config.logger.info(
+                `[flowgate-debug-proxy] ADB 自动重连成功: ${next.reconnected.join(", ")}`,
+                { timestamp: true },
+              )
+            }
             initialized = true
 
-            if (next.target !== prevTarget) {
+            if (next.target !== prevTarget || next.serial !== prevSerial) {
               logState(`已切换代理目标（${reason}）`, next)
             } else if (next.healthy !== prevHealthy || !lastLogSignature) {
               logState(next.healthy ? `目标已就绪（${reason}）` : `目标检测（${reason}）`, next)
@@ -628,8 +694,87 @@ export function createDebugProxyPlugin({
         clearInterval(timer)
       })
 
+      const buildProxyConfigPayload = async () => {
+        const devRes = await runAdbAsync(["devices"])
+        if (devRes.ok) {
+          latestAdbDevices = parseAdbDevices(devRes.stdout)
+        }
+        return {
+          ok: true,
+          data: {
+            adbAutoConnect,
+            adbTargets,
+            defaultTarget: DEFAULT_ADB_CONNECT_TARGET,
+            knownLanIps,
+            adbDevices: latestAdbDevices,
+            current: {
+              target: current.target,
+              mode: current.mode,
+              serial: current.serial || null,
+              summary: current.summary,
+              healthy: Boolean(current.healthy),
+              warning: current.warning || null,
+            },
+          },
+        }
+      }
+
       server.middlewares.use(async (req, res, next) => {
         const reqUrl = req.url || ""
+        const pathname = reqUrl.split("?")[0]
+
+        // Vite 开发代理运行时配置管理接口（供 Web 设置页动态调整 ADB 自动重连地址与触发重探）
+        if (pathname === `${PROXY_ADMIN_PREFIX}/config`) {
+          if (req.method === "GET") {
+            const payload = await buildProxyConfigPayload()
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" })
+            res.end(JSON.stringify(payload))
+            return
+          }
+          if (req.method === "POST") {
+            try {
+              const body = await readJsonBody(req)
+              if (typeof body.adbAutoConnect === "boolean") {
+                adbAutoConnect = body.adbAutoConnect
+              }
+              if (body.adbTargets !== undefined) {
+                const rawEmpty = Array.isArray(body.adbTargets)
+                  ? body.adbTargets.every((v) => !String(v || "").trim())
+                  : !String(body.adbTargets || "").trim()
+                const parsed = parseAdbTargetList(body.adbTargets)
+                if (!rawEmpty && parsed.length === 0) {
+                  res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" })
+                  res.end(
+                    JSON.stringify({
+                      ok: false,
+                      error: "ADB 目标格式无效，请输入端口号（如 15553）或 host:port，多个用逗号分隔",
+                    }),
+                  )
+                  return
+                }
+                adbTargets = parsed
+              }
+              await refreshTarget("界面更新配置", true)
+              void checkAndAutoExtend()
+              const payload = await buildProxyConfigPayload()
+              res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" })
+              res.end(JSON.stringify(payload))
+            } catch (err) {
+              res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" })
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: err instanceof Error ? err.message : "更新代理配置失败",
+                }),
+              )
+            }
+            return
+          }
+          res.writeHead(405, { "Content-Type": "application/json; charset=utf-8" })
+          res.end(JSON.stringify({ ok: false, error: "Method Not Allowed" }))
+          return
+        }
+
         if (reqUrl !== PROXY_PREFIX && !reqUrl.startsWith(`${PROXY_PREFIX}/`) && !reqUrl.startsWith(`${PROXY_PREFIX}?`)) {
           return next()
         }

@@ -27,6 +27,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { ScreenshotData, ScreenshotSize } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
+import { ViteProxyCard } from "./settings/ViteProxyCard"
 
 function SettingSwitchRow({
   label,
@@ -106,6 +107,8 @@ export default function SettingsPage() {
       <Typography.Title level={4} className="!mb-0">
         系统设置与实时截图
       </Typography.Title>
+
+      <ViteProxyCard />
 
       <Row gutter={[12, 12]}>
         <Col xs={24} lg={12} className="space-y-4">
