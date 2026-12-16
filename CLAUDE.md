@@ -58,3 +58,19 @@ Spotless + ktfmt（kotlinlangStyle），详细规范见 `.editorconfig` 和 `app
 | 技术栈 | `docs/agents-tech-stack.md` |
 | Go/Rust 插件示例 | `plugin-examples/{input,output}/{go,rust}/` |
 | 插件测试界面 | `test/input_plugin/InputPluginTestActivity.kt` / `test/output_plugin/OutputPluginTestActivity.kt` |
+| 远程调试 API 与 CLI | `debug/` + `scripts/fg-debug.py`（设置页开启，局域网随机端口 + Token，默认 1 小时自动关闭） |
+
+## 远程调试 API（无线 ADB / 配置流程调试）
+
+在 App「设置 → 系统设置 → 远程调试 API」开启后，会自动分配并保留局域网随机端口与 Token（1 小时后自动关闭，端口冲突时自动轮换）。开发机可用 `scripts/fg-debug.py` 直接联调：使用 `--adb` 时会自动从 `info.loveyu.mfca.debug` 读取端口与 Token 并建立端口转发（免手工配置）；局域网直连则通过环境变量 `FG_DEBUG_URL` / `FG_DEBUG_TOKEN` 或本地 `.fg-debug.env` 提供凭据：
+
+```bash
+python3 scripts/fg-debug.py --adb status
+python3 scripts/fg-debug.py --adb components --summary
+python3 scripts/fg-debug.py --adb components --errors
+python3 scripts/fg-debug.py --adb network --when "network=wifi"
+python3 scripts/fg-debug.py --adb logs --since 0 --tag CONFIG,RULE --plain
+python3 scripts/fg-debug.py --adb config validate samples/full.yaml
+python3 scripts/fg-debug.py --adb config apply samples/full.yaml
+python3 scripts/fg-debug.py --adb inject --source http_in --data '{"title":"test"}'
+```

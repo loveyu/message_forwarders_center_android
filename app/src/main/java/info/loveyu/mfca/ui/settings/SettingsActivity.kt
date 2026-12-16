@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
+import info.loveyu.mfca.debug.DebugApiManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.license.LicenseActivity
 import info.loveyu.mfca.ui.component.ComponentStatus
@@ -93,6 +95,7 @@ fun SettingsScreenContent(
     var showTabLabel by remember { mutableStateOf(preferences.showTabLabel) }
     var insecureConfigDownload by remember { mutableStateOf(preferences.insecureConfigDownload) }
     var themeMode by remember { mutableStateOf(ThemeModeManager.themeMode.value) }
+    val debugApiState by DebugApiManager.state.collectAsState()
 
     var iconCacheCount by remember { mutableIntStateOf(0) }
     var iconCacheSize by remember { mutableStateOf(0L) }
@@ -113,6 +116,7 @@ fun SettingsScreenContent(
         val (count, size) = iconCacheManager.getCacheStats()
         iconCacheCount = count
         iconCacheSize = size
+        DebugApiManager.refreshNetworkAddresses()
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -276,6 +280,41 @@ fun SettingsScreenContent(
                         themeMode = value
                         ThemeModeManager.setThemeMode(value, context)
                     }
+                )
+            }
+            item {
+                DebugApiSettingsCard(
+                    state = debugApiState,
+                    onToggle = { enabled ->
+                        if (enabled) {
+                            DebugApiManager.enable(context)
+                                .onSuccess { started ->
+                                    Toast.makeText(
+                                        context,
+                                        "调试 API 已开启，端口 ${started.port}（1 小时后自动关闭）",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        "启动调试 API 失败: ${err.message}",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                        } else {
+                            DebugApiManager.disable(reason = "settings_toggle")
+                            Toast.makeText(context, "调试 API 已关闭", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onExtend = {
+                        DebugApiManager.extend()
+                        Toast.makeText(context, "已延长 1 小时", Toast.LENGTH_SHORT).show()
+                    },
+                    onRegenerateToken = {
+                        DebugApiManager.regenerateToken(context)
+                        Toast.makeText(context, "Token 已重新生成", Toast.LENGTH_SHORT).show()
+                    },
                 )
             }
 

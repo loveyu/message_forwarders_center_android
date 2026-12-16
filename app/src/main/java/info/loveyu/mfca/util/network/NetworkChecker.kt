@@ -57,6 +57,11 @@ object NetworkChecker {
         getSnapshot(context, forceRefresh = true)
     }
 
+    internal fun getCurrentSnapshot(
+        context: Context,
+        forceRefresh: Boolean = false,
+    ): NetworkSnapshot = getSnapshot(context, forceRefresh)
+
     /**
      * 强制刷新快照（网络变更事件时调用）
      */

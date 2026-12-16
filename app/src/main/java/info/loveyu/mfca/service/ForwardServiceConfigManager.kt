@@ -31,26 +31,57 @@ internal class ForwardServiceConfigManager(
     }
 
     fun applyConfig(config: AppConfig) {
+        applyConfigInternalAsync(config, onComplete = null)
+    }
+
+    /**
+     * 应用配置并同步等待完成，返回错误信息（null 表示成功）。
+     */
+    fun applyConfigAndAwait(config: AppConfig, timeoutMs: Long = 15_000L): String? {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var resultError: String? = null
+        val accepted =
+            applyConfigInternalAsync(config) { error ->
+                resultError = error
+                latch.countDown()
+            }
+        if (!accepted) {
+            return "配置正在应用中，请稍后重试"
+        }
+        val finished = latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!finished) {
+            return "应用配置超时 (${timeoutMs}ms)"
+        }
+        return resultError
+    }
+
+    private fun applyConfigInternalAsync(
+        config: AppConfig,
+        onComplete: ((String?) -> Unit)?,
+    ): Boolean {
         if (isApplyingConfig) {
             LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
-            return
+            return false
         }
         isApplyingConfig = true
         ForwardService.isStarting = true
         ForwardService.onStatsChanged?.invoke()
 
         appScheduler.execute {
+            var error: String? = null
             try {
-                applyConfigInternal(config)
+                error = applyConfigInternal(config)
             } finally {
                 isApplyingConfig = false
                 ForwardService.isStarting = false
                 ForwardService.onStatsChanged?.invoke()
+                onComplete?.invoke(error)
             }
         }
+        return true
     }
 
-    private fun applyConfigInternal(config: AppConfig) {
+    private fun applyConfigInternal(config: AppConfig): String? {
         LogManager.logInfo("CONFIG", "Applying new configuration...")
 
         service.stopAll()
@@ -102,11 +133,13 @@ internal class ForwardServiceConfigManager(
             acquireLocks()
             LogManager.logInfo("CONFIG", "Configuration applied successfully. Service started.")
             service.updateNotification()
+            return null
         } catch (e: Exception) {
             LogManager.logError("CONFIG", "Failed to apply config: ${e.message}")
             e.printStackTrace()
             ForwardService.isRunning = false
             ForwardService.onStartFailed?.invoke("启动失败: ${e.message}")
+            return e.message ?: e::class.java.simpleName
         }
     }
 

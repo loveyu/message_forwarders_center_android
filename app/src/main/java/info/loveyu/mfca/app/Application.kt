@@ -3,6 +3,7 @@ package info.loveyu.mfca.app
 import android.app.Activity
 import android.app.Application
 import android.os.Process
+import info.loveyu.mfca.debug.DebugApiManager
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.theme.ThemeModeManager
@@ -18,6 +19,7 @@ class Application : Application() {
         super.onCreate()
         val preferences = Preferences(this)
         LogManager.init(this, preferences)
+        DebugApiManager.init(this)
         HttpDownloader.defaultInsecure = preferences.insecureConfigDownload
         ThemeModeManager.initialize(this)
         installCrashLogging()
@@ -29,6 +31,9 @@ class Application : Application() {
             override fun onActivityResumed(activity: Activity) {
                 if (ForwardService.isServiceAlive()) {
                     LinkManager.refreshNetworkState()
+                }
+                if (DebugApiManager.state.value.isRunning) {
+                    DebugApiManager.refreshNetworkAddresses()
                 }
                 // 任意 Activity 回到前台时触发 tick，确保状态最新
                 ForwardService.triggerTick()

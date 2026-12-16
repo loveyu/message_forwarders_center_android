@@ -1,0 +1,363 @@
+package info.loveyu.mfca.debug
+
+import android.content.Context
+import android.content.Intent
+import fi.iki.elonen.NanoHTTPD.Response.Status
+import info.loveyu.mfca.config.ConfigLoadException
+import info.loveyu.mfca.config.ConfigLoader
+import info.loveyu.mfca.config.models.AppConfig
+import info.loveyu.mfca.config.schema.AppConfigSchema
+import info.loveyu.mfca.config.schema.SchemaError
+import info.loveyu.mfca.config.schema.SchemaProcessor
+import info.loveyu.mfca.config.schema.SchemaValidationException
+import info.loveyu.mfca.input.InputMessage
+import info.loveyu.mfca.pipeline.core.RuleEngine
+import info.loveyu.mfca.pipeline.core.traceMessage
+import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.ui.component.getAllComponentStatuses
+import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.Preferences
+import info.loveyu.mfca.util.network.NetworkChecker
+import java.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import org.snakeyaml.engine.v2.api.Load
+import org.snakeyaml.engine.v2.api.LoadSettings
+
+/**
+ * 远程调试 API 控制面处理器（配置校验与热加载、服务控制动作、消息注入与规则管道追踪）。
+ */
+internal class DebugApiControlHandlers(private val context: Context) {
+
+    private val preferences = Preferences(context)
+    private val yamlLoader = Load(LoadSettings.builder().build())
+
+    // ── 配置校验与热加载 ──
+
+    fun handleGetConfig(): ApiResult {
+        val savedYaml = preferences.loadFullConfig()
+        val data =
+            JSONObject().apply {
+                put("hasConfig", !savedYaml.isNullOrBlank())
+                put("configUrl", ForwardService.currentConfigUrl)
+                put("yaml", savedYaml ?: "")
+            }
+        return ApiResult.ok(data)
+    }
+
+    fun handleValidateConfig(body: String): ApiResult {
+        val yamlText = extractYamlPayload(body).yaml
+        if (yamlText.isBlank()) {
+            return ApiResult.error(Status.BAD_REQUEST, "请求体缺少 YAML 配置内容")
+        }
+        val validation = validateYamlDetailed(yamlText)
+        return ApiResult.ok(validation.toJson())
+    }
+
+    fun handleApplyConfig(query: Map<String, String>, body: String): ApiResult {
+        val payload = extractYamlPayload(body)
+        val yamlText = payload.yaml
+        if (yamlText.isBlank()) {
+            return ApiResult.error(Status.BAD_REQUEST, "请求体缺少 YAML 配置内容")
+        }
+        val persist = query["persist"]?.toBooleanStrictOrNull() ?: payload.persist ?: false
+        val configUrl = query["configUrl"]?.takeIf { it.isNotBlank() } ?: payload.configUrl
+
+        val validation = validateYamlDetailed(yamlText)
+        val parsedConfig = validation.config
+        if (!validation.valid || parsedConfig == null) {
+            return ApiResult.error(Status.BAD_REQUEST, "配置校验失败", validation.toJson())
+        }
+
+        if (persist) {
+            preferences.saveFullConfig(yamlText)
+            if (!configUrl.isNullOrBlank()) {
+                preferences.configFilePath = configUrl
+            }
+        }
+        if (!configUrl.isNullOrBlank()) {
+            ForwardService.currentConfigUrl = configUrl
+        }
+
+        val startNs = System.nanoTime()
+        val service =
+            ensureForwardServiceAlive()
+                ?: return ApiResult.error(
+                    Status.INTERNAL_ERROR,
+                    "无法启动 ForwardService（请确认应用前台服务权限正常）",
+                )
+        val applyError = service.applyConfigAndAwait(parsedConfig)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        val components = getAllComponentStatuses(context)
+        val errorComponents = components.filter { !it.error.isNullOrBlank() }
+
+        val data =
+            JSONObject().apply {
+                put("applied", applyError == null)
+                if (applyError != null) put("applyError", applyError)
+                put("persisted", persist)
+                put("isRunning", ForwardService.isRunning)
+                put("elapsedMs", elapsedMs)
+                put("warnings", JSONArray(validation.warnings))
+                put("componentTotal", components.size)
+                put("componentRunning", components.count { it.isRunning })
+                put("componentErrors", JSONArray(errorComponents.map { it.toJson() }))
+            }
+        return if (applyError == null) {
+            ApiResult.ok(data)
+        } else {
+            ApiResult.error(Status.INTERNAL_ERROR, "应用配置失败: $applyError", data)
+        }
+    }
+
+    // ── 服务控制动作 ──
+
+    fun handleAction(query: Map<String, String>, body: String): ApiResult {
+        val json = parseJsonObjectOrNull(body)
+        val action =
+            query["action"]?.takeIf { it.isNotBlank() }
+                ?: json?.optString("action")?.takeIf { it.isNotBlank() }
+                ?: return ApiResult.error(Status.BAD_REQUEST, "缺少参数 action")
+
+        when (action) {
+            "start" -> sendServiceAction(ForwardService.ACTION_START)
+            "stop" -> sendServiceAction(ForwardService.ACTION_STOP)
+            "reload" -> {
+                val savedYaml = preferences.loadFullConfig()
+                if (savedYaml.isNullOrBlank()) {
+                    return ApiResult.error(Status.BAD_REQUEST, "本地无已保存配置，无法 reload")
+                }
+                return handleApplyConfig(mapOf("persist" to "false"), savedYaml)
+            }
+            "tick" -> ForwardService.triggerTick()
+            "toggleReceive" -> sendServiceAction(ForwardService.ACTION_TOGGLE_RECEIVE)
+            "toggleForward" -> sendServiceAction(ForwardService.ACTION_TOGGLE_FORWARD)
+            "toggleWakeLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WAKELOCK)
+            "toggleWifiLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WIFILOCK)
+            "clearLogs" -> LogManager.clearLogs()
+            "refreshNetwork" -> NetworkChecker.refreshCache(context)
+            "extendDebugApi" -> DebugApiManager.extend()
+            else -> return ApiResult.error(Status.BAD_REQUEST, "未知 action: $action")
+        }
+
+        val data =
+            JSONObject().apply {
+                put("action", action)
+                put("serviceAlive", ForwardService.isServiceAlive())
+                put("serviceRunning", ForwardService.isRunning)
+            }
+        return ApiResult.ok(data)
+    }
+
+    // ── 消息注入与规则管道追踪 ──
+
+    fun handleInject(body: String): ApiResult {
+        val json =
+            parseJsonObjectOrNull(body)
+                ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是 JSON 对象")
+
+        val source = json.optString("source", "").trim()
+        val ruleName = json.optString("ruleName", "").trim().takeIf { it.isNotEmpty() }
+        if (source.isEmpty() && ruleName == null) {
+            return ApiResult.error(Status.BAD_REQUEST, "缺少 source 或 ruleName 参数")
+        }
+
+        val dryRun = json.optBoolean("dryRun", true)
+        val executeCalls = json.optBoolean("executeCalls", false)
+        val inlineYaml = json.optString("yaml", "").takeIf { it.isNotBlank() }
+
+        val dataBytes: ByteArray =
+            if (json.has("dataBase64") && !json.isNull("dataBase64")) {
+                try {
+                    Base64.getDecoder().decode(json.getString("dataBase64"))
+                } catch (e: Exception) {
+                    return ApiResult.error(Status.BAD_REQUEST, "dataBase64 解码失败: ${e.message}")
+                }
+            } else {
+                json.optString("data", "").toByteArray(Charsets.UTF_8)
+            }
+
+        val headers = linkedMapOf<String, String>()
+        json.optJSONObject("headers")?.let { hdrObj ->
+            hdrObj.keys().forEach { key -> headers[key] = hdrObj.optString(key, "") }
+        }
+        headers.putIfAbsent("X-ReceivedAt", System.currentTimeMillis().toString())
+
+        val message = InputMessage(source = source, data = dataBytes, headers = headers)
+
+        if (inlineYaml != null) {
+            // 传入临时 YAML 时强制 dryRun，仅用于规则演练，不触发现网输出
+            val parsedConfig =
+                try {
+                    ConfigLoader.loadConfig(inlineYaml)
+                } catch (e: Exception) {
+                    return ApiResult.error(Status.BAD_REQUEST, "临时 YAML 解析失败: ${e.message}")
+                }
+            val tempEngine = RuleEngine(parsedConfig, context)
+            return try {
+                val trace =
+                    tempEngine.traceMessage(
+                        inputMessage = message,
+                        dryRun = true,
+                        executeCalls = executeCalls,
+                        targetRuleName = ruleName,
+                    )
+                ApiResult.ok(trace.toJson().put("temporaryConfig", true))
+            } finally {
+                tempEngine.shutdown()
+            }
+        }
+
+        val liveEngine =
+            ForwardService.serviceInstance?.ruleEngineRef
+                ?: return ApiResult.error(
+                    Status.CONFLICT,
+                    "ForwardService 未运行或 RuleEngine 未初始化（也可传入 yaml 字段进行离线演练）",
+                )
+
+        val trace =
+            liveEngine.traceMessage(
+                inputMessage = message,
+                dryRun = dryRun,
+                executeCalls = executeCalls,
+                targetRuleName = ruleName,
+            )
+        return ApiResult.ok(trace.toJson().put("temporaryConfig", false))
+    }
+
+    // ── 辅助方法 ──
+
+    private fun sendServiceAction(serviceAction: String) {
+        val intent = Intent(context, ForwardService::class.java).apply { action = serviceAction }
+        if (serviceAction == ForwardService.ACTION_STOP) {
+            context.startService(intent)
+        } else {
+            context.startForegroundService(intent)
+        }
+    }
+
+    private fun ensureForwardServiceAlive(timeoutMs: Long = 3_000L): ForwardService? {
+        ForwardService.serviceInstance?.let { return it }
+        try {
+            val intent =
+                Intent(context, ForwardService::class.java).apply {
+                    action = ForwardService.ACTION_INIT
+                }
+            context.startForegroundService(intent)
+        } catch (e: Exception) {
+            LogManager.logWarn("DEBUG_API", "启动 ForwardService 失败: ${e.message}")
+            return null
+        }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            ForwardService.serviceInstance?.let { return it }
+            Thread.sleep(50L)
+        }
+        return ForwardService.serviceInstance
+    }
+
+    private data class YamlPayload(
+        val yaml: String,
+        val persist: Boolean? = null,
+        val configUrl: String? = null,
+    )
+
+    private fun extractYamlPayload(body: String): YamlPayload {
+        val trimmed = body.trim()
+        if (trimmed.startsWith("{")) {
+            val json = parseJsonObjectOrNull(trimmed)
+            if (json != null && json.has("yaml")) {
+                return YamlPayload(
+                    yaml = json.optString("yaml", ""),
+                    persist = if (json.has("persist")) json.optBoolean("persist") else null,
+                    configUrl = json.optString("configUrl", "").takeIf { it.isNotBlank() },
+                )
+            }
+        }
+        return YamlPayload(yaml = body)
+    }
+
+    private data class ValidationReport(
+        val valid: Boolean,
+        val errors: List<String>,
+        val warnings: List<String>,
+        val config: AppConfig? = null,
+    ) {
+        fun toJson(): JSONObject =
+            JSONObject().apply {
+                put("valid", valid)
+                put("errors", JSONArray(errors))
+                put("warnings", JSONArray(warnings))
+                config?.let { cfg ->
+                    put(
+                        "summary",
+                        JSONObject().apply {
+                            put("version", cfg.version)
+                            put("links", cfg.links.size)
+                            put("httpInputs", cfg.inputs.http.size)
+                            put("linkInputs", cfg.inputs.link.size)
+                            put("udp2rawInputs", cfg.inputs.udp2raw.size)
+                            put("m2mInputs", cfg.inputs.m2m.size)
+                            put("memoryQueues", cfg.queues.memory.size)
+                            put("sqliteQueues", cfg.queues.sqlite.size)
+                            put("httpOutputs", cfg.outputs.http.size)
+                            put("linkOutputs", cfg.outputs.link.size)
+                            put("internalOutputs", cfg.outputs.internal.size)
+                            put("calls", cfg.calls.size)
+                            put("rules", cfg.rules.size)
+                        },
+                    )
+                }
+            }
+    }
+
+    private fun validateYamlDetailed(yamlText: String): ValidationReport {
+        val warnings = mutableListOf<String>()
+        val rawMap =
+            try {
+                @Suppress("UNCHECKED_CAST")
+                yamlLoader.loadFromString(yamlText) as? Map<String, Any>
+                    ?: return ValidationReport(
+                        valid = false,
+                        errors = listOf("YAML 根节点必须是对象映射"),
+                        warnings = emptyList(),
+                    )
+            } catch (e: Exception) {
+                return ValidationReport(
+                    valid = false,
+                    errors = listOf("YAML 语法错误: ${e.message}"),
+                    warnings = emptyList(),
+                )
+            }
+
+        try {
+            SchemaProcessor.process(AppConfigSchema.schema, rawMap) { warning: SchemaError ->
+                warnings.add(warning.toString())
+            }
+        } catch (e: SchemaValidationException) {
+            return ValidationReport(
+                valid = false,
+                errors = e.errors.map { it.toString() },
+                warnings = warnings,
+            )
+        }
+
+        return try {
+            val config = ConfigLoader.loadConfig(yamlText)
+            ValidationReport(valid = true, errors = emptyList(), warnings = warnings, config = config)
+        } catch (e: ConfigLoadException) {
+            ValidationReport(
+                valid = false,
+                errors = listOf(e.message ?: "配置解析失败"),
+                warnings = warnings,
+            )
+        } catch (e: Exception) {
+            ValidationReport(
+                valid = false,
+                errors = listOf(e.message ?: e::class.java.simpleName),
+                warnings = warnings,
+            )
+        }
+    }
+}

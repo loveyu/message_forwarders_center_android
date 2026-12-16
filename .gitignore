@@ -39,3 +39,4 @@ release.keystore
 keystore.properties
 
 .kotlin/sessions
+.fg-debug.env

@@ -1,0 +1,209 @@
+package info.loveyu.mfca.debug
+
+import android.content.Context
+import fi.iki.elonen.NanoHTTPD
+import info.loveyu.mfca.util.LogManager
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URLDecoder
+import java.security.MessageDigest
+import org.json.JSONObject
+
+/**
+ * 远程调试 HTTP API 服务端（基于项目已有 NanoHTTPD，监听 0.0.0.0 局域网可用端口）。
+ *
+ * 所有接口强制校验 Bearer Token（或 X-Debug-Token 请求头），响应统一为 JSON 结构。
+ */
+internal class DebugApiServer(
+    context: Context,
+    private val listenPort: Int,
+    initialToken: String,
+) : NanoHTTPD("0.0.0.0", listenPort) {
+
+    companion object {
+        private const val TAG = "DEBUG_API"
+        private const val MAX_BODY_BYTES = 4 * 1024 * 1024 // 4 MB
+        private const val MIME_JSON = "application/json; charset=utf-8"
+
+        /**
+         * 常量时间校验请求头中的调试 Token。
+         * 支持 `Authorization: Bearer <token>` 与 `X-Debug-Token: <token>`。
+         */
+        fun isAuthorized(headers: Map<String, String>, expectedToken: String): Boolean {
+            if (expectedToken.isBlank()) return false
+            val authHeader = headers["authorization"]?.trim()
+            val provided =
+                when {
+                    authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true) ->
+                        authHeader.substring(7).trim()
+                    else -> headers["x-debug-token"]?.trim()
+                } ?: return false
+            if (provided.isEmpty()) return false
+            return MessageDigest.isEqual(
+                expectedToken.toByteArray(Charsets.UTF_8),
+                provided.toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        fun parseQueryParams(queryString: String?): Map<String, String> {
+            if (queryString.isNullOrBlank()) return emptyMap()
+            val result = linkedMapOf<String, String>()
+            queryString.split("&").forEach { pair ->
+                if (pair.isBlank()) return@forEach
+                val parts = pair.split("=", limit = 2)
+                val key = URLDecoder.decode(parts[0], "UTF-8")
+                val value = if (parts.size == 2) URLDecoder.decode(parts[1], "UTF-8") else ""
+                result[key] = value
+            }
+            return result
+        }
+    }
+
+    @Volatile private var authToken: String = initialToken
+
+    private val handlers = DebugApiHandlers(context.applicationContext)
+    private val controlHandlers = DebugApiControlHandlers(context.applicationContext)
+
+    fun updateToken(newToken: String) {
+        authToken = newToken
+    }
+
+    @Throws(IOException::class)
+    fun startServer() {
+        start(SOCKET_READ_TIMEOUT, false)
+    }
+
+    fun stopServer() {
+        stop()
+    }
+
+    override fun serve(session: IHTTPSession): Response {
+        val uri = (session.uri ?: "/").trimEnd('/').ifEmpty { "/" }
+        val method = session.method
+
+        if (!isAuthorized(session.headers, authToken)) {
+            LogManager.logWarn(
+                TAG,
+                "未授权访问调试 API: ${method.name} $uri from=${session.remoteIpAddress}",
+            )
+            return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
+        }
+
+        val query = parseQueryParams(session.queryParameterString)
+        val body =
+            if (method == Method.POST || method == Method.PUT) {
+                try {
+                    readRequestBody(session)
+                } catch (e: PayloadTooLargeException) {
+                    return jsonError(Response.Status.PAYLOAD_TOO_LARGE, e.message ?: "body too large")
+                } catch (e: Exception) {
+                    return jsonError(Response.Status.BAD_REQUEST, "读取请求体失败: ${e.message}")
+                }
+            } else {
+                ""
+            }
+
+        return try {
+            val result = route(method, uri, query, body)
+            jsonResponse(result.status, result.body)
+        } catch (e: Exception) {
+            LogManager.logError(TAG, "处理请求异常 ${method.name} $uri: ${e.message}")
+            jsonError(Response.Status.INTERNAL_ERROR, e.message ?: e::class.java.simpleName)
+        }
+    }
+
+    private fun route(
+        method: Method,
+        uri: String,
+        query: Map<String, String>,
+        body: String,
+    ): ApiResult {
+        return when {
+            uri == "/api/debug/status" && method == Method.GET -> handlers.handleStatus()
+            uri == "/api/debug/components" && method == Method.GET ->
+                handlers.handleComponents(query)
+            uri == "/api/debug/network" && method == Method.GET -> handlers.handleNetwork(query)
+            uri == "/api/debug/m2m" && method == Method.GET -> handlers.handleM2m()
+            uri == "/api/debug/logs" && method == Method.GET -> handlers.handleLogs(query)
+            uri == "/api/debug/log-level" && method == Method.POST ->
+                handlers.handleSetLogLevel(query, body)
+            uri == "/api/debug/config" && method == Method.GET -> controlHandlers.handleGetConfig()
+            uri == "/api/debug/config/validate" && method == Method.POST ->
+                controlHandlers.handleValidateConfig(body)
+            uri == "/api/debug/config/apply" && method == Method.POST ->
+                controlHandlers.handleApplyConfig(query, body)
+            uri == "/api/debug/action" && method == Method.POST ->
+                controlHandlers.handleAction(query, body)
+            uri == "/api/debug/inject" && method == Method.POST ->
+                controlHandlers.handleInject(body)
+            else -> ApiResult.error(Response.Status.NOT_FOUND, "not found: ${method.name} $uri")
+        }
+    }
+
+    private fun readRequestBody(session: IHTTPSession): String {
+        val contentLength = session.headers["content-length"]?.toLongOrNull() ?: 0L
+        if (contentLength <= 0L) return ""
+        if (contentLength > MAX_BODY_BYTES) {
+            throw PayloadTooLargeException("请求体超过限制 (${MAX_BODY_BYTES} bytes)")
+        }
+
+        val expected = contentLength.toInt()
+        val output = ByteArrayOutputStream(expected.coerceAtMost(65_536))
+        val buffer = ByteArray(8_192)
+        var remaining = expected
+        val input = session.inputStream
+
+        while (remaining > 0) {
+            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+            if (read == -1) break
+            output.write(buffer, 0, read)
+            remaining -= read
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
+
+    private fun jsonResponse(status: Response.Status, body: JSONObject): Response {
+        return newFixedLengthResponse(status, MIME_JSON, body.toString())
+    }
+
+    private fun jsonError(status: Response.Status, message: String): Response {
+        val payload =
+            JSONObject().apply {
+                put("ok", false)
+                put("error", message)
+            }
+        return jsonResponse(status, payload)
+    }
+
+    private class PayloadTooLargeException(message: String) : IOException(message)
+}
+
+internal data class ApiResult(
+    val status: NanoHTTPD.Response.Status,
+    val body: JSONObject,
+) {
+    companion object {
+        fun ok(data: JSONObject): ApiResult {
+            val envelope =
+                JSONObject().apply {
+                    put("ok", true)
+                    put("data", data)
+                }
+            return ApiResult(NanoHTTPD.Response.Status.OK, envelope)
+        }
+
+        fun error(
+            status: NanoHTTPD.Response.Status,
+            message: String,
+            details: JSONObject? = null,
+        ): ApiResult {
+            val envelope =
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", message)
+                    if (details != null) put("details", details)
+                }
+            return ApiResult(status, envelope)
+        }
+    }
+}

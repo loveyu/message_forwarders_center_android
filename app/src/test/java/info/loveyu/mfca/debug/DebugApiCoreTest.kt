@@ -1,0 +1,121 @@
+package info.loveyu.mfca.debug
+
+import java.io.IOException
+import java.net.BindException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DebugApiCoreTest {
+
+    @Test
+    fun `generateRandomToken returns 32 hex chars and is unique`() {
+        val t1 = DebugPortBinder.generateRandomToken()
+        val t2 = DebugPortBinder.generateRandomToken()
+        assertEquals(32, t1.length)
+        assertTrue(t1.all { it in '0'..'9' || it in 'a'..'f' })
+        assertNotEquals(t1, t2)
+    }
+
+    @Test
+    fun `bindWithPortReuseOrRotate reuses preferred port when available`() {
+        val attempted = mutableListOf<Int>()
+        val bound =
+            DebugPortBinder.bindWithPortReuseOrRotate(preferredPort = 34567) { port ->
+                attempted.add(port)
+            }
+        assertEquals(34567, bound)
+        assertEquals(listOf(34567), attempted)
+    }
+
+    @Test
+    fun `bindWithPortReuseOrRotate rotates when preferred port is occupied`() {
+        val attempted = mutableListOf<Int>()
+        val bound =
+            DebugPortBinder.bindWithPortReuseOrRotate(preferredPort = 34567) { port ->
+                attempted.add(port)
+                if (port == 34567) {
+                    throw BindException("Address already in use")
+                }
+            }
+        assertNotEquals(34567, bound)
+        assertTrue(bound in 1024..65535)
+        assertEquals(34567, attempted.first())
+        assertEquals(bound, attempted.last())
+    }
+
+    @Test
+    fun `bindWithPortReuseOrRotate picks random port when preferred is zero`() {
+        var calledPort = -1
+        val bound =
+            DebugPortBinder.bindWithPortReuseOrRotate(preferredPort = 0) { port ->
+                calledPort = port
+            }
+        assertEquals(calledPort, bound)
+        assertTrue(bound in 20_000..59_999)
+    }
+
+    @Test(expected = IOException::class)
+    fun `bindWithPortReuseOrRotate propagates IOException when all binds fail`() {
+        DebugPortBinder.bindWithPortReuseOrRotate(preferredPort = 34567) {
+            throw BindException("always occupied")
+        }
+    }
+
+    @Test
+    fun `isAuthorized supports Bearer and X-Debug-Token and rejects invalid tokens`() {
+        val expected = "0123456789abcdef0123456789abcdef"
+
+        assertTrue(
+            DebugApiServer.isAuthorized(
+                mapOf("authorization" to "Bearer $expected"),
+                expected,
+            ),
+        )
+        assertTrue(
+            DebugApiServer.isAuthorized(
+                mapOf("authorization" to "bearer  $expected "),
+                expected,
+            ),
+        )
+        assertTrue(
+            DebugApiServer.isAuthorized(
+                mapOf("x-debug-token" to expected),
+                expected,
+            ),
+        )
+        assertFalse(DebugApiServer.isAuthorized(emptyMap(), expected))
+        assertFalse(
+            DebugApiServer.isAuthorized(
+                mapOf("authorization" to "Bearer wrong-token"),
+                expected,
+            ),
+        )
+        assertFalse(
+            DebugApiServer.isAuthorized(
+                mapOf("authorization" to "Bearer $expected"),
+                "",
+            ),
+        )
+    }
+
+    @Test
+    fun `parseQueryParams decodes values and ignores empty pairs`() {
+        val parsed = DebugApiServer.parseQueryParams("tag=CONFIG%2CRULE&sinceId=42&&flag")
+        assertEquals("CONFIG,RULE", parsed["tag"])
+        assertEquals("42", parsed["sinceId"])
+        assertEquals("", parsed["flag"])
+    }
+
+    @Test
+    fun `DebugApiState remainingMs clamps to zero when stopped or expired`() {
+        val running = DebugApiState(isRunning = true, expiresAtMs = 10_000L)
+        assertEquals(4_000L, running.remainingMs(nowMs = 6_000L))
+        assertEquals(0L, running.remainingMs(nowMs = 12_000L))
+
+        val stopped = DebugApiState(isRunning = false, expiresAtMs = 10_000L)
+        assertEquals(0L, stopped.remainingMs(nowMs = 6_000L))
+    }
+}

@@ -65,6 +65,20 @@ class Preferences(context: Context) {
         get() = prefs.getBoolean("insecure_config_download", false)
         set(value) = prefs.edit().putBoolean("insecure_config_download", value).apply()
 
+    // ── 远程调试 API 持久化配置 ──
+
+    var debugApiPort: Int
+        get() = prefs.getInt("debug_api_port", 0)
+        set(value) = prefs.edit().putInt("debug_api_port", value).apply()
+
+    var debugApiToken: String
+        get() = prefs.getString("debug_api_token", "") ?: ""
+        set(value) = prefs.edit().putString("debug_api_token", value).apply()
+
+    var debugApiExpiresAtMs: Long
+        get() = prefs.getLong("debug_api_expires_at_ms", 0L)
+        set(value) = prefs.edit().putLong("debug_api_expires_at_ms", value).apply()
+
     fun saveFullConfig(configJson: String) {
         prefs.edit().putString("full_config", configJson).apply()
     }

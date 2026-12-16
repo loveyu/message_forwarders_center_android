@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""FlowGate 远程调试 API CLI 工具（纯标准库，支持局域网直连与无线 ADB 端口转发）。
+
+配置优先级：命令行参数 > 环境变量 > 仓库根目录 `.fg-debug.env`。
+常用环境变量：
+  FG_DEBUG_URL    例如 http://192.168.1.20:34567
+  FG_DEBUG_PORT   配合 --adb 使用，例如 34567
+  FG_DEBUG_TOKEN  App 系统设置页生成的调试 Token
+  FG_ADB_SERIAL   多设备时指定 adb -s 序列号
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+DEFAULT_DEBUG_PACKAGE = "info.loveyu.mfca.debug"
+
+
+def load_dotenv_file() -> dict[str, str]:
+    env_path = Path(__file__).resolve().parent.parent / ".fg-debug.env"
+    if not env_path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip().strip('"').strip("'")
+        values[k.strip()] = v
+    return values
+
+
+def get_cfg(args_val: str | None, env_key: str, dotenv: dict[str, str]) -> str:
+    if args_val:
+        return args_val
+    return os.environ.get(env_key) or dotenv.get(env_key) or ""
+
+
+def ensure_adb_forward(port: int, serial: str | None) -> None:
+    cmd = ["adb"]
+    if serial:
+        cmd += ["-s", serial]
+    cmd += ["forward", f"tcp:{port}", f"tcp:{port}"]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        msg = (result.stderr or result.stdout).strip()
+        raise SystemExit(f"adb forward 失败: {msg}")
+
+
+def read_adb_debug_prefs(
+    serial: str | None, package: str
+) -> tuple[int | None, str, int]:
+    """仅对 debuggable 包有效：通过 adb run-as 自动读取持久化的调试端口与 Token。"""
+    cmd = ["adb"]
+    if serial:
+        cmd += ["-s", serial]
+    cmd += ["shell", "run-as", package, "cat", "shared_prefs/mfca_prefs.xml"]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        msg = (result.stderr or result.stdout).strip()
+        raise SystemExit(
+            f"无法通过 adb run-as 读取 {package} 调试凭据（{msg}）。"
+            "请确认安装的是 debug 包，或手动提供 --port / --token。"
+        )
+    try:
+        root = ET.fromstring(result.stdout)
+    except ET.ParseError as err:
+        raise SystemExit(f"解析 mfca_prefs.xml 失败: {err}")
+
+    port: int | None = None
+    token = ""
+    expires_at_ms = 0
+    for elem in root:
+        name = elem.attrib.get("name")
+        if name == "debug_api_port":
+            val = elem.attrib.get("value", "")
+            if val.isdigit() and int(val) > 0:
+                port = int(val)
+        elif name == "debug_api_token":
+            token = (elem.text or "").strip()
+        elif name == "debug_api_expires_at_ms":
+            val = elem.attrib.get("value", "")
+            if val.isdigit():
+                expires_at_ms = int(val)
+    return port, token, expires_at_ms
+
+
+def resolve_connection(args: argparse.Namespace, dotenv: dict[str, str]) -> tuple[str, str]:
+    url = get_cfg(args.url, "FG_DEBUG_URL", dotenv).rstrip("/")
+    port_str = get_cfg(args.port, "FG_DEBUG_PORT", dotenv)
+    token = get_cfg(args.token, "FG_DEBUG_TOKEN", dotenv)
+    serial = get_cfg(args.serial, "FG_ADB_SERIAL", dotenv) or None
+    package = get_cfg(args.package, "FG_DEBUG_PACKAGE", dotenv) or DEFAULT_DEBUG_PACKAGE
+
+    if args.adb:
+        port: int | None = int(port_str) if port_str.isdigit() else None
+        if port is None and url:
+            parsed = urllib.parse.urlparse(url)
+            port = parsed.port
+
+        if not port or not token:
+            adb_port, adb_token, expires_at_ms = read_adb_debug_prefs(serial, package)
+            if expires_at_ms <= int(time.time() * 1000):
+                raise SystemExit(
+                    "设备上的远程调试 API 当前未开启或已过期，请在 App「设置 → 系统设置 → 远程调试 API」开启开关。"
+                )
+            port = port or adb_port
+            token = token or adb_token
+
+        if not port:
+            raise SystemExit("未获取到调试端口，请在 App 开启远程调试 API 或手动传 --port。")
+        if not token:
+            raise SystemExit("未获取到调试 Token，请在 App 开启远程调试 API 或手动传 --token。")
+
+        ensure_adb_forward(port, serial)
+        return f"http://127.0.0.1:{port}", token
+
+    if not token:
+        raise SystemExit("缺少调试 Token。请设置 FG_DEBUG_TOKEN / 传 --token，或使用 --adb 自动获取。")
+    if url:
+        return url, token
+    if port_str.isdigit():
+        return f"http://127.0.0.1:{port_str}", token
+    raise SystemExit(
+        "未指定目标地址。请设置 FG_DEBUG_URL（或传 --url），或使用 --adb 自动连接。"
+    )
+
+
+def request_api(
+    base_url: str,
+    token: str,
+    method: str,
+    path: str,
+    query: dict[str, str] | None = None,
+    body: bytes | None = None,
+    content_type: str = "application/json; charset=utf-8",
+    timeout: float = 20.0,
+) -> tuple[int, dict[str, Any]]:
+    qs = urllib.parse.urlencode({k: v for k, v in (query or {}).items() if v is not None and v != ""})
+    full_url = f"{base_url}{path}" + (f"?{qs}" if qs else "")
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(full_url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(raw)
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = {"ok": False, "error": raw or str(err)}
+        return err.code, parsed
+    except urllib.error.URLError as err:
+        raise SystemExit(f"连接失败 ({full_url}): {err.reason}")
+
+
+def print_result(status: int, payload: dict[str, Any], raw_json: bool) -> int:
+    if raw_json or not payload.get("ok", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if (200 <= status < 300 and payload.get("ok")) else 1
+    print(json.dumps(payload.get("data", payload), ensure_ascii=False, indent=2))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="fg-debug.py",
+        description="FlowGate 远程调试 API CLI 工具",
+    )
+    parser.add_argument("--url", help="调试 API 地址 (默认读 FG_DEBUG_URL)")
+    parser.add_argument("--port", help="端口号，配合 --adb 使用 (默认读 FG_DEBUG_PORT)")
+    parser.add_argument("--token", help="调试 Token (默认读 FG_DEBUG_TOKEN)")
+    parser.add_argument("--adb", action="store_true", help="自动通过 adb forward 经 127.0.0.1 访问（未提供端口/Token 时自动从 debug 包读取）")
+    parser.add_argument("-s", "--serial", help="指定 adb 设备序列号 (默认读 FG_ADB_SERIAL)")
+    parser.add_argument("--package", help=f"ADB 自动读取凭据的目标包名 (默认 {DEFAULT_DEBUG_PACKAGE})")
+    parser.add_argument("--raw", action="store_true", help="输出完整 JSON 信封")
+
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="查看服务、M2M、日志游标与调试 API 状态")
+
+    p_comp = sub.add_parser("components", help="查看所有组件状态（支持按类型/错误/关键词过滤）")
+    p_comp.add_argument("--summary", action="store_true", help="仅返回分类计数与异常/未运行组件")
+    p_comp.add_argument("--errors", action="store_true", help="仅显示存在错误的组件")
+    p_comp.add_argument("--type", help="组件类型过滤，逗号分隔，如 LINK,RULE,OUTPUT")
+    p_comp.add_argument("--enabled", choices=["true", "false"], help="按是否启用过滤")
+    p_comp.add_argument("--running", choices=["true", "false"], help="按是否运行过滤")
+    p_comp.add_argument("--id", help="按组件 id 或名称精确过滤")
+    p_comp.add_argument("--q", help="按关键词模糊搜索")
+
+    p_net = sub.add_parser("network", help="查看网络上下文并可现场评估 when/deny 条件")
+    p_net.add_argument("--when", help="测试 when 条件表达式")
+    p_net.add_argument("--deny", help="测试 deny 条件表达式")
+    p_net.add_argument("--refresh", action="store_true", help="强制刷新网络缓存")
+
+    sub.add_parser("m2m", help="查看 M2M / VPN 详细状态与流量统计")
+
+    p_logs = sub.add_parser("logs", help="查询内存日志（支持游标 sinceId 增量拉取）")
+    p_logs.add_argument("--since", type=int, default=0, help="仅拉取 id 大于此值的新日志")
+    p_logs.add_argument("--level", help="最低日志级别: DEBUG/INFO/WARN/ERROR")
+    p_logs.add_argument("--tag", help="标签过滤，逗号分隔，如 CONFIG,RULE")
+    p_logs.add_argument("--q", help="内容关键词过滤")
+    p_logs.add_argument("--limit", type=int, default=200, help="最多返回条数 (1-1000)")
+    p_logs.add_argument("--plain", action="store_true", help="以紧凑文本行输出日志")
+
+    p_lvl = sub.add_parser("log-level", help="动态切换日志级别")
+    p_lvl.add_argument("level", choices=["DEBUG", "INFO", "WARN", "ERROR"])
+
+    p_cfg = sub.add_parser("config", help="配置读取、校验与热更新")
+    cfg_sub = p_cfg.add_subparsers(dest="cfg_cmd", required=True)
+    p_cfg_get = cfg_sub.add_parser("get", help="获取当前保存的 YAML 配置")
+    p_cfg_get.add_argument("--yaml-only", action="store_true", help="仅输出纯 YAML 文本")
+    p_cfg_val = cfg_sub.add_parser("validate", help="校验本地 YAML 文件")
+    p_cfg_val.add_argument("file", help="YAML 文件路径")
+    p_cfg_apply = cfg_sub.add_parser("apply", help="推送本地 YAML 并同步等待热加载完成")
+    p_cfg_apply.add_argument("file", help="YAML 文件路径")
+    p_cfg_apply.add_argument("--persist", action="store_true", help="同时持久化到手机存储")
+    p_cfg_apply.add_argument("--config-url", default="", help="可选：更新记录的 configUrl")
+
+    p_act = sub.add_parser("action", help="执行服务控制动作")
+    p_act.add_argument(
+        "name",
+        choices=[
+            "start",
+            "stop",
+            "reload",
+            "tick",
+            "toggleReceive",
+            "toggleForward",
+            "toggleWakeLock",
+            "toggleWifiLock",
+            "clearLogs",
+            "refreshNetwork",
+            "extendDebugApi",
+        ],
+    )
+
+    p_inj = sub.add_parser("inject", help="注入测试消息并追踪规则引擎完整 Pipeline")
+    p_inj.add_argument("--source", default="", help="输入源名称 (rule.from)")
+    p_inj.add_argument("--rule", default="", help="可选：指定追踪某条规则名称")
+    p_inj.add_argument("--data", default=None, help="UTF-8 消息正文")
+    p_inj.add_argument("--data-file", default=None, help="从本地文件读取消息正文（支持二进制）")
+    p_inj.add_argument(
+        "--header",
+        action="append",
+        default=[],
+        help="请求头 Key:Value，可重复多次",
+    )
+    p_inj.add_argument("--live", action="store_true", help="非 dryRun，实际派发到 Output")
+    p_inj.add_argument("--execute-calls", action="store_true", help="dryRun 时也执行外部 HTTP call")
+    p_inj.add_argument("--yaml", default=None, help="使用本地临时 YAML 文件离线演练（强制 dryRun）")
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    dotenv = load_dotenv_file()
+
+    base_url, token = resolve_connection(args, dotenv)
+
+    if args.cmd == "status":
+        status, payload = request_api(base_url, token, "GET", "/api/debug/status")
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "components":
+        query = {
+            "summary": "true" if args.summary else "",
+            "hasError": "true" if args.errors else "",
+            "type": args.type or "",
+            "enabled": args.enabled or "",
+            "running": args.running or "",
+            "id": args.id or "",
+            "q": args.q or "",
+        }
+        status, payload = request_api(base_url, token, "GET", "/api/debug/components", query=query)
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "network":
+        query = {
+            "when": args.when or "",
+            "deny": args.deny or "",
+            "refresh": "true" if args.refresh else "",
+        }
+        status, payload = request_api(base_url, token, "GET", "/api/debug/network", query=query)
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "m2m":
+        status, payload = request_api(base_url, token, "GET", "/api/debug/m2m")
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "logs":
+        query = {
+            "sinceId": str(args.since) if args.since > 0 else "",
+            "level": args.level or "",
+            "tag": args.tag or "",
+            "q": args.q or "",
+            "limit": str(args.limit),
+        }
+        status, payload = request_api(base_url, token, "GET", "/api/debug/logs", query=query)
+        if args.plain and payload.get("ok"):
+            data = payload["data"]
+            for item in data.get("items", []):
+                ctx = f" {item['context']}" if "context" in item else ""
+                print(
+                    f"#{item['id']} [{item['timestamp']}] [{item['level']}:{item['tag']}] {item['message']}{ctx}"
+                )
+            print(
+                f"--- count={data.get('count')} lastLogId={data.get('lastLogId')} level={data.get('logLevel')} ---",
+                file=sys.stderr,
+            )
+            return 0
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "log-level":
+        body = json.dumps({"level": args.level}).encode("utf-8")
+        status, payload = request_api(base_url, token, "POST", "/api/debug/log-level", body=body)
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "config":
+        if args.cfg_cmd == "get":
+            status, payload = request_api(base_url, token, "GET", "/api/debug/config")
+            if args.yaml_only and payload.get("ok"):
+                print(payload["data"].get("yaml", ""), end="")
+                return 0
+            return print_result(status, payload, args.raw)
+
+        yaml_text = Path(args.file).read_text(encoding="utf-8")
+        if args.cfg_cmd == "validate":
+            status, payload = request_api(
+                base_url,
+                token,
+                "POST",
+                "/api/debug/config/validate",
+                body=yaml_text.encode("utf-8"),
+                content_type="text/yaml; charset=utf-8",
+            )
+            return print_result(status, payload, args.raw)
+
+        if args.cfg_cmd == "apply":
+            req_body = json.dumps(
+                {
+                    "yaml": yaml_text,
+                    "persist": bool(args.persist),
+                    "configUrl": args.config_url,
+                }
+            ).encode("utf-8")
+            status, payload = request_api(
+                base_url, token, "POST", "/api/debug/config/apply", body=req_body, timeout=30.0
+            )
+            return print_result(status, payload, args.raw)
+
+    if args.cmd == "action":
+        body = json.dumps({"action": args.name}).encode("utf-8")
+        status, payload = request_api(base_url, token, "POST", "/api/debug/action", body=body)
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "inject":
+        headers: dict[str, str] = {}
+        for item in args.header:
+            if ":" not in item:
+                raise SystemExit(f"无效 --header 格式（应为 Key:Value）: {item}")
+            k, v = item.split(":", 1)
+            headers[k.strip()] = v.strip()
+
+        req_obj: dict[str, Any] = {
+            "source": args.source,
+            "headers": headers,
+            "dryRun": not args.live,
+            "executeCalls": bool(args.execute_calls),
+        }
+        if args.rule:
+            req_obj["ruleName"] = args.rule
+        if args.data_file:
+            raw_bytes = Path(args.data_file).read_bytes()
+            req_obj["dataBase64"] = base64.b64encode(raw_bytes).decode("ascii")
+        elif args.data is not None:
+            req_obj["data"] = args.data
+        if args.yaml:
+            req_obj["yaml"] = Path(args.yaml).read_text(encoding="utf-8")
+
+        body = json.dumps(req_obj).encode("utf-8")
+        status, payload = request_api(
+            base_url, token, "POST", "/api/debug/inject", body=body, timeout=30.0
+        )
+        return print_result(status, payload, args.raw)
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

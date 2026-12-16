@@ -376,6 +376,10 @@ class ForwardService : Service() {
         configManager.applyConfig(config)
     }
 
+    internal fun applyConfigAndAwait(config: AppConfig, timeoutMs: Long = 15_000L): String? {
+        return configManager.applyConfigAndAwait(config, timeoutMs)
+    }
+
     fun startWithStoredConfig(): Boolean {
         return configManager.startWithStoredConfig()
     }

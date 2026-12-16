@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 class RuleEngine(
     private val config: AppConfig,
     private val context: Context? = null,
-    private val onForwarded: (() -> Unit)? = null
+    internal val onForwarded: (() -> Unit)? = null
 ) {
     private val rules = mutableMapOf<String, RuleConfig>()
     private val inputRulesMap = ConcurrentHashMap<String, MutableList<RuleConfig>>()
