@@ -1,17 +1,7 @@
 import { Button, Card, Empty, Input, Tag } from "antd"
 import { FileTextOutlined, ReloadOutlined } from "@ant-design/icons"
 import type { LogFileItem } from "@/core/api/types"
-
-export function formatLogBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-function formatTime(ms: number): string {
-  if (!ms) return "-"
-  return new Date(ms).toLocaleString("zh-CN", { hour12: false })
-}
+import { formatLogBytes, formatLogTime } from "./logFormatters"
 
 export function LogFileListCard({
   files,
@@ -79,7 +69,7 @@ export function LogFileListCard({
                   <Tag className="!mr-0 !text-[10px] !leading-4">{f.groupLabel}</Tag>
                   <span>{formatLogBytes(f.sizeBytes)}</span>
                 </div>
-                <div className="mt-0.5 text-[11px] opacity-50">{formatTime(f.lastModifiedMs)}</div>
+                <div className="mt-0.5 text-[11px] opacity-50">{formatLogTime(f.lastModifiedMs)}</div>
               </div>
             )
           })

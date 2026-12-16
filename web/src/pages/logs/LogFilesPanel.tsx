@@ -11,7 +11,8 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { LogFileItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
-import { formatLogBytes, LogFileListCard } from "./LogFileListCard"
+import { LogFileListCard } from "./LogFileListCard"
+import { formatLogBytes } from "./logFormatters"
 
 const CHUNK_LIMIT = 32 * 1024
 

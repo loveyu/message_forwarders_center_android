@@ -54,11 +54,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Setup Android Gradle environment
-        uses: ./.github/actions/setup-android-env
-        with:
-          cache-ndk: 'true'
-
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -77,6 +72,11 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run lint
           pnpm run build
+
+      - name: Setup Android Gradle environment
+        uses: ./.github/actions/setup-android-env
+        with:
+          cache-ndk: 'true'
 
       - name: Run Spotless check and unit tests
         run: ./gradlew spotlessCheck testDebugUnitTest
