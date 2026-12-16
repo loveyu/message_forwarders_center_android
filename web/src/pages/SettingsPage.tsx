@@ -40,9 +40,9 @@ function SettingSwitchRow({
   onChange: (next: boolean) => void
 }) {
   return (
-    <div className="flex items-center justify-between py-1.5">
-      <Typography.Text>{label}</Typography.Text>
-      <Switch checked={checked} loading={loading} onChange={onChange} />
+    <div className="flex items-center justify-between gap-3 py-1.5">
+      <Typography.Text className="min-w-0 flex-1 break-words">{label}</Typography.Text>
+      <Switch className="shrink-0" checked={checked} loading={loading} onChange={onChange} />
     </div>
   )
 }
@@ -148,8 +148,8 @@ export default function SettingsPage() {
                   checked={s.insecureConfigDownload}
                   onChange={(v) => patchMutation.mutate({ insecureConfigDownload: v })}
                 />
-                <div className="flex items-center justify-between py-1.5">
-                  <Typography.Text>App 主题模式</Typography.Text>
+                <div className="flex items-center justify-between gap-3 py-1.5">
+                  <Typography.Text className="min-w-0 flex-1">App 主题模式</Typography.Text>
                   <Select
                     size="small"
                     value={s.themeMode}
@@ -189,8 +189,8 @@ export default function SettingsPage() {
                   checked={s.logToLogcatAll}
                   onChange={(v) => patchMutation.mutate({ logToLogcatAll: v })}
                 />
-                <div className="flex items-center justify-between">
-                  <Typography.Text>最大日志缓存行数</Typography.Text>
+                <div className="flex items-center justify-between gap-3">
+                  <Typography.Text className="min-w-0 flex-1">最大日志缓存行数</Typography.Text>
                   <InputNumber
                     size="small"
                     min={100}
@@ -211,8 +211,8 @@ export default function SettingsPage() {
                   checked={s.debugTraceEnabled ?? true}
                   onChange={(v) => patchMutation.mutate({ debugTraceEnabled: v })}
                 />
-                <div className="flex items-center justify-between">
-                  <Typography.Text>调用链最大保留条数</Typography.Text>
+                <div className="flex items-center justify-between gap-3">
+                  <Typography.Text className="min-w-0 flex-1">调用链最大保留条数</Typography.Text>
                   <InputNumber
                     size="small"
                     min={50}
@@ -304,7 +304,7 @@ export default function SettingsPage() {
             size="small"
             title="App 实时截图 (/api/debug/screenshot)"
             extra={
-              <Space size="small">
+              <Space wrap size="small">
                 <Segmented<ScreenshotSize>
                   size="small"
                   value={shotSize}
@@ -351,7 +351,7 @@ export default function SettingsPage() {
                   <img
                     src={dataUrl!}
                     alt="App Screenshot"
-                    className="max-h-[620px] rounded shadow"
+                    className="max-h-[620px] max-w-full rounded object-contain shadow"
                   />
                 </div>
               </div>

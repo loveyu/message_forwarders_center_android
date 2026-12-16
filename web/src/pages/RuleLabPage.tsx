@@ -98,8 +98,8 @@ export default function RuleLabPage() {
         <Col xs={24} lg={11}>
           <Card size="small" title="消息注入 (POST /api/debug/inject)">
             <div className="space-y-3">
-              <Row gutter={8}>
-                <Col span={12}>
+              <Row gutter={[8, 8]}>
+                <Col xs={24} sm={12}>
                   <div className="mb-1 text-xs opacity-70">Input Source</div>
                   <Input
                     value={source}
@@ -107,7 +107,7 @@ export default function RuleLabPage() {
                     placeholder="如 http_in / sms"
                   />
                 </Col>
-                <Col span={12}>
+                <Col xs={24} sm={12}>
                   <div className="mb-1 text-xs opacity-70">指定 Rule Name（可选）</div>
                   <Input
                     value={ruleName}
@@ -182,7 +182,7 @@ export default function RuleLabPage() {
           <Card size="small" title="Pipeline 追踪结果">
             {!traceResult ? (
               <Typography.Text type="secondary" className="text-xs">
-                点击左侧「执行规则追踪」后在此查看每条规则与每个 Step 的详细输入输出。
+                点击「执行规则追踪」后在此查看每条规则与每个 Step 的详细输入输出。
               </Typography.Text>
             ) : (
               <div className="space-y-3">
@@ -204,20 +204,20 @@ export default function RuleLabPage() {
       </Row>
 
       <Card size="small" title="网络条件表达式测试 (when / deny)">
-        <Space wrap className="mb-3 w-full">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
           <Input
             addonBefore="when"
             value={whenCond}
             onChange={(e) => setWhenCond(e.target.value)}
             placeholder='如 network=wifi && ssid="Office"'
-            style={{ width: 320 }}
+            className="w-full sm:w-[320px]"
           />
           <Input
             addonBefore="deny"
             value={denyCond}
             onChange={(e) => setDenyCond(e.target.value)}
             placeholder="可选排除条件"
-            style={{ width: 260 }}
+            className="w-full sm:w-[260px]"
           />
           <Button
             icon={<WifiOutlined />}
@@ -226,7 +226,7 @@ export default function RuleLabPage() {
           >
             实时求值
           </Button>
-        </Space>
+        </div>
         {netEvalResult?.evaluation && (
           <Alert
             type={netEvalResult.evaluation.enabled ? "success" : "warning"}

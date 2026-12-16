@@ -9,6 +9,7 @@ import { useNavigate } from "react-router"
 import { CodeBlock } from "@/components/CodeBlock"
 import { RuleTraceViewer } from "@/components/RuleTraceViewer"
 import { debugApi } from "@/core/api/endpoints"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { formatBytes, formatTraceTime, getTraceStatusMeta } from "./traceHelpers"
 
 interface TraceDetailDrawerProps {
@@ -18,6 +19,7 @@ interface TraceDetailDrawerProps {
 
 export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) {
   const navigate = useNavigate()
+  const isMobile = useIsMobile()
 
   const detailQ = useQuery({
     queryKey: ["trace-detail", traceId],
@@ -58,7 +60,7 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
     <Drawer
       open={Boolean(traceId)}
       onClose={onClose}
-      size={780}
+      size={isMobile ? "100%" : 780}
       title={
         data && statusMeta ? (
           <Space wrap size={8}>
@@ -75,6 +77,7 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
         )
       }
       extra={
+        !isMobile &&
         data && (
           <Space size={6}>
             <Button size="small" icon={<ApartmentOutlined />} onClick={jumpToFlow}>
@@ -107,7 +110,20 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
 
       {data && detail && (
         <div className="space-y-4">
-          <Descriptions size="small" bordered column={2}>
+          {isMobile && (
+            <Space wrap size={6}>
+              <Button size="small" icon={<ApartmentOutlined />} onClick={jumpToFlow}>
+                流程图查看
+              </Button>
+              <Button size="small" icon={<BugOutlined />} onClick={jumpToRuleLab}>
+                调试台重放
+              </Button>
+              <Button size="small" icon={<UnorderedListOutlined />} onClick={jumpToLogs}>
+                相关日志
+              </Button>
+            </Space>
+          )}
+          <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
             <Descriptions.Item label="触发时间">
               <span className="mono text-xs">{formatTraceTime(data.createdAt)}</span>
             </Descriptions.Item>

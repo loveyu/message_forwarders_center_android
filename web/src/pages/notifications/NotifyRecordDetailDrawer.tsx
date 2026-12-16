@@ -18,6 +18,7 @@ import {
 } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
 import type { NotifyHistoryItem } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { copyToClipboard, extractUrls, formatDateTime } from "./notificationHelpers"
 
 interface NotifyRecordDetailDrawerProps {
@@ -38,6 +39,7 @@ export function NotifyRecordDetailDrawer({
   onClose,
 }: NotifyRecordDetailDrawerProps) {
   const { message } = AntdApp.useApp()
+  const isMobile = useIsMobile()
 
   const urls = useMemo(() => (record ? extractUrls(record.content) : []), [record])
 
@@ -54,7 +56,7 @@ export function NotifyRecordDetailDrawer({
     <Drawer
       open={Boolean(record)}
       onClose={onClose}
-      size={640}
+      size={isMobile ? "100%" : 640}
       title={
         record ? (
           <div className="space-y-1 pr-2">
@@ -81,6 +83,7 @@ export function NotifyRecordDetailDrawer({
         )
       }
       extra={
+        !isMobile &&
         record && (
           <Space size="small">
             <Button
@@ -104,6 +107,25 @@ export function NotifyRecordDetailDrawer({
     >
       {record && (
         <div className="space-y-4">
+          {isMobile && (
+            <Space wrap size="small">
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={() => void handleCopy(record.content, "正文")}
+              >
+                复制正文
+              </Button>
+              <Popconfirm
+                title="确认删除此推送通知记录？"
+                onConfirm={() => onDelete(record.id)}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />} loading={deleting}>
+                  删除
+                </Button>
+              </Popconfirm>
+            </Space>
+          )}
           <Card size="small" title="通知正文">
             <Typography.Paragraph className="!mb-0 break-words whitespace-pre-wrap">
               {record.content || <span className="opacity-50">(空内容)</span>}
@@ -141,7 +163,11 @@ export function NotifyRecordDetailDrawer({
               column={1}
               size="small"
               bordered
-              styles={{ label: { width: 120, whiteSpace: "nowrap" } }}
+              styles={{
+                label: isMobile
+                  ? { width: 92, whiteSpace: "normal", wordBreak: "break-word" }
+                  : { width: 120, whiteSpace: "nowrap" },
+              }}
             >
               <Descriptions.Item label="发送时间">
                 <span className="mono text-xs">{formatDateTime(record.createdAt)}</span>

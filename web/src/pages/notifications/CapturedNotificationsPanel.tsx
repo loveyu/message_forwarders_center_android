@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router"
-import { Alert, App as AntdApp, Button, Card, Input, Select, Space } from "antd"
+import { Alert, App as AntdApp, Button, Card, Input, Select } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
@@ -161,15 +161,15 @@ export function CapturedNotificationsPanel({
       />
 
       <Card size="small">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Space wrap size={8}>
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               allowClear
               prefix={<SearchOutlined />}
               placeholder="搜索应用 / 包名 / 标题 / 内容"
               value={keywordInput}
               onChange={(e) => setKeywordInput(e.target.value)}
-              style={{ width: 250 }}
+              className="w-full sm:w-[250px]"
             />
             <Select<NotificationTimeRange>
               value={timeRange}
@@ -177,7 +177,7 @@ export function CapturedNotificationsPanel({
                 setTimeRange(v)
                 setPage(1)
               }}
-              style={{ width: 120 }}
+              className="min-w-[120px] flex-1 sm:w-[120px] sm:flex-none"
               options={TIME_RANGE_OPTIONS}
             />
             <Select<CapturedNotificationStatus>
@@ -188,7 +188,7 @@ export function CapturedNotificationsPanel({
                 setStatusFilter(v)
                 setPage(1)
               }}
-              style={{ width: 125 }}
+              className="min-w-[125px] flex-1 sm:w-[125px] sm:flex-none"
               options={CAPTURED_STATUS_ORDER.map((k) => ({
                 label: CAPTURED_STATUS_META[k].label,
                 value: k,
@@ -204,7 +204,7 @@ export function CapturedNotificationsPanel({
                 setPackageName(v)
                 setPage(1)
               }}
-              style={{ width: 220 }}
+              className="w-full sm:w-[220px]"
               options={(listQ.data?.filters.apps ?? []).map((app) => ({
                 label:
                   app.appName && app.appName !== app.packageName
@@ -218,7 +218,7 @@ export function CapturedNotificationsPanel({
                 重置筛选
               </Button>
             )}
-          </Space>
+          </div>
 
           <NotificationBatchActions
             entityLabel="捕获通知"

@@ -2,6 +2,7 @@ import { Button, Card, Popconfirm, Space, Table, Tag, Tooltip } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { CodeOutlined, CopyOutlined, DeleteOutlined, EyeOutlined } from "@ant-design/icons"
 import type { CapturedNotificationItem, CapturedNotificationStatus } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import {
   formatDateTime,
   formatRelativeTime,
@@ -43,6 +44,7 @@ export function CapturedNotificationsTable({
   onToggleStatus,
   onDeleteOne,
 }: CapturedNotificationsTableProps) {
+  const isMobile = useIsMobile()
   const columns: ColumnsType<CapturedNotificationItem> = [
     {
       title: "时间",
@@ -152,6 +154,7 @@ export function CapturedNotificationsTable({
         columns={columns}
         dataSource={items}
         loading={loading}
+        scroll={{ x: 760 }}
         rowSelection={{
           selectedRowKeys: selectedIds,
           onChange: (keys) => onSelectIds(keys.map(Number)),
@@ -165,10 +168,11 @@ export function CapturedNotificationsTable({
           current: page,
           pageSize,
           total,
-          showSizeChanger: true,
+          showSizeChanger: !isMobile,
           pageSizeOptions: ["20", "50", "100"],
-          showTotal: (t) => `共 ${t} 条`,
+          showTotal: isMobile ? undefined : (t) => `共 ${t} 条`,
           onChange: onPageChange,
+          className: "!px-3 !mb-2",
         }}
       />
     </Card>

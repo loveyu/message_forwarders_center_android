@@ -25,6 +25,7 @@ import { CodeBlock } from "@/components/CodeBlock"
 import { CodeEditor } from "@/components/CodeEditor"
 import { debugApi } from "@/core/api/endpoints"
 import type { BackupItem, ConfigValidationData } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore } from "@/core/store/app"
 
 function formatTime(ms: number): string {
@@ -35,6 +36,8 @@ export default function ConfigPage() {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
+  const isMobile = useIsMobile()
+  const btnSize = isMobile ? "small" : "middle"
 
   const [yamlText, setYamlText] = useState("")
   const [persist, setPersist] = useState(true)
@@ -132,11 +135,12 @@ export default function ConfigPage() {
         <Typography.Title level={4} className="!mb-0">
           配置编辑与备份
         </Typography.Title>
-        <Space wrap>
+        <Space wrap size={isMobile ? 6 : 8}>
           <Checkbox checked={persist} onChange={(e) => setPersist(e.target.checked)}>
             保存持久化到设备
           </Checkbox>
           <Button
+            size={btnSize}
             icon={<ReloadOutlined />}
             loading={configQ.isFetching}
             onClick={() => configQ.refetch().then((r) => r.data && setYamlText(r.data.yaml))}
@@ -144,6 +148,7 @@ export default function ConfigPage() {
             重新读取设备配置
           </Button>
           <Button
+            size={btnSize}
             icon={<CheckCircleOutlined />}
             loading={validateMutation.isPending}
             onClick={() => validateMutation.mutate()}
@@ -151,6 +156,7 @@ export default function ConfigPage() {
             仅校验
           </Button>
           <Button
+            size={btnSize}
             type="primary"
             icon={<SaveOutlined />}
             loading={applyMutation.isPending}
@@ -218,7 +224,7 @@ export default function ConfigPage() {
               value={yamlText}
               onChange={setYamlText}
               language="yaml"
-              height="calc(100vh - 300px)"
+              height={isMobile ? "55vh" : "calc(100vh - 300px)"}
               showToolbar
               placeholder="在此编辑 FlowGate YAML 配置..."
             />
@@ -233,7 +239,7 @@ export default function ConfigPage() {
                 onChange={(e) => setDownloadUrl(e.target.value)}
                 placeholder="https://example.com/config.yaml"
               />
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Checkbox
                   checked={downloadInsecure}
                   onChange={(e) => setDownloadInsecure(e.target.checked)}
@@ -276,6 +282,7 @@ export default function ConfigPage() {
               loading={backupsQ.isLoading}
               dataSource={backupsQ.data?.items ?? []}
               pagination={{ pageSize: 8 }}
+              scroll={{ x: 280 }}
               locale={{ emptyText: "暂无备份" }}
               columns={[
                 {
@@ -283,7 +290,7 @@ export default function ConfigPage() {
                   dataIndex: "displayName",
                   render: (v: string, r) => (
                     <div className="text-xs">
-                      <div className="font-medium">{v}</div>
+                      <div className="break-all font-medium">{v}</div>
                       <Typography.Text type="secondary" className="text-[11px]">
                         {formatTime(r.timestampMs)} · {(r.sizeBytes / 1024).toFixed(1)} KB
                       </Typography.Text>

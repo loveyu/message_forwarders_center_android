@@ -2,6 +2,7 @@ import { Button, Card, Popconfirm, Space, Table, Tag, Tooltip } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { CopyOutlined, DeleteOutlined, EyeOutlined, LinkOutlined } from "@ant-design/icons"
 import type { NotifyHistoryItem } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { extractUrls, formatDateTime, formatRelativeTime } from "./notificationHelpers"
 
 interface NotifyHistoryTableProps {
@@ -37,6 +38,7 @@ export function NotifyHistoryTable({
   onFilterByRule,
   onDeleteOne,
 }: NotifyHistoryTableProps) {
+  const isMobile = useIsMobile()
   const columns: ColumnsType<NotifyHistoryItem> = [
     {
       title: "时间",
@@ -164,6 +166,7 @@ export function NotifyHistoryTable({
         columns={columns}
         dataSource={items}
         loading={loading}
+        scroll={{ x: 820 }}
         rowSelection={{
           selectedRowKeys: selectedIds,
           onChange: (keys) => onSelectIds(keys.map(Number)),
@@ -177,10 +180,11 @@ export function NotifyHistoryTable({
           current: page,
           pageSize,
           total,
-          showSizeChanger: true,
+          showSizeChanger: !isMobile,
           pageSizeOptions: ["20", "50", "100"],
-          showTotal: (t) => `共 ${t} 条`,
+          showTotal: isMobile ? undefined : (t) => `共 ${t} 条`,
           onChange: onPageChange,
+          className: "!px-3 !mb-2",
         }}
       />
     </Card>

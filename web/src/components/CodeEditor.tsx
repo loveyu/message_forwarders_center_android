@@ -94,7 +94,7 @@ export function CodeEditor({
   }
 
   return (
-    <div className="overflow-hidden rounded-md border border-black/15 dark:border-white/15">
+    <div className="min-w-0 max-w-full overflow-hidden rounded-md border border-black/15 dark:border-white/15">
       {showToolbar && (
         <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-black/10 bg-black/[0.03] px-2 py-1 dark:border-white/10 dark:bg-white/[0.04]">
           <div className="flex min-w-0 items-center gap-1.5 text-[11px]">

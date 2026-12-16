@@ -184,7 +184,7 @@ export default function TracesPage() {
             </div>
           )}
 
-          <Space wrap size={8}>
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               allowClear
               prefix={<SearchOutlined />}
@@ -194,7 +194,7 @@ export default function TracesPage() {
                 setKeyword(e.target.value)
                 setPage(1)
               }}
-              style={{ width: 240 }}
+              className="w-full sm:w-[240px]"
             />
             <Select
               allowClear
@@ -204,7 +204,7 @@ export default function TracesPage() {
                 setSourceFilter(v)
                 setPage(1)
               }}
-              style={{ width: 160 }}
+              className="min-w-[140px] flex-1 sm:w-[160px] sm:flex-none"
               options={(data?.filters.sources ?? []).map((s) => ({ label: s, value: s }))}
             />
             <Select
@@ -215,7 +215,7 @@ export default function TracesPage() {
                 setRuleFilter(v)
                 setPage(1)
               }}
-              style={{ width: 170 }}
+              className="min-w-[140px] flex-1 sm:w-[170px] sm:flex-none"
               options={(data?.filters.rules ?? []).map((r) => ({ label: r, value: r }))}
             />
             <Select
@@ -226,7 +226,7 @@ export default function TracesPage() {
                 setOutputFilter(v)
                 setPage(1)
               }}
-              style={{ width: 170 }}
+              className="min-w-[140px] flex-1 sm:w-[170px] sm:flex-none"
               options={(data?.filters.outputs ?? []).map((o) => ({ label: o, value: o }))}
             />
             <Select<NotificationTimeRange>
@@ -235,7 +235,7 @@ export default function TracesPage() {
                 setTimeRange(v)
                 setPage(1)
               }}
-              style={{ width: 110 }}
+              className="min-w-[110px] flex-1 sm:w-[110px] sm:flex-none"
               options={[
                 { label: "全部时间", value: "all" },
                 { label: "今天", value: "today" },
@@ -243,7 +243,7 @@ export default function TracesPage() {
                 { label: "近 30 天", value: "month" },
               ]}
             />
-          </Space>
+          </div>
         </div>
       </Card>
 

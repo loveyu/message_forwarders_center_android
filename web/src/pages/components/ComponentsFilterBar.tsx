@@ -1,4 +1,4 @@
-import { Button, Card, Input, Select, Space } from "antd"
+import { Button, Card, Input, Select } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
 import type { ComponentTypeSummary } from "@/core/api/types"
 import { getTypeMeta, type HealthFilter } from "./componentHelpers"
@@ -144,19 +144,19 @@ export function ComponentsFilterBar({
             })}
           </div>
 
-          <Space wrap size={8}>
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               allowClear
               prefix={<SearchOutlined />}
               placeholder="搜索 ID / 名称 / URL / Topic / 错误信息"
               value={keyword}
               onChange={(e) => onChangeKeyword(e.target.value)}
-              style={{ width: 320 }}
+              className="w-full sm:w-[320px]"
             />
             <Select<HealthFilter>
               value={healthFilter}
               onChange={onChangeHealth}
-              style={{ width: 170 }}
+              className="w-full sm:w-[170px]"
               options={[
                 { label: "全部状态", value: "all" },
                 { label: `运行中 (${stats.running})`, value: "running" },
@@ -171,7 +171,7 @@ export function ComponentsFilterBar({
                 清空筛选
               </Button>
             )}
-          </Space>
+          </div>
         </div>
       </Card>
     </>

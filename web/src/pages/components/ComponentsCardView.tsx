@@ -80,7 +80,7 @@ export function ComponentsCardView({
               </Space>
             }
           >
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-3">
               {list.map((item) => {
                 const health = getComponentHealth(item)
                 const healthMeta = HEALTH_META[health]

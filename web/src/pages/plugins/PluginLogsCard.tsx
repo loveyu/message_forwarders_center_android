@@ -99,22 +99,7 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
       size="small"
       title={`插件实时日志 (${logs.length} 条)`}
       extra={
-        <Space wrap size="small">
-          <Select
-            size="small"
-            value={selectedTag}
-            onChange={setSelectedTag}
-            options={tagOptions}
-            style={{ width: 220 }}
-          />
-          <Input
-            size="small"
-            allowClear
-            placeholder="关键词过滤"
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            style={{ width: 170 }}
-          />
+        <Space size="small">
           <Button
             size="small"
             icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
@@ -133,6 +118,23 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
         </Space>
       }
     >
+      <div className="mb-2.5 flex flex-wrap items-center gap-2">
+        <Select
+          size="small"
+          value={selectedTag}
+          onChange={setSelectedTag}
+          options={tagOptions}
+          className="w-full sm:w-[220px]"
+        />
+        <Input
+          size="small"
+          allowClear
+          placeholder="关键词过滤"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          className="w-full sm:w-[200px]"
+        />
+      </div>
       <div
         ref={logBoxRef}
         className="mono h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 dark:border-white/10 dark:bg-white/[0.02]"

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { Alert, App as AntdApp, Button, Card, Input, Select, Space } from "antd"
+import { Alert, App as AntdApp, Button, Card, Input, Select } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
@@ -121,15 +121,15 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
   return (
     <div className="space-y-3">
       <Card size="small">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Space wrap size={8}>
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               allowClear
               prefix={<SearchOutlined />}
               placeholder="搜索标题 / 正文 / 原始数据"
               value={keywordInput}
               onChange={(e) => setKeywordInput(e.target.value)}
-              style={{ width: 250 }}
+              className="w-full sm:w-[250px]"
             />
             <Select<NotificationTimeRange>
               value={timeRange}
@@ -137,7 +137,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
                 setTimeRange(v)
                 setPage(1)
               }}
-              style={{ width: 120 }}
+              className="min-w-[120px] flex-1 sm:w-[120px] sm:flex-none"
               options={TIME_RANGE_OPTIONS}
             />
             <Select
@@ -149,7 +149,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
                 setSourceRule(v)
                 setPage(1)
               }}
-              style={{ width: 170 }}
+              className="min-w-[140px] flex-1 sm:w-[170px] sm:flex-none"
               options={(listQ.data?.filters.sourceRules ?? []).map((r) => ({ label: r, value: r }))}
             />
             <Select
@@ -161,7 +161,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
                 setOutputName(v)
                 setPage(1)
               }}
-              style={{ width: 160 }}
+              className="w-full sm:w-[160px]"
               options={(listQ.data?.filters.outputNames ?? []).map((o) => ({ label: o, value: o }))}
             />
             {hasFilters && (
@@ -169,7 +169,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
                 重置筛选
               </Button>
             )}
-          </Space>
+          </div>
 
           <NotificationBatchActions
             entityLabel="推送记录"

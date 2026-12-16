@@ -122,14 +122,16 @@ export default function LogsPage() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Typography.Title level={4} className="!mb-0">
-          日志与文件
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <Typography.Title level={4} className="!mb-0">
+            日志与文件
+          </Typography.Title>
           {activeTab === "live" && (
-            <Typography.Text type="secondary" className="ml-2 text-xs font-normal">
+            <Typography.Text type="secondary" className="text-xs font-normal">
               显示 {items.length} 条 · 设备缓冲 {totalBuffered} 条
             </Typography.Text>
           )}
-        </Typography.Title>
+        </div>
         {activeTab === "live" && (
           <Space wrap>
             <span className="text-xs opacity-70">App 等级:</span>
@@ -173,13 +175,13 @@ export default function LogsPage() {
             label: "实时内存日志",
             children: (
               <Card size="small">
-        <Space wrap className="mb-3">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
           <Select
             allowClear
             placeholder="最低级别"
             value={minLevel}
             onChange={setMinLevel}
-            style={{ width: 120 }}
+            className="min-w-[110px] flex-1 sm:w-[120px] sm:flex-none"
             options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
           />
           <Input
@@ -187,14 +189,14 @@ export default function LogsPage() {
             placeholder="Tag 过滤 (逗号分隔, 如 RULE,CONFIG)"
             value={tagFilter}
             onChange={(e) => setTagFilter(e.target.value)}
-            style={{ width: 240 }}
+            className="w-full sm:w-[240px]"
           />
           <Input
             allowClear
             placeholder="关键词搜索"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            style={{ width: 220 }}
+            className="w-full sm:w-[220px]"
           />
           <Space size={6}>
             <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
@@ -204,11 +206,11 @@ export default function LogsPage() {
             <Switch size="small" checked={wrapContext} onChange={setWrapContext} />
             <Typography.Text className="text-xs">强制换行</Typography.Text>
           </Space>
-        </Space>
+        </div>
 
         <div
           ref={listRef}
-          className="mono h-[calc(100vh-260px)] min-h-80 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 dark:border-white/10 dark:bg-white/[0.02]"
+          className="mono h-[60vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 md:h-[calc(100vh-260px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
         >
           {items.length === 0 ? (
             <div className="py-12 text-center opacity-50">暂无匹配的日志</div>

@@ -42,7 +42,7 @@ export function LogFileListCard({
         onChange={(e) => onFilterChange(e.target.value)}
         className="mb-2"
       />
-      <div className="h-[calc(100vh-300px)] min-h-80 space-y-1.5 overflow-auto pr-1">
+      <div className="max-h-56 space-y-1.5 overflow-auto pr-1 md:h-[calc(100vh-300px)] md:max-h-none md:min-h-80">
         {files.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无日志文件" />
         ) : (

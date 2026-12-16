@@ -23,6 +23,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 import { debugApi } from "@/core/api/endpoints"
 import type { ComponentItem } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore } from "@/core/store/app"
 
 function formatBytes(bytes: number): string {
@@ -36,6 +37,8 @@ export default function DashboardPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
+  const isMobile = useIsMobile()
+  const actionBtnSize = isMobile ? "small" : "middle"
 
   const statusQ = useQuery({
     queryKey: ["status"],
@@ -100,11 +103,12 @@ export default function DashboardPage() {
         <Typography.Title level={4} className="!mb-0">
           运行概览
         </Typography.Title>
-        <Space wrap>
-          <Button icon={<ReloadOutlined />} onClick={refreshAll}>
+        <Space wrap size={isMobile ? 6 : 8}>
+          <Button size={actionBtnSize} icon={<ReloadOutlined />} onClick={refreshAll}>
             刷新
           </Button>
           <Button
+            size={actionBtnSize}
             type="primary"
             icon={<PlayCircleOutlined />}
             disabled={status?.service.running}
@@ -114,6 +118,7 @@ export default function DashboardPage() {
             启动服务
           </Button>
           <Button
+            size={actionBtnSize}
             danger
             icon={<StopOutlined />}
             disabled={!status?.service.running}
@@ -123,6 +128,7 @@ export default function DashboardPage() {
             停止服务
           </Button>
           <Button
+            size={actionBtnSize}
             icon={<SyncOutlined />}
             loading={actionMutation.isPending && actionMutation.variables === "reload"}
             onClick={() => actionMutation.mutate("reload")}
@@ -130,12 +136,14 @@ export default function DashboardPage() {
             重载配置
           </Button>
           <Button
+            size={actionBtnSize}
             loading={actionMutation.isPending && actionMutation.variables === "tick"}
             onClick={() => actionMutation.mutate("tick")}
           >
             触发 Tick
           </Button>
           <Button
+            size={actionBtnSize}
             icon={<WifiOutlined />}
             loading={actionMutation.isPending && actionMutation.variables === "refreshNetwork"}
             onClick={() => actionMutation.mutate("refreshNetwork")}
@@ -180,10 +188,19 @@ export default function DashboardPage() {
         <Col xs={24} lg={12}>
           <Card size="small" title="服务与运行环境" loading={statusQ.isLoading}>
             {status && (
-              <Descriptions size="small" column={2} bordered>
-                <Descriptions.Item label="应用包名">{status.app.packageName}</Descriptions.Item>
+              <Descriptions
+                size="small"
+                column={{ xs: 1, sm: 2 }}
+                bordered
+                styles={{ label: { whiteSpace: "nowrap", width: isMobile ? 88 : undefined } }}
+              >
+                <Descriptions.Item label="应用包名">
+                  <span className="mono break-all text-xs">{status.app.packageName}</span>
+                </Descriptions.Item>
                 <Descriptions.Item label="版本">
-                  {status.app.versionName} ({status.app.gitBranch})
+                  <span className="break-all">
+                    {status.app.versionName} ({status.app.gitBranch})
+                  </span>
                 </Descriptions.Item>
                 <Descriptions.Item label="服务状态">
                   <Tag color={status.service.running ? "success" : "default"}>
@@ -230,7 +247,12 @@ export default function DashboardPage() {
 
         <Col xs={24} lg={12}>
           <Card size="small" title="网络与 M2M / VPN" loading={networkQ.isLoading}>
-            <Descriptions size="small" column={2} bordered>
+            <Descriptions
+              size="small"
+              column={{ xs: 1, sm: 2 }}
+              bordered
+              styles={{ label: { whiteSpace: "nowrap", width: isMobile ? 88 : undefined } }}
+            >
               <Descriptions.Item label="网络类型">
                 <Tag color="cyan">{net?.networkType ?? "无网络"}</Tag>
               </Descriptions.Item>
@@ -285,6 +307,7 @@ export default function DashboardPage() {
           size="small"
           rowKey="id"
           pagination={false}
+          scroll={{ x: 640 }}
           dataSource={summary?.problemItems ?? []}
           locale={{ emptyText: "当前无异常组件" }}
           columns={[

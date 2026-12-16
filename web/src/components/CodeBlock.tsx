@@ -220,7 +220,7 @@ export function CodeBlock({
 
   return (
     <div
-      className={`overflow-hidden rounded-md border border-black/12 bg-black/[0.02] dark:border-white/12 dark:bg-[#282c34] ${className}`}
+      className={`min-w-0 max-w-full overflow-hidden rounded-md border border-black/12 bg-black/[0.02] dark:border-white/12 dark:bg-[#282c34] ${className}`}
     >
       <div
         className={`flex flex-wrap items-center justify-between gap-1.5 border-b border-black/10 bg-black/[0.03] px-2 dark:border-white/10 dark:bg-white/[0.04] ${

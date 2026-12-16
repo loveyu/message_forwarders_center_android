@@ -21,6 +21,10 @@ const DEFAULT_DEBUG_PORT = 27345
 const ADB_TIMEOUT_MS = 3000
 const HEALTH_PROBE_TIMEOUT_MS = 2000
 const HEALTH_CHECK_INTERVAL_MS = 10_000
+const AUTO_EXTEND_THRESHOLD_SEC = 10 * 60
+const AUTO_EXTEND_MINUTES = 60
+const AUTO_EXTEND_CHECK_INTERVAL_MS = 60_000
+const AUTO_EXTEND_IDLE_TIMEOUT_MS = 6 * 60 * 60 * 1000
 const PROXY_PREFIX = "/api/debug"
 const HEALTH_PROBE_PATH = `${PROXY_PREFIX}/health`
 const VIRTUAL_IFACE_PATTERN = /^(lo|docker|br-|veth|virbr|vmnet|vboxnet|wg|tailscale|tun|tap|utun|zt|cni|flannel|kube)/i
@@ -168,10 +172,12 @@ function pickOnlineSerial(stdout, preferredSerial) {
 function parsePrefsXml(xml) {
   const portMatch = (xml || "").match(/name="debug_api_port"\s+value="(\d+)"/)
   const expiresMatch = (xml || "").match(/name="debug_api_expires_at_ms"\s+value="(\d+)"/)
+  const tokenMatch = (xml || "").match(/name="debug_api_token"[^>]*>([^<]*)<\/string>/)
   const port = portMatch ? Number(portMatch[1]) : 0
   const expiresAtMs = expiresMatch ? Number(expiresMatch[1]) : 0
+  const token = tokenMatch ? tokenMatch[1].trim() : ""
   if (!Number.isInteger(port) || port <= 0) return null
-  return { port, expiresAtMs }
+  return { port, expiresAtMs, token }
 }
 
 function runAdbSync(args) {
@@ -257,6 +263,7 @@ export function resolveDebugProxyTarget({ env = {}, repoRoot, setupForward = tru
           mode: "adb",
           serial,
           port,
+          token: prefs?.token || "",
           summary: `${target}（ADB 自动转发，设备 ${serial}）`,
           warning: expired
             ? `检测到设备 ${serial} 的远程调试 API 已过期，请在 App「设置 → 系统设置 → 远程调试 API」重新开启。`
@@ -316,6 +323,71 @@ export function probeDebugTargetHealth(targetUrl, timeoutMs = HEALTH_PROBE_TIMEO
   })
 }
 
+/** 向调试 API 发送内部 JSON 请求（用于状态查询与自动续期）。 */
+function requestDebugJson(targetUrl, path, { method = "GET", token = "", body, timeoutMs = 4000 } = {}) {
+  return new Promise((resolveResult) => {
+    let parsed
+    try {
+      parsed = new URL(path, targetUrl)
+    } catch {
+      resolveResult({ ok: false, statusCode: 0, data: null })
+      return
+    }
+    const client = parsed.protocol === "https:" ? https : http
+    const payload = body !== undefined ? JSON.stringify(body) : null
+    const baseHeaders = { Accept: "application/json" }
+    if (token) {
+      baseHeaders.Authorization = `Bearer ${token}`
+    }
+    if (payload !== null) {
+      baseHeaders["Content-Type"] = "application/json"
+      baseHeaders["Content-Length"] = Buffer.byteLength(payload)
+    }
+    const headers = buildForwardedHeaders(baseHeaders, "")
+
+    let settled = false
+    const finish = (result) => {
+      if (!settled) {
+        settled = true
+        resolveResult(result)
+      }
+    }
+
+    const req = client.request(parsed, { method, timeout: timeoutMs, headers }, (res) => {
+      let raw = ""
+      res.setEncoding("utf-8")
+      res.on("data", (chunk) => {
+        raw += chunk
+      })
+      res.on("end", () => {
+        const statusCode = res.statusCode ?? 0
+        let data = null
+        try {
+          data = raw ? JSON.parse(raw) : null
+        } catch {
+          data = null
+        }
+        finish({ ok: statusCode >= 200 && statusCode < 300, statusCode, data })
+      })
+    })
+    req.on("timeout", () => {
+      req.destroy()
+      finish({ ok: false, statusCode: 0, data: null })
+    })
+    req.on("error", () => finish({ ok: false, statusCode: 0, data: null }))
+    if (payload !== null) {
+      req.write(payload)
+    }
+    req.end()
+  })
+}
+
+function extractBearerToken(headers) {
+  const auth = String(headers?.authorization || "").trim()
+  const match = auth.match(/^Bearer\s+(.+)$/i)
+  return match ? match[1].trim() : ""
+}
+
 async function resolveAdbCandidateAsync(env, repoDebugEnv) {
   if (!isAdbEnabled(env, repoDebugEnv)) return null
   const preferredSerial = (env.FG_ADB_SERIAL || repoDebugEnv.FG_ADB_SERIAL || "").trim()
@@ -356,6 +428,7 @@ async function resolveAdbCandidateAsync(env, repoDebugEnv) {
     mode: "adb",
     serial,
     port,
+    token: prefs?.token || "",
     summary: `${target}（ADB 自动转发，设备 ${serial}）`,
     warning: expired
       ? `检测到设备 ${serial} 的远程调试 API 已过期，请在 App「设置 → 系统设置 → 远程调试 API」重新开启。`
@@ -437,6 +510,67 @@ export function createDebugProxyPlugin({
       let initialized = false
       let probePromise = null
       let lastLogSignature = ""
+      let lastValidToken = ""
+      let lastActivityAt = Date.now()
+      let lastAutoExtendCheckAt = 0
+      let autoExtendBusy = false
+      let idlePauseLogged = false
+
+      const resolveAutoExtendToken = () => {
+        if (lastValidToken) return lastValidToken
+        if (current.token) return current.token
+        const repoDebugEnv = loadRepoDebugEnv(repoRoot)
+        return (env.FG_DEBUG_TOKEN || repoDebugEnv.FG_DEBUG_TOKEN || "").trim()
+      }
+
+      const checkAndAutoExtend = async () => {
+        if (autoExtendBusy || !current.healthy) return
+        const now = Date.now()
+        if (now - lastAutoExtendCheckAt < AUTO_EXTEND_CHECK_INTERVAL_MS) return
+
+        // 仅在最近 6 小时活跃窗口内自动续期，避免 Vite 长期空挂导致调试 API 永不过期
+        if (now - lastActivityAt > AUTO_EXTEND_IDLE_TIMEOUT_MS) {
+          if (!idlePauseLogged) {
+            idlePauseLogged = true
+            server.config.logger.info(
+              "[flowgate-debug-proxy] 超过 6 小时无访问，暂停自动续期（下次访问后自动恢复）",
+              { timestamp: true },
+            )
+          }
+          return
+        }
+
+        const token = resolveAutoExtendToken()
+        if (!token) return
+
+        autoExtendBusy = true
+        lastAutoExtendCheckAt = now
+        try {
+          const statusRes = await requestDebugJson(current.target, `${PROXY_PREFIX}/status`, {
+            token,
+          })
+          if (statusRes.statusCode === 401) {
+            lastValidToken = ""
+            return
+          }
+          const remainSec = statusRes.data?.data?.debugApi?.remainingSec
+          if (typeof remainSec === "number" && remainSec > 0 && remainSec <= AUTO_EXTEND_THRESHOLD_SEC) {
+            const extendRes = await requestDebugJson(current.target, `${PROXY_PREFIX}/action`, {
+              method: "POST",
+              token,
+              body: { action: "extendDebugApi", minutes: AUTO_EXTEND_MINUTES },
+            })
+            if (extendRes.ok) {
+              server.config.logger.info(
+                `[flowgate-debug-proxy] 远程调试 API 剩余 ${remainSec}s，已自动续期 ${AUTO_EXTEND_MINUTES} 分钟`,
+                { timestamp: true },
+              )
+            }
+          }
+        } finally {
+          autoExtendBusy = false
+        }
+      }
 
       const logState = (prefix, state) => {
         const statusText = state.healthy ? "健康" : "暂不可达"
@@ -483,10 +617,10 @@ export function createDebugProxyPlugin({
         return probePromise
       }
 
-      // 启动时立即探测一次，并每 10 秒定期健康检查
-      void refreshTarget("启动探测", true)
+      // 启动时立即探测一次，并每 10 秒定期健康检查（健康时每分钟检查一次是否需要自动续期）
+      void refreshTarget("启动探测", true).then(() => checkAndAutoExtend())
       const timer = setInterval(() => {
-        void refreshTarget("10s 健康检查", !current.healthy)
+        void refreshTarget("10s 健康检查", !current.healthy).then(() => checkAndAutoExtend())
       }, intervalMs)
       timer.unref?.()
 
@@ -500,11 +634,17 @@ export function createDebugProxyPlugin({
           return next()
         }
 
+        if (!reqUrl.startsWith(HEALTH_PROBE_PATH)) {
+          lastActivityAt = Date.now()
+          idlePauseLogged = false
+        }
+
         if (!initialized && probePromise) {
           await probePromise
         }
 
         const isIdempotent = req.method === "GET" || req.method === "HEAD"
+        const reqBearerToken = extractBearerToken(req.headers)
 
         const forwardOnce = (targetBase, allowRetry) => {
           let upstreamUrl
@@ -530,7 +670,11 @@ export function createDebugProxyPlugin({
             upstreamUrl,
             { method: req.method, headers },
             (proxyRes) => {
-              if (!current.healthy && (proxyRes.statusCode ?? 500) < 500) {
+              const statusCode = proxyRes.statusCode ?? 500
+              if (reqBearerToken && statusCode >= 200 && statusCode < 300) {
+                lastValidToken = reqBearerToken
+              }
+              if (!current.healthy && statusCode < 500) {
                 current = { ...current, healthy: true }
                 logState("请求恢复正常", current)
               }

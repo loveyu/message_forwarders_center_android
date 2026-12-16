@@ -19,6 +19,7 @@ import {
 } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
 import type { CapturedNotificationItem } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import {
   buildCapturedPlainText,
   buildCapturedRecordJson,
@@ -45,6 +46,7 @@ export function CapturedNotificationDetailDrawer({
   onClose,
 }: CapturedNotificationDetailDrawerProps) {
   const { message } = AntdApp.useApp()
+  const isMobile = useIsMobile()
 
   const statusMeta = record ? getCapturedStatusMeta(record.status) : null
   const jsonText = useMemo(() => (record ? buildCapturedRecordJson(record) : ""), [record])
@@ -62,7 +64,7 @@ export function CapturedNotificationDetailDrawer({
     <Drawer
       open={Boolean(record)}
       onClose={onClose}
-      size={640}
+      size={isMobile ? "100%" : 640}
       title={
         record && statusMeta ? (
           <div className="space-y-1 pr-2">
@@ -81,6 +83,7 @@ export function CapturedNotificationDetailDrawer({
         )
       }
       extra={
+        !isMobile &&
         record && (
           <Space size="small">
             <Button
@@ -104,6 +107,25 @@ export function CapturedNotificationDetailDrawer({
     >
       {record && statusMeta && (
         <div className="space-y-4">
+          {isMobile && (
+            <Space wrap size="small">
+              <Button
+                size="small"
+                icon={<BugOutlined />}
+                onClick={() => onTestInRuleLab(record)}
+              >
+                规则演练
+              </Button>
+              <Popconfirm
+                title="确认删除此捕获通知记录？"
+                onConfirm={() => onDelete(record.id)}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />} loading={deleting}>
+                  删除
+                </Button>
+              </Popconfirm>
+            </Space>
+          )}
           <Card
             size="small"
             title="通知内容"
@@ -143,7 +165,11 @@ export function CapturedNotificationDetailDrawer({
               column={1}
               size="small"
               bordered
-              styles={{ label: { width: 120, whiteSpace: "nowrap" } }}
+              styles={{
+                label: isMobile
+                  ? { width: 92, whiteSpace: "normal", wordBreak: "break-word" }
+                  : { width: 120, whiteSpace: "nowrap" },
+              }}
             >
               <Descriptions.Item label="捕获时间">
                 <span className="mono text-xs">{formatDateTime(record.postTime)}</span>

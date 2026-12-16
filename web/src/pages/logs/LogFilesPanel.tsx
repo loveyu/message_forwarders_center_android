@@ -278,7 +278,7 @@ export function LogFilesPanel() {
           <div
             ref={viewerRef}
             onScroll={handleScroll}
-            className="mono h-[calc(100vh-300px)] min-h-80 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2.5 text-xs leading-5 dark:border-white/10 dark:bg-white/[0.02]"
+            className="mono h-[55vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2.5 text-xs leading-5 md:h-[calc(100vh-300px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
           >
             {!selectedId ? (
               <div className="py-12 text-center opacity-50">请从左侧选择要查看的日志文件</div>

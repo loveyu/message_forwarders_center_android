@@ -85,17 +85,17 @@ function FlowCanvasInner({
 
   if (graph.nodes.length === 0) {
     return (
-      <div className="flex h-[540px] items-center justify-center">
+      <div className="flex h-[360px] items-center justify-center md:h-[540px]">
         <Empty description="暂无可展示的组件拓扑（请先启动服务或加载配置）" />
       </div>
     )
   }
 
   return (
-    <div className="relative h-[calc(100vh-300px)] min-h-[560px] w-full overflow-hidden rounded-lg border border-black/10 dark:border-white/10">
-      <div className="pointer-events-none absolute top-2 left-2 z-10 flex flex-wrap gap-1.5">
+    <div className="relative h-[62vh] min-h-[380px] w-full overflow-hidden rounded-lg border border-black/10 md:h-[calc(100vh-300px)] md:min-h-[560px] dark:border-white/10">
+      <div className="pointer-events-none absolute top-2 right-2 left-2 z-10 flex flex-wrap gap-1 sm:gap-1.5">
         {LANE_TITLES.map((title, idx) => (
-          <Tag key={title} className="!m-0 bg-white/85 text-[11px] dark:bg-black/65">
+          <Tag key={title} className="!m-0 bg-white/85 !px-1.5 text-[10px] sm:text-[11px] dark:bg-black/65">
             {title}: {graph.columnCounts[idx]}
           </Tag>
         ))}
@@ -120,7 +120,7 @@ function FlowCanvasInner({
       >
         <Background gap={20} size={1} />
         <Controls showInteractive={false} />
-        <MiniMap zoomable pannable className="!h-24 !w-40" />
+        <MiniMap zoomable pannable className="!hidden !h-24 !w-40 sm:!block" />
       </ReactFlow>
     </div>
   )
@@ -154,7 +154,7 @@ export function ComponentsFlowView({
     <div className="space-y-2.5">
       <Card size="small">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Space wrap size={8}>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <Space size={6}>
               <NodeIndexOutlined className="text-blue-500" />
               <Typography.Text strong className="text-xs">
@@ -169,7 +169,7 @@ export function ComponentsFlowView({
               value={activeTraceId ?? undefined}
               onChange={(v) => onChangeTraceId(v ?? null)}
               loading={recentTracesQ.isFetching}
-              style={{ width: 340, maxWidth: "100%" }}
+              className="w-full sm:w-[340px]"
               options={recentItems.map((item) => {
                 const m = getTraceStatusMeta(item.status)
                 return {
@@ -188,25 +188,27 @@ export function ComponentsFlowView({
                 }
               })}
             />
-            <Tooltip title="叠加最新一条调用链">
+            <Space size={6}>
+              <Tooltip title="叠加最新一条调用链">
+                <Button
+                  size="small"
+                  icon={<AimOutlined />}
+                  disabled={recentItems.length === 0}
+                  onClick={() => {
+                    if (recentItems[0]) onChangeTraceId(recentItems[0].traceId)
+                  }}
+                >
+                  最新一条
+                </Button>
+              </Tooltip>
               <Button
                 size="small"
-                icon={<AimOutlined />}
-                disabled={recentItems.length === 0}
-                onClick={() => {
-                  if (recentItems[0]) onChangeTraceId(recentItems[0].traceId)
-                }}
-              >
-                最新一条
-              </Button>
-            </Tooltip>
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              loading={recentTracesQ.isFetching}
-              onClick={() => void recentTracesQ.refetch()}
-            />
-          </Space>
+                icon={<ReloadOutlined />}
+                loading={recentTracesQ.isFetching}
+                onClick={() => void recentTracesQ.refetch()}
+              />
+            </Space>
+          </div>
 
           <Space wrap size={10}>
             {activeTraceId && (

@@ -3,6 +3,7 @@ import { Badge, Button, Card, Space, Table, Tag, Tooltip, Typography } from "ant
 import type { ColumnsType } from "antd/es/table"
 import { ColumnWidthOutlined, CopyOutlined } from "@ant-design/icons"
 import type { ComponentItem } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import {
   extractComponentSummary,
   getComponentHealth,
@@ -60,6 +61,7 @@ export function ComponentsTableView({
   onSelect,
   onCopyLink,
 }: ComponentsTableViewProps) {
+  const isMobile = useIsMobile()
   const [colWidths, setColWidths] = useState<Record<ResizableColKey, number>>(() =>
     readStoredColWidths(),
   )
@@ -278,7 +280,7 @@ export function ComponentsTableView({
 
   return (
     <Card size="small" styles={{ body: { padding: 0 } }}>
-      <div className="flex items-center justify-between border-b border-black/5 px-3 py-1.5 text-xs dark:border-white/10">
+      <div className="hidden items-center justify-between border-b border-black/5 px-3 py-1.5 text-xs sm:flex dark:border-white/10">
         <Typography.Text type="secondary" className="text-xs">
           拖动「类型 / 名称 / 状态」表头右边缘可调整列宽，双击边界恢复默认
         </Typography.Text>
@@ -299,6 +301,9 @@ export function ComponentsTableView({
         size="small"
         rowKey={(record) => getComponentKey(record)}
         tableLayout="fixed"
+        scroll={{
+          x: Math.max(820, colWidths.type + colWidths.name + colWidths.status + 300),
+        }}
         loading={loading}
         dataSource={items}
         locale={{ emptyText: loading ? "正在加载组件状态..." : "暂无数据" }}
@@ -310,8 +315,8 @@ export function ComponentsTableView({
         pagination={{
           defaultPageSize: 50,
           pageSizeOptions: [20, 50, 100],
-          showSizeChanger: true,
-          showTotal: (total) => `共 ${total} 项`,
+          showSizeChanger: !isMobile,
+          showTotal: isMobile ? undefined : (total) => `共 ${total} 项`,
           style: { paddingRight: 16, paddingLeft: 16 },
         }}
         onRow={(record) => {

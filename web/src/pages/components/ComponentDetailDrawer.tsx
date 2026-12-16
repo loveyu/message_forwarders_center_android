@@ -3,6 +3,7 @@ import { Alert, Badge, Card, Descriptions, Drawer, Space, Tag, Tooltip, Typograp
 import { LinkOutlined, RightOutlined } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
 import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
+import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { ComponentTraceSection } from "./ComponentTraceSection"
 import {
   findRelatedComponents,
@@ -58,6 +59,7 @@ export function ComponentDetailDrawer({
   onSelectItem,
   onClose,
 }: ComponentDetailDrawerProps) {
+  const isMobile = useIsMobile()
   const [drawerWidth, setDrawerWidth] = useState<number>(() => readStoredDrawerWidth())
   const [resizing, setResizing] = useState(false)
 
@@ -89,25 +91,35 @@ export function ComponentDetailDrawer({
     <Drawer
       open={Boolean(item)}
       onClose={onClose}
-      size={drawerWidth}
-      resizable={{
-        onResizeStart: () => setResizing(true),
-        onResize: (size) => setDrawerWidth(clampDrawerWidth(size)),
-        onResizeEnd: () => setResizing(false),
-      }}
-      styles={{
-        dragger: { width: 6 },
-      }}
+      size={isMobile ? "100%" : drawerWidth}
+      resizable={
+        isMobile
+          ? undefined
+          : {
+              onResizeStart: () => setResizing(true),
+              onResize: (size) => setDrawerWidth(clampDrawerWidth(size)),
+              onResizeEnd: () => setResizing(false),
+            }
+      }
+      styles={
+        isMobile
+          ? undefined
+          : {
+              dragger: { width: 6 },
+            }
+      }
       extra={
-        <Tooltip title="拖动左边缘可调整抽屉宽度，点击此处恢复默认宽度">
-          <button
-            type="button"
-            onClick={resetDrawerWidth}
-            className="mono cursor-pointer rounded border border-black/10 bg-transparent px-2 py-0.5 text-xs text-black/55 transition-colors hover:border-blue-400 hover:text-blue-500 dark:border-white/15 dark:text-white/55"
-          >
-            {drawerWidth}px
-          </button>
-        </Tooltip>
+        !isMobile && (
+          <Tooltip title="拖动左边缘可调整抽屉宽度，点击此处恢复默认宽度">
+            <button
+              type="button"
+              onClick={resetDrawerWidth}
+              className="mono cursor-pointer rounded border border-black/10 bg-transparent px-2 py-0.5 text-xs text-black/55 transition-colors hover:border-blue-400 hover:text-blue-500 dark:border-white/15 dark:text-white/55"
+            >
+              {drawerWidth}px
+            </button>
+          </Tooltip>
+        )
       }
       title={
         item && typeMeta && healthMeta ? (
@@ -201,7 +213,7 @@ export function ComponentDetailDrawer({
                     <div
                       key={u.linkId}
                       onClick={() => target && onSelectItem(getComponentKey(target))}
-                      className={`flex items-center justify-between rounded border border-black/10 px-3 py-2 text-xs dark:border-white/10 ${
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded border border-black/10 px-3 py-2 text-xs dark:border-white/10 ${
                         target
                           ? "cursor-pointer transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30"
                           : ""
@@ -240,7 +252,11 @@ export function ComponentDetailDrawer({
                     column={1}
                     size="small"
                     bordered
-                    styles={{ label: { width: 140, whiteSpace: "nowrap" } }}
+                    styles={{
+                      label: isMobile
+                        ? { width: 96, whiteSpace: "normal", wordBreak: "break-word" }
+                        : { width: 140, whiteSpace: "nowrap" },
+                    }}
                   >
                     <Descriptions.Item label="组件 ID">
                       <Typography.Text copyable className="mono text-xs">
