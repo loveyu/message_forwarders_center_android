@@ -10,6 +10,28 @@ object PluginNode {
             string("udp2rawCore") { description = "udp2raw 核心插件下载地址" }
             string("m2mCore") { description = "m2m 核心插件下载地址" }
             string("downloadProxy") { description = "下载代理（如 socks5://127.0.0.1:1080）" }
+            objectList("input", block = { description = "Input SO 插件槽位安装列表（slot 0-9）" }) {
+                int("slot") {
+                    required()
+                    range(0, 9)
+                    description = "插件槽位编号 (0-9)"
+                }
+                string("url") {
+                    required()
+                    description = "SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip）"
+                }
+            }
+            objectList("output", block = { description = "Output SO 插件槽位安装列表（slot 0-9）" }) {
+                int("slot") {
+                    required()
+                    range(0, 9)
+                    description = "插件槽位编号 (0-9)"
+                }
+                string("url") {
+                    required()
+                    description = "SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip）"
+                }
+            }
         }
     }
 }
@@ -66,11 +88,23 @@ object GeoNode {
 object QuickSettingsNode {
     fun ObjectNodeBuilder.quickSettings() {
         objectNode("quickSettings") {
-            description = "Quick-settings tile configuration"
+            description = "Foreground notification action buttons & quick settings"
 
-            boolean("inputMethodSwitcher") {
-                description = "Show input method switcher tile"
+            boolean("sendClipboard") {
+                description = "Show send clipboard action button in foreground notification"
                 default = true
+            }
+            boolean("sendImage") {
+                description = "Show send latest image action button in foreground notification"
+                default = true
+            }
+            boolean("status") {
+                description = "Show status control action button in foreground notification"
+                default = false
+            }
+            boolean("inputMethodSwitcher") {
+                description = "Show input method switcher action button in foreground notification"
+                default = false
             }
         }
     }

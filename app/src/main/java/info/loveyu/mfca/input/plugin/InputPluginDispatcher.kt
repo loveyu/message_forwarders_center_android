@@ -11,17 +11,21 @@ class InputPluginDispatcher(
     private val engine: PluginEngine,
     private val config: InputPluginConfig?,
 ) {
-    fun interceptFront(message: InputMessage): InputMessage {
+    /**
+     * 执行前置插件拦截；若插件返回 action="drop"，返回 null 表示丢弃该消息。
+     */
+    fun interceptFront(message: InputMessage): InputMessage? {
         if (config == null || !config.enabled) return message
         val slots = config.front.slots
         if (slots.isEmpty()) return message
 
         val baseJson = buildFrontInput(message, null)
         val result = when (config.front.mode) {
-            PluginMode.PARALLEL -> engine.processParallel(baseJson.toString(), slots)
+            PluginMode.PARALLEL -> engine.processParallel(baseJson, slots)
             else -> engine.processSerial({ buildFrontInput(message, it) }, slots)
         }
 
+        if (result?.dropped == true) return null
         return if (result != null) applyFrontResult(message, result) else message
     }
 

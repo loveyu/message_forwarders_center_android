@@ -235,7 +235,10 @@ class HttpInput(
         }
 
         private fun authenticateQuery(session: NanoHTTPD.IHTTPSession, queryAuth: QueryAuth): Boolean {
-            return parseQueryParameters(session.queryParameterString)[queryAuth.key] == queryAuth.value
+            // NanoHTTPD 2.3.1 Keep-Alive 复用连接时 queryParameterString 可能残留上次请求值，改读每次重置的 parameters
+            val params = session.parameters
+            if (params.isNullOrEmpty()) return false
+            return params[queryAuth.key]?.lastOrNull() == queryAuth.value
         }
 
         fun parseQueryParameters(queryString: String?): Map<String, String> {
@@ -293,11 +296,16 @@ class HttpInput(
                 }
                 headersMap["X-Matched-Path"] = uri
 
-                session.queryParameterString?.let { queryStr ->
-                    headersMap["queryRaw"] = queryStr
+                val queryParams = session.parameters
+                if (!queryParams.isNullOrEmpty()) {
+                    session.queryParameterString?.let { queryStr ->
+                        headersMap["queryRaw"] = queryStr
+                    }
                     val queryJson = JSONObject()
-                    parseQueryParameters(queryStr).forEach { (key, value) ->
-                        queryJson.put(key, value)
+                    queryParams.forEach { (key, values) ->
+                        if (!key.isNullOrEmpty()) {
+                            queryJson.put(key, values?.lastOrNull() ?: "")
+                        }
                     }
                     headersMap["X-Query-Params"] = queryJson.toString()
                 }
@@ -309,10 +317,17 @@ class HttpInput(
                 )
 
                 // ★ Input front plugin
-                message = pluginDispatcher?.interceptFront(message) ?: message
+                val processedMessage =
+                    if (pluginDispatcher != null) {
+                        pluginDispatcher.interceptFront(message)
+                    } else {
+                        message
+                    }
 
-                if (messageListener != null) {
-                    messageListener.invoke(message)
+                if (processedMessage == null) {
+                    LogManager.logDebug("HTTP", "Message dropped by input plugin for $sourceName path=$uri")
+                } else if (messageListener != null) {
+                    messageListener.invoke(processedMessage)
                 } else {
                     LogManager.logWarn("HTTP", "No message listener for $sourceName, message dropped (path=$uri)")
                 }

@@ -400,6 +400,48 @@ object LogManager {
         return logDir
     }
 
+    /** 返回当前正在写入的持久化日志文件（未开启文件日志时返回 null）。 */
+    fun getActiveLogFile(): File? = synchronized(fileLock) { logFile }
+
+    /** 安全清空当前正在写入的持久化日志文件（截断为 0 字节并重开写入流）。 */
+    fun clearActiveLogFile(): Boolean =
+        synchronized(fileLock) {
+            val target = logFile ?: return false
+            return try {
+                logFileWriter?.close()
+                logFileStream?.close()
+                FileOutputStream(target, false).close()
+                logFileStream = FileOutputStream(target, true)
+                logFileWriter = BufferedWriter(OutputStreamWriter(logFileStream, Charsets.UTF_8), 8192)
+                true
+            } catch (e: Exception) {
+                Log.e("LogManager", "Failed to clear active log file", e)
+                false
+            }
+        }
+
+    /** 安全删除当前正在写入的持久化日志文件；若文件日志仍开启则自动创建新文件继续记录。 */
+    fun deleteActiveLogFile(): Boolean {
+        val restart = isFileLoggingEnabled
+        val deleted =
+            synchronized(fileLock) {
+                val target = logFile ?: return false
+                try {
+                    logFileWriter?.close()
+                    logFileStream?.close()
+                } catch (_: Exception) {
+                }
+                logFileWriter = null
+                logFileStream = null
+                logFile = null
+                target.delete()
+            }
+        if (restart) {
+            startFileLogging()
+        }
+        return deleted
+    }
+
     fun clearAllLogs(ctx: Context) {
         clearLogs()
         stopFileLogging()

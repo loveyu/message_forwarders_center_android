@@ -31,7 +31,10 @@ internal class RuleEngineOutputDispatcher(
                 headers = outHeaders,
                 ruleName = ruleName,
                 source = source,
-            )
+            ) ?: run {
+                LogManager.logDebug("RULE", "Rule [$ruleName] -> $outputName: dropped by output plugin")
+                return
+            }
         } else outData to outHeaders
 
         val queueRef = if (isDeadLetter) null else output.queueRef

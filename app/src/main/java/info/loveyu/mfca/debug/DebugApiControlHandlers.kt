@@ -245,14 +245,42 @@ internal class DebugApiControlHandlers(private val context: Context) {
                     "ForwardService 未运行或 RuleEngine 未初始化（也可传入 yaml 字段进行离线演练）",
                 )
 
+        // 若目标输入源挂载了前置 Input SO 插件，注入演练同样经过插件链路，便于端到端验证
+        val pluginDispatcher =
+            if (source.isNotEmpty()) {
+                info.loveyu.mfca.input.InputManager.getInputPluginDispatcherForSource(source)
+            } else {
+                null
+            }
+        val effectiveMessage =
+            if (pluginDispatcher != null) {
+                pluginDispatcher.interceptFront(message)
+                    ?: return ApiResult.ok(
+                        JSONObject().apply {
+                            put("temporaryConfig", false)
+                            put("source", source)
+                            put("droppedByInputPlugin", true)
+                            put("matchedRules", 0)
+                            put("rules", JSONArray())
+                        },
+                    )
+            } else {
+                message
+            }
+
         val trace =
             liveEngine.traceMessage(
-                inputMessage = message,
+                inputMessage = effectiveMessage,
                 dryRun = dryRun,
                 executeCalls = executeCalls,
                 targetRuleName = ruleName,
             )
-        return ApiResult.ok(trace.toJson().put("temporaryConfig", false))
+        val resultJson = trace.toJson().put("temporaryConfig", false)
+        if (pluginDispatcher != null) {
+            resultJson.put("inputPluginApplied", true)
+            resultJson.put("afterInputPluginData", String(effectiveMessage.data, Charsets.UTF_8))
+        }
+        return ApiResult.ok(resultJson)
     }
 
     // ── 辅助方法 ──

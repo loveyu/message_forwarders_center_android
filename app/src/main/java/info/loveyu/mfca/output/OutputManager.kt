@@ -177,6 +177,9 @@ object OutputManager {
 
     fun getAllOutputs(): Map<String, Output> = outputs.toMap()
 
+    /** 获取当前输出插件引擎实例（供调试 API 查询统计与加载状态）。 */
+    internal fun getOutputPluginEngine(): PluginEngine? = outputPluginEngine
+
     /**
      * 刷入所有剪贴板输出的缓冲区（亮屏时调用）
      */
@@ -207,7 +210,7 @@ object OutputManager {
         val allPluginConfigs = (config.outputs.http.mapNotNull { it.plugins } +
             config.outputs.link.mapNotNull { it.plugins } +
             config.outputs.internal.mapNotNull { it.plugins })
-        val allSlots = allPluginConfigs.flatMap { it.front.slots }.distinct()
+        val allSlots = (allPluginConfigs.flatMap { it.front.slots } + config.plugin.output.map { it.slot }).distinct()
         if (allSlots.isEmpty()) return null
 
         val engine = PluginEngine(ctx, "Output") { slot ->
@@ -224,6 +227,7 @@ object OutputManager {
                 else -> OutputSlot9()
             }
         }
+        engine.installConfiguredSlots(config.plugin.output, config.plugin.downloadProxy)
         engine.loadConfiguredSlots(allSlots)
         return engine
     }

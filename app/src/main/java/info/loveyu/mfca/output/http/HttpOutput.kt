@@ -5,10 +5,14 @@ import info.loveyu.mfca.output.Output
 import info.loveyu.mfca.output.OutputResult
 import info.loveyu.mfca.output.OutputType
 import info.loveyu.mfca.config.models.HttpOutputConfig
+import info.loveyu.mfca.pipeline.expression.ExpressionEngine
+import info.loveyu.mfca.pipeline.expression.evaluateFormatTemplate
+import info.loveyu.mfca.pipeline.expression.executeTwoPhaseFilter
 import info.loveyu.mfca.queue.QueueItem
 import info.loveyu.mfca.queue.QueueManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +42,7 @@ class HttpOutput(
     override val queueRef get() = config.queue
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val expressionEngine by lazy { ExpressionEngine() }
 
     // 共享 OkHttpClient，复用连接池
     private val client by lazy {
@@ -126,7 +131,7 @@ class HttpOutput(
                     null
                 }
             val request = Request.Builder()
-                .url(config.url)
+                .url(prepared.url)
                 .apply {
                     prepared.headers.forEach { (key, value) ->
                         header(key, value)
@@ -137,11 +142,20 @@ class HttpOutput(
 
             client.newCall(request).execute().use { response ->
                 val responseCode = response.code
-                if (responseCode in 200..299) {
-                    OutputResult.Success(responseCode)
-                } else {
-                    OutputResult.Failure("HTTP $responseCode")
+                if (responseCode !in 200..299) {
+                    return OutputResult.Failure("HTTP $responseCode")
                 }
+                val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
+                if (successExpr != null) {
+                    val respBytes = response.body?.bytes() ?: ByteArray(0)
+                    val respHeaders =
+                        response.headers.names().associateWith { h -> response.headers[h] ?: "" }
+                    if (!verifyResponseSuccess(successExpr, respBytes, respHeaders)) {
+                        val preview = String(respBytes, Charsets.UTF_8).take(200)
+                        return OutputResult.Failure("HTTP $responseCode response check failed: $preview")
+                    }
+                }
+                OutputResult.Success(responseCode)
             }
         } catch (e: Exception) {
             OutputResult.Failure(e.message ?: "Unknown error", e)
@@ -175,11 +189,54 @@ class HttpOutput(
         val contentType =
             removeHeaderIgnoreCase(filteredHeaders, "content-type") ?: "application/octet-stream"
         removeHeaderIgnoreCase(filteredHeaders, "content-length")
+        val resolvedUrl = resolveUrl(item)
         return PreparedRequest(
+            url = resolvedUrl,
             method = method,
             body = item.data,
             contentType = contentType,
             headers = filteredHeaders
+        )
+    }
+
+    internal fun resolveUrl(item: QueueItem): String {
+        val rawUrl = config.url
+        if (!rawUrl.contains('{')) return rawUrl
+        val json =
+            try {
+                val str = String(item.data, Charsets.UTF_8).trim()
+                if (str.startsWith("{")) JSONObject(str) else null
+            } catch (_: Exception) {
+                null
+            }
+        val rendered =
+            expressionEngine.evaluateFormatTemplate(
+                template = rawUrl,
+                data = item.data,
+                preParsedJson = json,
+                headers = item.headers,
+                context = item.metadata,
+            )
+        return String(rendered, Charsets.UTF_8)
+    }
+
+    internal fun verifyResponseSuccess(
+        successExpr: String,
+        responseBytes: ByteArray,
+        responseHeaders: Map<String, String> = emptyMap(),
+    ): Boolean {
+        val json =
+            try {
+                val str = String(responseBytes, Charsets.UTF_8).trim()
+                if (str.startsWith("{")) JSONObject(str) else null
+            } catch (_: Exception) {
+                null
+            }
+        return expressionEngine.executeTwoPhaseFilter(
+            expression = successExpr,
+            preParsedJson = json,
+            data = responseBytes,
+            headers = responseHeaders,
         )
     }
 
@@ -216,6 +273,7 @@ class HttpOutput(
 }
 
 internal data class PreparedRequest(
+    val url: String,
     val method: String,
     val body: ByteArray,
     val contentType: String,

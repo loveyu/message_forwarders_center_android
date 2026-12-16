@@ -285,3 +285,77 @@ export interface ScreenshotData {
   elapsedMs: number
   base64: string
 }
+
+export interface PluginSlotStats {
+  callCount: number
+  modifyCount: number
+  passCount: number
+  dropCount: number
+  errorCount: number
+  totalTimeMs: number
+  avgTimeMs: number
+}
+
+export interface PluginSlotItem {
+  kind: "input" | "output"
+  slot: number
+  pluginName: string
+  loaded: boolean
+  installed: boolean
+  configuredUrl: string
+  installedPath: string
+  installedSizeBytes: number
+  installedModifiedMs: number
+  capabilities: string[]
+  boundComponents: string[]
+  error: string | null
+  stats: PluginSlotStats
+}
+
+export interface PluginsData {
+  abi: string
+  downloadProxy: string
+  summary: {
+    totalSlots: number
+    loadedSlots: number
+    totalCalls: number
+    totalModify: number
+    totalDrop: number
+    totalPass: number
+    totalErrors: number
+  }
+  input: PluginSlotItem[]
+  output: PluginSlotItem[]
+}
+
+export interface LogFileItem {
+  id: string
+  group: string
+  groupLabel: string
+  name: string
+  relativePath: string
+  sizeBytes: number
+  lastModifiedMs: number
+  isActive: boolean
+}
+
+export interface LogFilesListData {
+  fileLoggingEnabled: boolean
+  activeLogFile: string | null
+  totalCount: number
+  totalSizeBytes: number
+  files: LogFileItem[]
+}
+
+export interface LogFileContentData {
+  id: string
+  group: string
+  groupLabel: string
+  name: string
+  fileSize: number
+  startOffset: number
+  endOffset: number
+  hasMoreBefore: boolean
+  hasMoreAfter: boolean
+  content: string
+}

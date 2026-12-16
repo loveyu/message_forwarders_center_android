@@ -7,9 +7,12 @@ import type {
   ConfigValidationData,
   DebugStatusData,
   InjectTraceData,
+  LogFileContentData,
+  LogFilesListData,
   LogsData,
   M2mData,
   NetworkData,
+  PluginsData,
   ScreenshotData,
   ScreenshotSize,
   SettingsSnapshot,
@@ -111,4 +114,30 @@ export const debugApi = {
 
   getScreenshot: (params: { size: ScreenshotSize; format?: string; quality?: number }) =>
     debugRequest<ScreenshotData>("/api/debug/screenshot", { query: params }),
+
+  getPlugins: () => debugRequest<PluginsData>("/api/debug/plugins"),
+
+  getLogFiles: () => debugRequest<LogFilesListData>("/api/debug/log-files"),
+
+  getLogFileContent: (params: {
+    id: string
+    direction?: "tail" | "backward" | "forward"
+    offset?: number
+    limit?: number
+  }) => debugRequest<LogFileContentData>("/api/debug/log-files/content", { query: params }),
+
+  clearLogFile: (id: string) =>
+    debugRequest<{ id: string; cleared: boolean; fileSize: number }>("/api/debug/log-files/clear", {
+      method: "POST",
+      body: { id },
+    }),
+
+  deleteLogFile: (id: string) =>
+    debugRequest<{ deleted: string[]; deletedCount: number; failed: Array<{ id: string; error: string }> }>(
+      "/api/debug/log-files/delete",
+      {
+        method: "POST",
+        body: { id },
+      },
+    ),
 }

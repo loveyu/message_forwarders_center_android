@@ -1,11 +1,14 @@
 package info.loveyu.mfca.plugin.core
 
 import android.content.Context
+import info.loveyu.mfca.config.models.PluginSlotConfig
+import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.File
 
@@ -20,30 +23,83 @@ class PluginEngine(
 
     private val plugins = arrayOfNulls<PluginBase?>(MAX_SLOTS)
     private val slotCaps = IntArray(MAX_SLOTS)
+    private val slotErrors = arrayOfNulls<String?>(MAX_SLOTS)
     val slotStats = Array(MAX_SLOTS) { SlotStats() }
 
     private val logScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val pendingLogs = mutableListOf<Pair<Int, PluginLogEntry>>()
     private val logLock = Any()
 
+    fun pluginNameForSlot(slot: Int): String = "${prefix}_plugin_slot_$slot"
+
     fun getInstalledPath(slot: Int): File {
-        val abi = info.loveyu.mfca.plugin.PluginManager.deviceAbi
-        return File(context.filesDir, "plugins/${prefix}_plugin_slot_$slot/$abi")
-            .resolve("lib${prefix}_plugin_slot_$slot.so")
+        val canonical = PluginManager.getInstalledPath(context, pluginNameForSlot(slot))
+        if (canonical.exists()) return canonical
+        // 向后兼容旧命名（无 _plugin 后缀）
+        val abi = PluginManager.deviceAbi
+        val legacy =
+            File(context.filesDir, "plugins/${prefix}_plugin_slot_$slot/$abi")
+                .resolve("lib${prefix}_plugin_slot_$slot.so")
+        return if (legacy.exists()) legacy else canonical
+    }
+
+    /**
+     * 按配置自动安装/更新插件 .so（仅在未安装或 URL 变更时执行下载/复制）。
+     */
+    fun installConfiguredSlots(
+        slotConfigs: List<PluginSlotConfig>,
+        downloadProxy: String? = null,
+    ) {
+        if (slotConfigs.isEmpty()) return
+        for (cfg in slotConfigs) {
+            if (cfg.slot !in 0 until MAX_SLOTS || cfg.url.isBlank()) continue
+            val pluginName = pluginNameForSlot(cfg.slot)
+            if (PluginManager.isInstalledFrom(context, pluginName, cfg.url)) {
+                continue
+            }
+            val alreadyLoaded = plugins[cfg.slot] != null
+            try {
+                runBlocking(Dispatchers.IO) {
+                    PluginManager.installPlugin(
+                        context = context,
+                        pluginName = pluginName,
+                        url = cfg.url,
+                        proxyAddress = downloadProxy,
+                    )
+                }
+                if (alreadyLoaded) {
+                    LogManager.logWarn(
+                        "$prefix.Plugin",
+                        "Slot ${cfg.slot} .so updated on disk; restart service process to reload native library",
+                    )
+                }
+            } catch (e: Exception) {
+                slotErrors[cfg.slot] = "安装失败: ${e.message}"
+                LogManager.logError(
+                    "$prefix.Plugin",
+                    "Failed to install slot ${cfg.slot} from ${cfg.url}: ${e.message}",
+                )
+            }
+        }
     }
 
     fun loadPlugin(slot: Int): Boolean {
         val soFile = getInstalledPath(slot)
-        if (!soFile.exists()) return false
+        if (!soFile.exists()) {
+            slotErrors[slot] = "插件文件不存在: ${soFile.name}"
+            return false
+        }
         if (plugins[slot] != null) return true
         return try {
             val plugin = slotFactory(slot)
             plugin.load(soFile.absolutePath)
             slotCaps[slot] = plugin.getCapabilities()
             plugins[slot] = plugin
+            slotErrors[slot] = null
             LogManager.logDebug("$prefix.Plugin", "Loaded slot $slot: caps=${slotCaps[slot]}")
             true
         } catch (e: Exception) {
+            slotErrors[slot] = "加载失败: ${e.message}"
             LogManager.logError("$prefix.Plugin", "Failed to load slot $slot: ${e.message}")
             false
         }
@@ -69,9 +125,17 @@ class PluginEngine(
             collectLogs(slot, output)
             when (parseAction(output)) {
                 PluginAction.MODIFY -> {
+                    slotStats[slot].modifyCount++
                     result = applyResult(result, output)
                 }
-                PluginAction.PASS -> {}
+                PluginAction.DROP -> {
+                    slotStats[slot].dropCount++
+                    flushLogs()
+                    return PluginAppliedResult(dropped = true)
+                }
+                PluginAction.PASS -> {
+                    slotStats[slot].passCount++
+                }
             }
         }
         flushLogs()
@@ -93,9 +157,17 @@ class PluginEngine(
             collectLogs(slot, output)
             when (parseAction(output)) {
                 PluginAction.MODIFY -> {
+                    slotStats[slot].modifyCount++
                     result = applyResult(null, output)
                 }
-                PluginAction.PASS -> {}
+                PluginAction.DROP -> {
+                    slotStats[slot].dropCount++
+                    flushLogs()
+                    return PluginAppliedResult(dropped = true)
+                }
+                PluginAction.PASS -> {
+                    slotStats[slot].passCount++
+                }
             }
         }
         flushLogs()
@@ -118,9 +190,12 @@ class PluginEngine(
             collectLogs(slot, output)
             when (parseAction(output)) {
                 PluginAction.MODIFY -> {
+                    slotStats[slot].modifyCount++
                     result = applyResult(result, output)
                 }
-                PluginAction.PASS -> {}
+                PluginAction.PASS, PluginAction.DROP -> {
+                    slotStats[slot].passCount++
+                }
             }
         }
         flushLogs()
@@ -142,9 +217,12 @@ class PluginEngine(
             collectLogs(slot, output)
             when (parseAction(output)) {
                 PluginAction.MODIFY -> {
+                    slotStats[slot].modifyCount++
                     result = applyResult(null, output)
                 }
-                PluginAction.PASS -> {}
+                PluginAction.PASS, PluginAction.DROP -> {
+                    slotStats[slot].passCount++
+                }
             }
         }
         flushLogs()
@@ -153,10 +231,15 @@ class PluginEngine(
 
     fun isLoaded(slot: Int): Boolean = plugins[slot] != null
 
+    fun getSlotCapabilities(slot: Int): Int = if (slot in 0 until MAX_SLOTS) slotCaps[slot] else 0
+
+    fun getSlotError(slot: Int): String? = if (slot in 0 until MAX_SLOTS) slotErrors[slot] else null
+
     fun unloadAll() {
         for (i in 0 until MAX_SLOTS) {
             plugins[i] = null
             slotCaps[i] = 0
+            slotErrors[i] = null
             slotStats[i] = SlotStats()
         }
         synchronized(logLock) { pendingLogs.clear() }
@@ -208,8 +291,9 @@ class PluginEngine(
     private fun parseAction(output: String): PluginAction {
         return try {
             val obj = JSONObject(output)
-            when (obj.optString("action", "modify")) {
+            when (obj.optString("action", "modify").lowercase()) {
                 "pass" -> PluginAction.PASS
+                "drop" -> PluginAction.DROP
                 else -> PluginAction.MODIFY
             }
         } catch (_: Exception) {

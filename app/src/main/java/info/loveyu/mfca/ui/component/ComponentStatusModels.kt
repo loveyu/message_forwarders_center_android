@@ -9,7 +9,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.ui.graphics.vector.ImageVector
 
 enum class ComponentType {
-    LINK, HTTP_INPUT, LINK_INPUT, UDP2RAW, RULE, OUTPUT, QUEUE
+    LINK, HTTP_INPUT, LINK_INPUT, SYSTEM_INPUT, UDP2RAW, RULE, OUTPUT, QUEUE
 }
 
 data class UpstreamLinkStatus(
@@ -33,7 +33,10 @@ data class ComponentStatus(
 ) {
     val isLink: Boolean get() = type == ComponentType.LINK
     val isInput: Boolean
-        get() = type == ComponentType.HTTP_INPUT || type == ComponentType.LINK_INPUT
+        get() =
+            type == ComponentType.HTTP_INPUT ||
+                type == ComponentType.LINK_INPUT ||
+                type == ComponentType.SYSTEM_INPUT
 }
 
 fun getComponentTypeOrder(type: ComponentType): Int {
@@ -41,10 +44,11 @@ fun getComponentTypeOrder(type: ComponentType): Int {
         ComponentType.LINK -> 0
         ComponentType.HTTP_INPUT -> 1
         ComponentType.LINK_INPUT -> 2
-        ComponentType.UDP2RAW -> 3
-        ComponentType.RULE -> 4
-        ComponentType.OUTPUT -> 5
-        ComponentType.QUEUE -> 6
+        ComponentType.SYSTEM_INPUT -> 3
+        ComponentType.UDP2RAW -> 4
+        ComponentType.RULE -> 5
+        ComponentType.OUTPUT -> 6
+        ComponentType.QUEUE -> 7
     }
 }
 
@@ -53,6 +57,7 @@ fun getComponentIcon(type: ComponentType): ImageVector {
         ComponentType.LINK -> Icons.Default.Star
         ComponentType.HTTP_INPUT -> Icons.Default.PlayArrow
         ComponentType.LINK_INPUT -> Icons.Default.PlayArrow
+        ComponentType.SYSTEM_INPUT -> Icons.Default.PlayArrow
         ComponentType.UDP2RAW -> Icons.Default.PlayArrow
         ComponentType.RULE -> Icons.Default.Build
         ComponentType.OUTPUT -> Icons.AutoMirrored.Filled.Send
@@ -65,6 +70,7 @@ fun getComponentTypeName(type: ComponentType): String {
         ComponentType.LINK -> "Link"
         ComponentType.HTTP_INPUT -> "HTTP Input"
         ComponentType.LINK_INPUT -> "Link Input"
+        ComponentType.SYSTEM_INPUT -> "System Input"
         ComponentType.UDP2RAW -> "UDP2RAW"
         ComponentType.RULE -> "Rule"
         ComponentType.OUTPUT -> "Output"

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react"
 import {
+  Alert,
   App as AntdApp,
   Button,
   Card,
@@ -50,6 +51,7 @@ export default function ComponentsPage() {
     queryKey: ["components", "all"],
     queryFn: () => debugApi.getComponents(),
     enabled: Boolean(token),
+    retry: false,
     refetchInterval: autoRefresh ? 5_000 : false,
   })
 
@@ -322,11 +324,28 @@ export default function ComponentsPage() {
         </div>
       </Card>
 
+      {/* 请求失败提示（避免静默显示 0/0 空列表） */}
+      {compQ.isError && (
+        <Alert
+          type="error"
+          showIcon
+          message="加载组件状态失败"
+          description={
+            compQ.error instanceof Error ? compQ.error.message : "无法连接到手机调试 API"
+          }
+          action={
+            <Button size="small" loading={compQ.isFetching} onClick={() => void compQ.refetch()}>
+              立即重试
+            </Button>
+          }
+        />
+      )}
+
       {/* 主展示区：可拖宽表格 或 分组卡片 */}
       {viewMode === "table" ? (
         <ComponentsTableView
           items={filteredItems}
-          loading={compQ.isLoading}
+          loading={compQ.isPending || (compQ.isFetching && allItems.length === 0)}
           activeKey={activeKey}
           onSelect={setActiveKey}
           onCopyLink={(link) => void handleCopyLink(link)}
@@ -334,6 +353,7 @@ export default function ComponentsPage() {
       ) : (
         <ComponentsCardView
           items={filteredItems}
+          loading={compQ.isPending || (compQ.isFetching && allItems.length === 0)}
           onSelect={setActiveKey}
           onCopyLink={(link) => void handleCopyLink(link)}
         />

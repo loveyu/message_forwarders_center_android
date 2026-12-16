@@ -95,4 +95,38 @@ class HttpOutputTest {
         assertEquals("application/octet-stream", prepared.contentType)
         assertTrue(prepared.headers.isEmpty())
     }
+
+    @Test
+    fun `prepareRequest renders url template from json data`() {
+        val output =
+            HttpOutput(
+                name = "tower_out",
+                config =
+                    HttpOutputConfig(
+                        name = "tower_out",
+                        url = "https://t2.example.com/api/tower?device={data.device}",
+                    ),
+            )
+        val prepared =
+            output.prepareRequest(
+                QueueItem(data = """{"device":"xiaomi-k50","tower":"nr:1"}""".toByteArray()),
+            )
+        assertEquals("https://t2.example.com/api/tower?device=xiaomi-k50", prepared.url)
+    }
+
+    @Test
+    fun `verifyResponseSuccess evaluates successExpr against response json`() {
+        val output =
+            HttpOutput(
+                name = "t2_out",
+                config =
+                    HttpOutputConfig(
+                        name = "t2_out",
+                        url = "https://t2.example.com/api",
+                        successExpr = "data.code == 0",
+                    ),
+            )
+        assertTrue(output.verifyResponseSuccess("data.code == 0", """{"code":0,"msg":"ok"}""".toByteArray()))
+        assertFalse(output.verifyResponseSuccess("data.code == 0", """{"code":500,"msg":"err"}""".toByteArray()))
+    }
 }

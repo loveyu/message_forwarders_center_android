@@ -301,6 +301,7 @@ export function ComponentsTableView({
         tableLayout="fixed"
         loading={loading}
         dataSource={items}
+        locale={{ emptyText: loading ? "正在加载组件状态..." : "暂无数据" }}
         components={{
           header: {
             cell: ResizableHeaderCell,

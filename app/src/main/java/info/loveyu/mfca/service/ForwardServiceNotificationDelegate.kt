@@ -1,5 +1,6 @@
 package info.loveyu.mfca.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationChannelGroup
@@ -7,12 +8,18 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
-import info.loveyu.mfca.ui.main.MainActivity
+import android.os.Build
+import androidx.core.content.ContextCompat
 import info.loveyu.mfca.R
 import info.loveyu.mfca.service.buildNotificationText
+import info.loveyu.mfca.ui.floating.ClipboardCaptureActivity
 import info.loveyu.mfca.ui.floating.InputMethodFloatingActivity
 import info.loveyu.mfca.ui.floating.StatusFloatingActivity
+import info.loveyu.mfca.ui.main.MainActivity
+import info.loveyu.mfca.util.LogManager
 
 internal class ForwardServiceNotificationDelegate(
     private val service: ForwardService
@@ -72,7 +79,70 @@ internal class ForwardServiceNotificationDelegate(
             .setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
 
-        if (ForwardService.isRunning) {
+        val qs = ForwardService.currentConfig?.quickSettings
+        val showSendClipboard = qs?.sendClipboard ?: true
+        val showSendImage = qs?.sendImage ?: true
+        val showStatus = qs?.status ?: false
+        val showInputMethod = qs?.inputMethodSwitcher ?: false
+
+        var addedActions = 0
+        if (ForwardService.isRunning && showSendClipboard && addedActions < 3) {
+            val clipIntent =
+                Intent(service, ClipboardCaptureActivity::class.java).apply {
+                    action = ClipboardCaptureActivity.ACTION_SEND_CLIPBOARD
+                    putExtra(ClipboardCaptureActivity.EXTRA_MODE, ClipboardCaptureActivity.MODE_CLIPBOARD)
+                    flags =
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                }
+            val clipPendingIntent =
+                PendingIntent.getActivity(
+                    service,
+                    10,
+                    clipIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            builder.addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(service, android.R.drawable.ic_menu_send),
+                    service.getString(R.string.notification_action_send_clipboard),
+                    clipPendingIntent,
+                ).build(),
+            )
+            addedActions++
+        }
+
+        if (ForwardService.isRunning && showSendImage && addedActions < 3) {
+            val imgIntent =
+                Intent(service, ClipboardCaptureActivity::class.java).apply {
+                    action = ClipboardCaptureActivity.ACTION_SEND_IMAGE
+                    putExtra(ClipboardCaptureActivity.EXTRA_MODE, ClipboardCaptureActivity.MODE_LATEST_IMAGE)
+                    flags =
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                }
+            val imgPendingIntent =
+                PendingIntent.getActivity(
+                    service,
+                    11,
+                    imgIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            builder.addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(service, android.R.drawable.ic_menu_gallery),
+                    service.getString(R.string.notification_action_send_image),
+                    imgPendingIntent,
+                ).build(),
+            )
+            addedActions++
+        }
+
+        if (ForwardService.isRunning && showStatus && addedActions < 3) {
             val statusIntent = Intent(service, StatusFloatingActivity::class.java)
             val statusPendingIntent = PendingIntent.getActivity(
                 service, 1, statusIntent,
@@ -85,9 +155,10 @@ internal class ForwardServiceNotificationDelegate(
                     statusPendingIntent
                 ).build()
             )
+            addedActions++
         }
 
-        if (ForwardService.currentConfig?.quickSettings?.inputMethodSwitcher != false) {
+        if (showInputMethod && addedActions < 3) {
             val inputMethodIntent = Intent(service, InputMethodFloatingActivity::class.java)
             val inputMethodPendingIntent = PendingIntent.getActivity(
                 service, 3, inputMethodIntent,
@@ -103,6 +174,33 @@ internal class ForwardServiceNotificationDelegate(
         }
 
         return builder.build()
+    }
+
+    fun startForegroundWithFallback(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val hasFineLocation =
+                ContextCompat.checkSelfPermission(service, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+            val fgsType =
+                if (hasFineLocation) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                }
+            try {
+                service.startForeground(ForwardService.NOTIFICATION_ID, notification, fgsType)
+            } catch (se: SecurityException) {
+                LogManager.logWarn("SERVICE", "Location FGS rejected, falling back to remoteMessaging: ${se.message}")
+                service.startForeground(
+                    ForwardService.NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+                )
+            }
+        } else {
+            service.startForeground(ForwardService.NOTIFICATION_ID, notification)
+        }
     }
 
     fun updateNotification() {

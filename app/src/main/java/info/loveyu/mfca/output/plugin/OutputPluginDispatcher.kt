@@ -10,6 +10,9 @@ class OutputPluginDispatcher(
     private val engine: PluginEngine,
     private val config: OutputPluginConfig?,
 ) {
+    /**
+     * 执行输出前置插件拦截；若插件返回 action="drop"，返回 null 表示丢弃本次输出。
+     */
     fun intercept(
         outputName: String,
         outputTypeName: String,
@@ -17,23 +20,26 @@ class OutputPluginDispatcher(
         headers: Map<String, String>,
         ruleName: String,
         source: String,
-    ): Pair<ByteArray, Map<String, String>> {
+    ): Pair<ByteArray, Map<String, String>>? {
         if (config == null || !config.enabled) return data to headers
         val slots = config.front.slots
         if (slots.isEmpty()) return data to headers
 
         val baseJson = buildOutputInput(outputName, outputTypeName, data, headers, ruleName, source)
         val result = when (config.front.mode) {
-            PluginMode.PARALLEL -> engine.processParallel(baseJson.toString(), slots)
+            PluginMode.PARALLEL -> engine.processParallel(baseJson, slots)
             else -> engine.processSerial(
                 { buildOutputInput(outputName, outputTypeName, data, headers, ruleName, source) },
                 slots,
             )
         }
 
+        if (result?.dropped == true) return null
         return if (result?.dataBase64 != null) {
             Base64.decode(result.dataBase64, Base64.DEFAULT) to
                 (headers + (result.headers ?: emptyMap()))
+        } else if (result?.headers != null) {
+            data to (headers + result.headers)
         } else data to headers
     }
 

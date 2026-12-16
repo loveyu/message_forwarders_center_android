@@ -1,0 +1,245 @@
+package info.loveyu.mfca.pipeline.enrich
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.util.Base64
+import info.loveyu.mfca.config.models.IconUploadConfig
+import info.loveyu.mfca.input.InputManager
+import info.loveyu.mfca.util.LogManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * 通用通知图标上传 Enricher（`enrich: "iconUpload:<notificationInputName>"`）。
+ *
+ * 三级去重：本地内存 + SQLite MD5 缓存 → 远程 checkEndpoint → 远程 uploadEndpoint。
+ * 成功后注入 `iconUrl` 并移除 `iconBase64`，避免大体积 Base64 经由 MQTT 传输。
+ */
+class IconUploadEnricher(private val context: Context?) : Enricher {
+
+    override val type: String = "iconUpload"
+
+    private val client =
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+
+    private val memoryCache = ConcurrentHashMap<String, String>()
+    private val md5Locks = ConcurrentHashMap<String, ReentrantLock>()
+    private val dbHelper by lazy { context?.let { IconUploadCacheDbHelper(it.applicationContext) } }
+
+    override suspend fun enrich(json: JSONObject, parameter: String): JSONObject? {
+        if (json.optString("iconUrl", "").isNotBlank()) {
+            json.remove("iconBase64")
+            return json
+        }
+        val iconMd5 = json.optString("iconMd5", "").trim()
+        val iconBase64 = json.optString("iconBase64", "").trim()
+        if (iconMd5.isEmpty() || iconBase64.isEmpty()) return json
+
+        val uploadCfg = InputManager.getNotificationInputConfigByName(parameter)?.iconUpload
+        if (uploadCfg == null || !uploadCfg.enabled || uploadCfg.baseUrl.isBlank()) {
+            return json
+        }
+
+        val appName = json.optString("appName", json.optString("appname", "app"))
+        val resolvedUrl = withContext(Dispatchers.IO) { resolveOrUpload(uploadCfg, iconBase64, iconMd5, appName) }
+        if (!resolvedUrl.isNullOrBlank()) {
+            json.put("iconUrl", resolvedUrl)
+        }
+        // 启用 iconUpload 时始终移除大体积 iconBase64，避免上传异常时通过公网 MQTT 发送大包
+        json.remove("iconBase64")
+        return json
+    }
+
+    private fun resolveOrUpload(
+        cfg: IconUploadConfig,
+        iconBase64: String,
+        iconMd5: String,
+        appName: String,
+    ): String? {
+        memoryCache[iconMd5]?.let { return it }
+
+        val lock = md5Locks.computeIfAbsent(iconMd5) { ReentrantLock() }
+        lock.lock()
+        try {
+            memoryCache[iconMd5]?.let { return it }
+            dbHelper?.get(iconMd5)?.let {
+                memoryCache[iconMd5] = it
+                return it
+            }
+
+            val existing = checkRemote(cfg, iconMd5)
+            if (existing != null) {
+                cacheUrl(iconMd5, existing)
+                return existing
+            }
+
+            val bytes = Base64.decode(iconBase64, Base64.DEFAULT)
+            val uploaded = uploadRemote(cfg, bytes, iconMd5, appName)
+            if (uploaded != null) {
+                cacheUrl(iconMd5, uploaded)
+                return uploaded
+            }
+            return null
+        } catch (e: Exception) {
+            LogManager.logWarn("ENRICH", "iconUpload failed for md5=$iconMd5: ${e.message}")
+            return null
+        } finally {
+            lock.unlock()
+            md5Locks.remove(iconMd5, lock)
+        }
+    }
+
+    private fun checkRemote(cfg: IconUploadConfig, iconMd5: String): String? {
+        val url = buildUrl(cfg.baseUrl, cfg.checkEndpoint)
+        val bodyJson =
+            JSONObject().apply {
+                put(
+                    "resources",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("tag", cfg.tag)
+                            put("md5", iconMd5)
+                        },
+                    ),
+                )
+            }
+        val req =
+            Request.Builder()
+                .url(url)
+                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                .apply {
+                    if (cfg.token.isNotBlank()) header(cfg.headerAuthToken, cfg.token)
+                }
+                .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val text = resp.body?.string() ?: return null
+            val obj = JSONObject(text)
+            if (!obj.optBoolean("success", false)) return null
+            val resources = obj.optJSONObject("data")?.optJSONArray("resources") ?: return null
+            if (resources.length() == 0) return null
+            val first = resources.optJSONObject(0) ?: return null
+            if (first.optString("status") == "exists") {
+                return first.optString("url", "").takeIf { it.isNotBlank() }
+            }
+            return null
+        }
+    }
+
+    private fun uploadRemote(
+        cfg: IconUploadConfig,
+        bytes: ByteArray,
+        iconMd5: String,
+        appName: String,
+    ): String? {
+        val url = buildUrl(cfg.baseUrl, cfg.uploadEndpoint)
+        val mime = detectMimeType(bytes)
+        val desc = URLEncoder.encode("$appName-通知图标", "UTF-8")
+        val req =
+            Request.Builder()
+                .url(url)
+                .post(bytes.toRequestBody(mime.toMediaType()))
+                .header("x-upload-tag", cfg.tag)
+                .header("x-upload-filename", "icon_$iconMd5.png")
+                .header("x-upload-filesize", bytes.size.toString())
+                .header("x-upload-source", cfg.source)
+                .header("x-upload-description", desc)
+                .header("x-upload-mime", mime)
+                .apply {
+                    if (cfg.token.isNotBlank()) header(cfg.headerAuthToken, cfg.token)
+                }
+                .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val text = resp.body?.string() ?: return null
+            val obj = JSONObject(text)
+            if (obj.optInt("code", -1) != 0) return null
+            return obj.optJSONObject("data")
+                ?.optJSONObject("result")
+                ?.optJSONObject("resource")
+                ?.optString("url", "")
+                ?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun cacheUrl(md5: String, url: String) {
+        memoryCache[md5] = url
+        dbHelper?.put(md5, url)
+    }
+
+    fun clearCache() {
+        memoryCache.clear()
+        dbHelper?.clear()
+    }
+
+    private fun buildUrl(base: String, endpoint: String): String =
+        "${base.trimEnd('/')}/${endpoint.trimStart('/')}"
+
+    private fun detectMimeType(data: ByteArray): String {
+        if (data.size < 12) return "image/png"
+        return when {
+            data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte() -> "image/jpeg"
+            data[0] == 0x89.toByte() && data[1] == 'P'.code.toByte() && data[2] == 'N'.code.toByte() -> "image/png"
+            data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() -> "image/gif"
+            data[0] == 'R'.code.toByte() && data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() -> "image/webp"
+            else -> "image/png"
+        }
+    }
+}
+
+private class IconUploadCacheDbHelper(context: Context) :
+    SQLiteOpenHelper(context, "icon_upload_url_cache.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS icon_url_cache (
+                md5 TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                updatedAt INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("DROP TABLE IF EXISTS icon_url_cache")
+        onCreate(db)
+    }
+
+    fun get(md5: String): String? {
+        readableDatabase
+            .query("icon_url_cache", arrayOf("url"), "md5 = ?", arrayOf(md5), null, null, null)
+            .use { c -> return if (c.moveToFirst()) c.getString(0) else null }
+    }
+
+    fun put(md5: String, url: String) {
+        val cv =
+            ContentValues().apply {
+                put("md5", md5)
+                put("url", url)
+                put("updatedAt", System.currentTimeMillis())
+            }
+        writableDatabase.insertWithOnConflict("icon_url_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun clear() {
+        writableDatabase.delete("icon_url_cache", null, null)
+    }
+}

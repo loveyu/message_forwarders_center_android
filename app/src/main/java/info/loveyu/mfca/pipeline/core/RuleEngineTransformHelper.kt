@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.core
 
 import info.loveyu.mfca.config.models.TransformConfig
+import info.loveyu.mfca.output.Output
 import info.loveyu.mfca.pipeline.enrich.Enricher
 import info.loveyu.mfca.pipeline.expression.*
 import info.loveyu.mfca.input.InputMessage
@@ -92,4 +93,15 @@ internal suspend fun applyEnrich(
 
     val enriched = enricher.enrich(json, parameter) ?: return null
     return enriched.toString().toByteArray()
+}
+
+internal fun applyOutputFormat(
+    expressionEngine: ExpressionEngine,
+    output: Output,
+    data: ByteArray,
+    headers: Map<String, String>,
+    context: Map<String, String>,
+): Pair<ByteArray, Map<String, String>> {
+    val steps = output.formatSteps ?: return Pair(data, headers)
+    return expressionEngine.applyFormatSteps(steps, data, headers, context)
 }

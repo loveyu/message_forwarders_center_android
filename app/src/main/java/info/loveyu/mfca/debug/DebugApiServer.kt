@@ -154,6 +154,8 @@ internal class DebugApiServer(
     private val controlHandlers = DebugApiControlHandlers(context.applicationContext)
     private val settingsHandlers =
         DebugApiSettingsHandlers(context.applicationContext, controlHandlers)
+    private val pluginHandlers = DebugApiPluginHandlers(context.applicationContext)
+    private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -192,7 +194,9 @@ internal class DebugApiServer(
             return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
         }
 
-        val query = parseQueryParams(session.queryParameterString)
+        // NanoHTTPD 2.3.1 在 HTTP Keep-Alive 复用连接时，若后续请求不含 `?` 不会重置 queryParameterString，
+        // 而 session.parameters 每次请求均重新创建，故改用 session.parameters 避免上次请求的查询参数串扰。
+        val query = extractQueryParams(session)
         val body =
             if (method == Method.POST || method == Method.PUT) {
                 try {
@@ -219,6 +223,18 @@ internal class DebugApiServer(
         }
     }
 
+    private fun extractQueryParams(session: IHTTPSession): Map<String, String> {
+        val params = session.parameters
+        if (params.isNullOrEmpty()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        params.forEach { (key, values) ->
+            if (!key.isNullOrEmpty()) {
+                result[key] = values?.lastOrNull() ?: ""
+            }
+        }
+        return result
+    }
+
     private fun route(
         method: Method,
         uri: String,
@@ -232,6 +248,16 @@ internal class DebugApiServer(
             uri == "/api/debug/network" && method == Method.GET -> handlers.handleNetwork(query)
             uri == "/api/debug/m2m" && method == Method.GET -> handlers.handleM2m()
             uri == "/api/debug/logs" && method == Method.GET -> handlers.handleLogs(query)
+            uri == "/api/debug/log-files" && method == Method.GET ->
+                logFileHandlers.handleListLogFiles()
+            uri == "/api/debug/log-files/content" && method == Method.GET ->
+                logFileHandlers.handleReadLogFileContent(query)
+            uri == "/api/debug/log-files/clear" && method == Method.POST ->
+                logFileHandlers.handleClearLogFile(body)
+            uri == "/api/debug/log-files/delete" && method == Method.POST ->
+                logFileHandlers.handleDeleteLogFile(body)
+            uri == "/api/debug/plugins" && method == Method.GET ->
+                pluginHandlers.handlePlugins()
             uri == "/api/debug/log-level" && method == Method.POST ->
                 handlers.handleSetLogLevel(query, body)
             uri == "/api/debug/config" && method == Method.GET -> controlHandlers.handleGetConfig()

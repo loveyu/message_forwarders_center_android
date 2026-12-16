@@ -3,6 +3,7 @@ package info.loveyu.mfca.pipeline.core
 import android.content.Context
 import info.loveyu.mfca.pipeline.enrich.Enricher
 import info.loveyu.mfca.pipeline.enrich.GotifyIconEnricher
+import info.loveyu.mfca.pipeline.enrich.IconUploadEnricher
 import info.loveyu.mfca.pipeline.expression.*
 import android.provider.Settings
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
@@ -71,6 +72,8 @@ class RuleEngine(
 
         val gotifyIconEnricher = GotifyIconEnricher(context)
         enrichers[gotifyIconEnricher.type] = gotifyIconEnricher
+        val iconUploadEnricher = IconUploadEnricher(context)
+        enrichers[iconUploadEnricher.type] = iconUploadEnricher
 
         context?.let { ctx ->
             val appCtx = ctx.applicationContext
@@ -472,8 +475,9 @@ class RuleEngine(
 
     fun clearEnricherCaches() {
         enrichers.values.forEach { enricher ->
-            if (enricher is GotifyIconEnricher) {
-                enricher.clearCache()
+            when (enricher) {
+                is GotifyIconEnricher -> enricher.clearCache()
+                is IconUploadEnricher -> enricher.clearCache()
             }
         }
     }
@@ -483,15 +487,4 @@ class RuleEngine(
         workerPool.close()
         expressionEngine.shutdown()
     }
-}
-
-internal fun applyOutputFormat(
-    expressionEngine: ExpressionEngine,
-    output: Output,
-    data: ByteArray,
-    headers: Map<String, String>,
-    context: Map<String, String>
-): Pair<ByteArray, Map<String, String>> {
-    val steps = output.formatSteps ?: return Pair(data, headers)
-    return expressionEngine.applyFormatSteps(steps, data, headers, context)
 }

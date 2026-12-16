@@ -6,26 +6,15 @@ import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkInputConfig
 import info.loveyu.mfca.config.models.LinkType
-import info.loveyu.mfca.config.models.Udp2RawInputConfig
+import info.loveyu.mfca.config.models.NotificationInputConfig
 import info.loveyu.mfca.input.http.HttpInput
 import info.loveyu.mfca.input.http.HttpVirtualInput
 import info.loveyu.mfca.input.http.SharedHttpInput
 import info.loveyu.mfca.input.mqtt.MqttInput
 import info.loveyu.mfca.input.plugin.InputPluginDispatcher
-import info.loveyu.mfca.input.plugin.InputSlot0
-import info.loveyu.mfca.input.plugin.InputSlot1
-import info.loveyu.mfca.input.plugin.InputSlot2
-import info.loveyu.mfca.input.plugin.InputSlot3
-import info.loveyu.mfca.input.plugin.InputSlot4
-import info.loveyu.mfca.input.plugin.InputSlot5
-import info.loveyu.mfca.input.plugin.InputSlot6
-import info.loveyu.mfca.input.plugin.InputSlot7
-import info.loveyu.mfca.input.plugin.InputSlot8
-import info.loveyu.mfca.input.plugin.InputSlot9
 import info.loveyu.mfca.input.tcp.TcpInput
 import info.loveyu.mfca.input.tcp.WebSocketInput
 import info.loveyu.mfca.link.LinkManager
-import info.loveyu.mfca.plugin.core.PluginBase
 import info.loveyu.mfca.plugin.core.PluginEngine
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
@@ -41,7 +30,7 @@ import info.loveyu.mfca.util.network.NetworkChecker
  */
 object InputManager {
 
-    private data class InputEntry(
+    internal data class InputEntry(
         val input: InputSource,
         val config: InputSourceConfig
     )
@@ -51,6 +40,8 @@ object InputManager {
 
     @Volatile
     private var linkInputConfigs: List<LinkInputConfig> = emptyList()
+    @Volatile
+    private var notificationInputConfigs: List<NotificationInputConfig> = emptyList()
     private var globalMessageListener: ((InputMessage) -> Unit)? = null
     private var applicationContext: Context? = null
     private var inputPluginEngine: PluginEngine? = null
@@ -58,7 +49,7 @@ object InputManager {
     /**
      * 输入源配置信息
      */
-    private data class InputSourceConfig(
+    internal data class InputSourceConfig(
         val name: String,
         val enabled: Boolean = true,
         val isLinkBased: Boolean = false,
@@ -79,6 +70,7 @@ object InputManager {
         globalMessageListener = messageHandler
         val newEntries = mutableListOf<InputEntry>()
         val newLinkInputConfigs = config.inputs.link.toList()
+        val newNotificationInputConfigs = config.inputs.notification.toList()
         LogManager.logDebug(
             "INPUT",
             "Initializing InputManager with ${config.inputs.http.size} HTTP inputs, ${config.inputs.link.size} link inputs, ${config.inputs.udp2raw.size} udp2raw inputs",
@@ -192,54 +184,20 @@ object InputManager {
                     )
                 ))
                 val pluginDispatcher = createInputDispatcher(inputPluginEngine, perLinkConfig.plugins)
-                val wrappedListener: (InputMessage) -> Unit = if (pluginDispatcher != null) {
-                    { msg -> timestampedHandler(pluginDispatcher.interceptFront(msg)) }
-                } else {
-                    timestampedHandler
-                }
-                input.setOnMessageListener(wrappedListener)
+                input.setOnMessageListener(wrapWithInputPlugin(linkConfig.name, pluginDispatcher, timestampedHandler))
                 LogManager.logDebug("INPUT", "Registered ${linkConfig.role} input: ${linkConfig.name} (link: $linkId)")
             }
         }
 
-        registerUdp2RawInputs(config.inputs.udp2raw, config.plugin.udp2rawCore, newEntries)
+        registerUdp2RawInputs(ctx, config.inputs.udp2raw, config.plugin.udp2rawCore, newEntries)
+        registerNotificationInputs(ctx, config.inputs.notification, inputPluginEngine, timestampedHandler, newEntries)
+        registerActionInputs(config.inputs.action, inputPluginEngine, timestampedHandler, newEntries)
+        registerSystemInputs(ctx, config.inputs.system, inputPluginEngine, timestampedHandler, newEntries)
 
         linkInputConfigs = newLinkInputConfigs
+        notificationInputConfigs = newNotificationInputConfigs
         entries = newEntries.toList()
         LogManager.logDebug("INPUT", "InputManager initialized: ${newEntries.size} inputs registered")
-    }
-
-    private fun createInputPluginEngine(ctx: Context, config: AppConfig): PluginEngine {
-        val engine = PluginEngine(ctx, "Input") { slot ->
-            when (slot) {
-                0 -> InputSlot0()
-                1 -> InputSlot1()
-                2 -> InputSlot2()
-                3 -> InputSlot3()
-                4 -> InputSlot4()
-                5 -> InputSlot5()
-                6 -> InputSlot6()
-                7 -> InputSlot7()
-                8 -> InputSlot8()
-                else -> InputSlot9()
-            }
-        }
-        val allSlots = (config.inputs.http.flatMap { listOfNotNull(it.plugins) }.flatMap {
-            it.front.slots + it.rear.slots
-        } + config.inputs.link.flatMap { listOfNotNull(it.plugins) }.flatMap {
-            it.front.slots + it.rear.slots
-        }).distinct()
-        engine.loadConfiguredSlots(allSlots)
-        return engine
-    }
-
-    private fun createInputDispatcher(
-        engine: PluginEngine?,
-        pluginConfig: info.loveyu.mfca.config.models.InputPluginConfig?,
-    ): InputPluginDispatcher? {
-        if (engine == null || pluginConfig == null || !pluginConfig.enabled) return null
-        if (pluginConfig.front.slots.isEmpty() && pluginConfig.rear.slots.isEmpty()) return null
-        return InputPluginDispatcher(engine, pluginConfig)
     }
 
     /**
@@ -424,6 +382,7 @@ object InputManager {
         val oldEntries = entries
         entries = emptyList()
         linkInputConfigs = emptyList()
+        notificationInputConfigs = emptyList()
         globalMessageListener = null
         stopEntries(oldEntries)
         inputPluginEngine?.unloadAll()
@@ -458,6 +417,46 @@ object InputManager {
         linkInputConfigs.firstOrNull { it.name == name }
 
     /**
+     * 查找指定名称的 notification input 配置（供 IconUploadEnricher 读取 iconUpload 配置）。
+     */
+    fun getNotificationInputConfigByName(name: String): NotificationInputConfig? =
+        notificationInputConfigs.firstOrNull { it.name == name }
+
+    /** 获取当前输入插件引擎实例（供调试 API 查询统计与加载状态）。 */
+    internal fun getInputPluginEngine(): PluginEngine? = inputPluginEngine
+
+    /**
+     * 权限授予后重启已启用的原生系统输入源（SMS/通话/基站/网络），使新权限立即生效而无需重启其他连接。
+     */
+    fun restartSystemInputs() {
+        val sysEntries = entries.filter { it.input.inputType == InputType.system && it.config.enabled }
+        if (sysEntries.isEmpty()) return
+        sysEntries.forEach { entry ->
+            try {
+                entry.input.stop()
+                entry.input.start()
+                LogManager.logInfo("SYS_INPUT", "权限更新，已重启系统输入源: ${entry.config.name}")
+            } catch (e: Exception) {
+                LogManager.logWarn("SYS_INPUT", "重启系统输入源 ${entry.config.name} 失败: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * 通过 DebugApi 或本地测试向指定输入源注入消息（经过前置插件链路，若配置了对应输入源）。
+     */
+    fun getInputPluginDispatcherForSource(sourceName: String): InputPluginDispatcher? {
+        val cfg = info.loveyu.mfca.service.ForwardService.currentConfig ?: return null
+        val pluginCfg =
+            cfg.inputs.system.find { it.name == sourceName }?.plugins
+                ?: cfg.inputs.notification.find { it.name == sourceName }?.plugins
+                ?: cfg.inputs.action.find { it.name == sourceName }?.plugins
+                ?: cfg.inputs.http.find { it.name == sourceName }?.plugins
+                ?: cfg.inputs.link.find { it.name == sourceName }?.plugins
+        return createInputDispatcher(inputPluginEngine, pluginCfg)
+    }
+
+    /**
      * 获取指定 linkId 对应的 SharedHttpInput 的运行状态
      */
     fun getSharedHttpInputState(linkId: String): Boolean {
@@ -482,36 +481,6 @@ object InputManager {
             LinkType.mqtt -> MqttInput(config)
             LinkType.websocket -> WebSocketInput(config)
             else -> TcpInput(config)
-        }
-    }
-
-    private fun registerUdp2RawInputs(
-        configs: List<Udp2RawInputConfig>,
-        pluginUrl: String?,
-        targetEntries: MutableList<InputEntry>,
-    ) {
-        val ctx = applicationContext
-        if (configs.isNotEmpty() && ctx == null) {
-            LogManager.logError("INPUT", "Skipping udp2raw inputs: application context not set")
-            return
-        }
-        configs.forEach { udp2rawConfig ->
-            val input = Udp2RawInput(requireNotNull(ctx), udp2rawConfig, pluginUrl)
-            targetEntries.add(
-                InputEntry(
-                    input = input,
-                    config =
-                        InputSourceConfig(
-                            name = udp2rawConfig.name,
-                            enabled = udp2rawConfig.enabled,
-                            isLinkBased = false,
-                            linkId = null,
-                            whenCondition = udp2rawConfig.whenCondition,
-                            deny = udp2rawConfig.deny,
-                        ),
-                ),
-            )
-            LogManager.logDebug("INPUT", "Registered udp2raw input: ${udp2rawConfig.name}")
         }
     }
 }

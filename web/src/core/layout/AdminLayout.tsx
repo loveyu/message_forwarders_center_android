@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Outlet, useLocation, useNavigate } from "react-router"
 import {
+  ApiOutlined,
   AppstoreOutlined,
   BugOutlined,
   ClockCircleOutlined,
@@ -25,7 +26,8 @@ const { Sider, Header, Content } = Layout
 const NAV_ITEMS = [
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/components", icon: <AppstoreOutlined />, label: "组件状态" },
-  { key: "/logs", icon: <UnorderedListOutlined />, label: "实时日志" },
+  { key: "/plugins", icon: <ApiOutlined />, label: "插件状态" },
+  { key: "/logs", icon: <UnorderedListOutlined />, label: "日志与文件" },
   { key: "/config", icon: <FileTextOutlined />, label: "配置与备份" },
   { key: "/rule-lab", icon: <BugOutlined />, label: "规则调试台" },
   { key: "/settings", icon: <SettingOutlined />, label: "设置与截图" },

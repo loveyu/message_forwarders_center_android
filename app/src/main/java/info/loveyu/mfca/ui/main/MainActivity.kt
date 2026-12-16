@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.m2m.M2mScreen
@@ -47,23 +48,20 @@ class MainActivity : ComponentActivity() {
     val pendingNotifyId = mutableIntStateOf(-1)
     val pendingHighlight = mutableStateOf(false)
 
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            try {
-                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                })
-            } catch (_: Exception) {
-            }
-        }
-    }
+    private var lastPromptedPermissionSignature: String? = null
 
-    private val wifiPermissionLauncher = registerForActivityResult(
+    private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
-        if (ForwardService.isServiceAlive()) LinkManager.refreshNetworkState()
+    ) { results ->
+        val grantedAny = results.values.any { it }
+        if (grantedAny && ForwardService.isServiceAlive()) {
+            LinkManager.refreshNetworkState()
+            InputManager.restartSystemInputs()
+        }
+        val denied = results.filterValues { !it }.keys.toList()
+        if (denied.isNotEmpty()) {
+            ConfigPermissionHelper.showSettingsGuideIfPermanentlyDenied(this, denied)
+        }
         requestBackgroundLocationIfNeeded()
     }
 
@@ -88,6 +86,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    internal fun requestMissingConfigPermissions(config: info.loveyu.mfca.config.models.AppConfig? = ForwardService.currentConfig) {
+        val missing = ConfigPermissionHelper.missingRuntimePermissions(this, config)
+        if (missing.isEmpty()) {
+            requestBackgroundLocationIfNeeded()
+            return
+        }
+        val signature = missing.sorted().joinToString(",")
+        if (signature == lastPromptedPermissionSignature) return
+        lastPromptedPermissionSignature = signature
+        runtimePermissionsLauncher.launch(missing.toTypedArray())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -101,26 +111,6 @@ class MainActivity : ComponentActivity() {
                 } catch (_: Exception) {
                     startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES)
-                != PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                wifiPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.NEARBY_WIFI_DEVICES,
-                        Manifest.permission.ACCESS_FINE_LOCATION
-                    )
-                )
             }
         }
 
@@ -141,6 +131,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         ensureServiceRunning()
         promptBatteryOptimization()
+        requestMissingConfigPermissions()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -183,6 +174,12 @@ private fun MainContent(
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var lastTabClickTime by remember { mutableStateOf(0L) }
     val vpnUiState by M2mManager.state.collectAsState()
+    val loadedConfig by ForwardService.configFlow.collectAsState()
+    LaunchedEffect(loadedConfig) {
+        if (loadedConfig != null) {
+            activity.requestMissingConfigPermissions(loadedConfig)
+        }
+    }
     val tabs = remember(vpnUiState.hasVpnConfig) {
         buildList {
             add(BottomTab.HOME)

@@ -25,6 +25,7 @@ object InputNodes {
                 string("linkId") { description = "Link to also publish received messages to" }
                 string("when") { description = "Enable condition" }
                 string("deny") { description = "Disable condition" }
+                inputPluginsNode()
             }
 
             objectList(
@@ -86,6 +87,7 @@ object InputNodes {
                 }
                 string("when") { description = "Enable condition" }
                 string("deny") { description = "Disable condition" }
+                inputPluginsNode()
             }
 
             objectList(
@@ -151,5 +153,156 @@ object InputNodes {
                 string("when") { description = "Enable condition" }
                 string("deny") { description = "Disable condition" }
             }
+
+            objectList(
+                "notification",
+                block = { description = "System notification capture input via NotificationListenerService" },
+            ) {
+                string("name") {
+                    required()
+                    description = "Unique notification input name referenced by rules"
+                }
+                string("deviceName") { description = "Device name injected into captured notification JSON" }
+                boolean("extractIcon") {
+                    description = "Extract notification largeIcon / app icon as Base64 + MD5"
+                    default = true
+                }
+                int("iconCornerRadius") {
+                    description = "Icon rounded corner percentage (0-50)"
+                    range(0, 50)
+                    default = 20
+                }
+                int("historyLimit") {
+                    description = "Maximum captured notifications retained in local SQLite history"
+                    default = 500
+                }
+                boolean("includeSelf") {
+                    description = "Include notifications posted by FlowGate itself"
+                    default = false
+                }
+                objectNode("iconUpload") {
+                    description = "Optional remote icon upload configuration used by iconUpload enricher"
+                    boolean("enabled") { default = true }
+                    string("baseUrl") { required() }
+                    string("token") { default = "" }
+                    string("tag") { default = "phone-notify-icon" }
+                    string("checkEndpoint") { default = "/tools/resource/check" }
+                    string("uploadEndpoint") { default = "/tools/resource/upload-raw" }
+                    string("headerAuthToken") { default = "x-auth-token" }
+                    string("source") { default = "flowgate" }
+                }
+                objectList(
+                    "ignoreFilter",
+                    block = { description = "Notification ignore filter rules matched by appName + regex/text" },
+                ) {
+                    string("appName") {
+                        required()
+                        description = "Exact application display name to match"
+                    }
+                    stringList("regex") {
+                        description = "Regex pattern(s) matching title or content (supports /pattern/flags or plain regex)"
+                    }
+                    stringList("text") {
+                        description = "Case-insensitive substring(s) matching title or content"
+                    }
+                }
+                objectNode("dedupFilter") {
+                    description = "Time-window notification deduplication filter"
+                    boolean("enabled") { default = false }
+                    boolean("onlyApps") {
+                        description = "Only deduplicate packages explicitly listed in apps"
+                        default = false
+                    }
+                    enum("strategy", listOf("exact", "titleOnly", "contentOnly")) {
+                        description = "Comparison strategy for duplicate notifications"
+                        default = "exact"
+                    }
+                    any("timeWindow") {
+                        description = "Deduplication window in seconds or duration string (e.g. 20 or 20s)"
+                    }
+                    objectList(
+                        "apps",
+                        block = { description = "Per-package deduplication overrides (trailing '.' matches prefix)" },
+                    ) {
+                        string("packageName") { required() }
+                        enum("strategy", listOf("exact", "titleOnly", "contentOnly")) {}
+                        any("timeWindow") {}
+                    }
+                }
+                string("when") { description = "Enable condition" }
+                string("deny") { description = "Disable condition" }
+                inputPluginsNode()
+            }
+
+            objectList(
+                "action",
+                block = { description = "Manual quick-action input (foreground notification clipboard / latest image)" },
+            ) {
+                string("name") {
+                    required()
+                    description = "Unique action input name referenced by rules"
+                }
+                string("deviceName") { description = "Device name injected into action payload" }
+                string("when") { description = "Enable condition" }
+                string("deny") { description = "Disable condition" }
+                inputPluginsNode()
+            }
+
+            objectList(
+                "system",
+                block = { description = "Native system event collector (SMS, calls, WiFi/BT network, WiFi scan, cell tower)" },
+            ) {
+                string("name") {
+                    required()
+                    description = "Unique system input name referenced by rules"
+                }
+                string("deviceName") { description = "Device name injected into emitted event JSON" }
+                objectNode("sms") {
+                    description = "SMS capture toggles"
+                    boolean("received") { default = false }
+                    boolean("sent") { default = false }
+                }
+                objectNode("call") {
+                    description = "Phone call capture toggles"
+                    boolean("incoming") { default = false }
+                    boolean("outgoing") { default = false }
+                }
+                objectNode("network") {
+                    description = "WiFi & Bluetooth state change toggles"
+                    boolean("wifi") { default = false }
+                    boolean("bluetooth") { default = false }
+                }
+                objectNode("wifiScan") {
+                    description = "Periodic WiFi scan configuration"
+                    boolean("enabled") { default = false }
+                    duration("interval") { default = "5m" }
+                }
+                objectNode("cellTower") {
+                    description = "Cell tower change listener configuration"
+                    boolean("enabled") { default = false }
+                    duration("minInterval") { default = "15s" }
+                    int("minSignalDelta") { default = 5 }
+                }
+                string("when") { description = "Enable condition" }
+                string("deny") { description = "Disable condition" }
+                inputPluginsNode()
+            }
         }
+
+    internal fun ObjectNodeBuilder.inputPluginsNode() {
+        objectNode("plugins") {
+            description = "Input SO plugin interception configuration"
+            boolean("enabled") { default = true }
+            objectNode("front") {
+                description = "Front interception (before message enters RuleEngine)"
+                enum("mode", listOf("serial", "parallel")) { default = "serial" }
+                any("slots") { description = "List of slot indices (0-9)" }
+            }
+            objectNode("rear") {
+                description = "Rear interception (HTTP response modification)"
+                enum("mode", listOf("serial", "parallel")) { default = "serial" }
+                any("slots") { description = "List of slot indices (0-9)" }
+            }
+        }
+    }
 }

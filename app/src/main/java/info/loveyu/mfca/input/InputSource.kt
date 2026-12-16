@@ -19,7 +19,7 @@ interface InputSource {
 }
 
 enum class InputType {
-    http, mqtt, websocket, tcp, vpn, udp2raw
+    http, mqtt, websocket, tcp, vpn, udp2raw, notification, action, system
 }
 
 /**

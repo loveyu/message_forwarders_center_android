@@ -20,6 +20,7 @@ data class HttpOutputConfig(
     val deny: String? = null,
     val format: List<OutputFormatStep>? = null,
     val plugins: OutputPluginConfig? = null,
+    val successExpr: String? = null,
 ) {
     val effectiveFormatSteps: List<OutputFormatStep>?
         get() {

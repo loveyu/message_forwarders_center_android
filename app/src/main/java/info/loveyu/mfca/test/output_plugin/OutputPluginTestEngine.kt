@@ -36,7 +36,7 @@ class OutputPluginTestEngine(context: Context) {
             front = PluginModeConfig(mode = mode, slots = slots),
         )
         val dispatcher = OutputPluginDispatcher(engine, config)
-        val (resultData, resultHeaders) = dispatcher.intercept(
+        val intercepted = dispatcher.intercept(
             outputName = scenario.outputName,
             outputTypeName = scenario.outputType,
             data = scenario.data,
@@ -44,6 +44,8 @@ class OutputPluginTestEngine(context: Context) {
             ruleName = scenario.ruleName,
             source = scenario.source,
         )
+        val resultData = intercepted?.first ?: ByteArray(0)
+        val resultHeaders = intercepted?.second ?: emptyMap()
         val slotExecutions = (0 until 10).mapNotNull { slot ->
             val stats = getOutputMockStats(slot)
             if (stats.callCount == 0) return@mapNotNull null

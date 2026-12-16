@@ -1,9 +1,12 @@
 package info.loveyu.mfca.ui.component
 
 import android.content.Context
+import info.loveyu.mfca.config.models.ActionInputConfig
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.models.LinkInputConfig
+import info.loveyu.mfca.config.models.NotificationInputConfig
+import info.loveyu.mfca.config.models.SystemInputConfig
 import info.loveyu.mfca.config.models.Udp2RawInputConfig
 import info.loveyu.mfca.input.http.HttpInput
 import info.loveyu.mfca.input.http.HttpVirtualInput
@@ -184,5 +187,76 @@ internal fun buildUdp2RawInputStatus(
         notEnabledReason = notEnabledReason,
         details = details,
         error = input?.getError()
+    )
+}
+
+internal fun buildNotificationInputStatus(
+    context: Context,
+    config: NotificationInputConfig,
+): ComponentStatus {
+    val input = InputManager.getInput(config.name)
+    val enableResult = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+    val details = buildString {
+        append("Type: notification")
+        config.deviceName?.let { append("\nDevice: $it") }
+        append("\nExtract Icon: ${config.extractIcon}")
+        append("\nHistory Limit: ${config.historyLimit}")
+    }
+    return ComponentStatus(
+        id = config.name,
+        name = config.name,
+        type = ComponentType.SYSTEM_INPUT,
+        isEnabled = enableResult.enabled,
+        isRunning = input?.isRunning() ?: false,
+        notEnabledReason = enableResult.reason,
+        details = details,
+        error = input?.getError(),
+    )
+}
+
+internal fun buildActionInputStatus(
+    context: Context,
+    config: ActionInputConfig,
+): ComponentStatus {
+    val input = InputManager.getInput(config.name)
+    val enableResult = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+    return ComponentStatus(
+        id = config.name,
+        name = config.name,
+        type = ComponentType.SYSTEM_INPUT,
+        isEnabled = enableResult.enabled,
+        isRunning = input?.isRunning() ?: false,
+        notEnabledReason = enableResult.reason,
+        details = "Type: action (clipboard / latest image)",
+        error = input?.getError(),
+    )
+}
+
+internal fun buildSystemInputStatus(
+    context: Context,
+    config: SystemInputConfig,
+): ComponentStatus {
+    val input = InputManager.getInput(config.name)
+    val enableResult = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+    val enabledCollectors =
+        buildList {
+            if (config.sms.received) add("sms-received")
+            if (config.sms.sent) add("sms-send")
+            if (config.call.incoming) add("in-call")
+            if (config.call.outgoing) add("out-call")
+            if (config.network.wifi) add("wifi")
+            if (config.network.bluetooth) add("bluetooth")
+            if (config.wifiScan.enabled) add("wifiScan")
+            if (config.cellTower.enabled) add("cellTower")
+        }
+    return ComponentStatus(
+        id = config.name,
+        name = config.name,
+        type = ComponentType.SYSTEM_INPUT,
+        isEnabled = enableResult.enabled,
+        isRunning = input?.isRunning() ?: false,
+        notEnabledReason = enableResult.reason,
+        details = "Type: system\nCollectors: ${enabledCollectors.joinToString(", ").ifEmpty { "none" }}",
+        error = input?.getError(),
     )
 }

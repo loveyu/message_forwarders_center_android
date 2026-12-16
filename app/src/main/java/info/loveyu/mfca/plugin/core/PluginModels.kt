@@ -4,6 +4,7 @@ data class SlotStats(
     var callCount: Long = 0,
     var passCount: Long = 0,
     var modifyCount: Long = 0,
+    var dropCount: Long = 0,
     var errorCount: Long = 0,
     var totalTimeMs: Long = 0,
 )
@@ -16,6 +17,7 @@ data class PluginLogEntry(
 enum class PluginAction {
     MODIFY,
     PASS,
+    DROP,
 }
 
 data class PluginAppliedResult(
@@ -25,4 +27,5 @@ data class PluginAppliedResult(
     val statusCode: Int? = null,
     val responseBody: String? = null,
     val responseHeaders: Map<String, String>? = null,
+    val dropped: Boolean = false,
 )

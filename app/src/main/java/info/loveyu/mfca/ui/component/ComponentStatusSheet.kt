@@ -180,7 +180,7 @@ fun ComponentCard(
     val backgroundColor = if (isEnabled) {
         when (component.type) {
             ComponentType.LINK -> if (isDark) LinkChipBgDark else LinkChipBgLight
-            ComponentType.HTTP_INPUT -> if (isDark) HttpInputChipBgDark else HttpInputChipBgLight
+            ComponentType.HTTP_INPUT, ComponentType.SYSTEM_INPUT -> if (isDark) HttpInputChipBgDark else HttpInputChipBgLight
             ComponentType.LINK_INPUT -> if (isDark) LinkInputChipBgDark else LinkInputChipBgLight
             ComponentType.UDP2RAW -> if (isDark) Udp2RawChipBgDark else Udp2RawChipBgLight
             ComponentType.RULE -> if (isDark) LinkInputChipBgDark else LinkInputChipBgLight
@@ -193,7 +193,7 @@ fun ComponentCard(
     val borderColor = if (isEnabled) {
         when (component.type) {
             ComponentType.LINK -> if (isDark) LinkChipBorderDark else LinkChipBorderLight
-            ComponentType.HTTP_INPUT -> if (isDark) HttpInputChipBorderDark else HttpInputChipBorderLight
+            ComponentType.HTTP_INPUT, ComponentType.SYSTEM_INPUT -> if (isDark) HttpInputChipBorderDark else HttpInputChipBorderLight
             ComponentType.LINK_INPUT -> if (isDark) LinkInputChipBorderDark else LinkInputChipBorderLight
             ComponentType.UDP2RAW -> if (isDark) Udp2RawChipBorderDark else Udp2RawChipBorderLight
             ComponentType.RULE -> if (isDark) LinkInputChipBorderDark else LinkInputChipBorderLight

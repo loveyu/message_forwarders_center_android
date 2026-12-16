@@ -5,6 +5,7 @@ import { AdminLayout } from "@/core/layout/AdminLayout"
 
 const DashboardPage = lazy(() => import("@/pages/DashboardPage"))
 const ComponentsPage = lazy(() => import("@/pages/ComponentsPage"))
+const PluginsPage = lazy(() => import("@/pages/PluginsPage"))
 const LogsPage = lazy(() => import("@/pages/LogsPage"))
 const ConfigPage = lazy(() => import("@/pages/ConfigPage"))
 const RuleLabPage = lazy(() => import("@/pages/RuleLabPage"))
@@ -31,6 +32,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: wrapLazy(<DashboardPage />) },
       { path: "components", element: wrapLazy(<ComponentsPage />) },
+      { path: "plugins", element: wrapLazy(<PluginsPage />) },
       { path: "logs", element: wrapLazy(<LogsPage />) },
       { path: "config", element: wrapLazy(<ConfigPage />) },
       { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },

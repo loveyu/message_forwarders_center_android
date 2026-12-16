@@ -3,8 +3,6 @@ package info.loveyu.mfca.service
 import android.app.Notification
 import android.app.Service
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.IBinder
 import info.loveyu.mfca.ui.main.MainActivity
 import info.loveyu.mfca.config.models.AppConfig
@@ -18,6 +16,9 @@ import info.loveyu.mfca.receiver.ServiceWatchdogJob
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
 import info.loveyu.mfca.m2m.core.M2mManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 
@@ -96,10 +97,15 @@ class ForwardService : Service() {
         var serviceInstance: ForwardService? = null
             internal set
 
+        private val _configFlow = MutableStateFlow<AppConfig?>(null)
+        val configFlow: StateFlow<AppConfig?> = _configFlow.asStateFlow()
+
         // Current loaded config
-        @Volatile
-        var currentConfig: AppConfig? = null
-            internal set
+        var currentConfig: AppConfig?
+            get() = _configFlow.value
+            internal set(value) {
+                _configFlow.value = value
+            }
 
         // Current config URL
         @Volatile
@@ -148,11 +154,7 @@ class ForwardService : Service() {
         createNotificationChannel()
         val notification = createNotification()
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            notificationDelegate.startForegroundWithFallback(notification)
         } catch (e: Exception) {
             LogManager.logWarn("SERVICE", "startForeground failed, stopping self: ${e.message}")
             serviceInstance = null

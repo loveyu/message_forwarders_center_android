@@ -1,0 +1,175 @@
+package info.loveyu.mfca.debug
+
+import android.content.Context
+import info.loveyu.mfca.config.models.AppConfig
+import info.loveyu.mfca.config.models.PluginSlotConfig
+import info.loveyu.mfca.input.InputManager
+import info.loveyu.mfca.output.OutputManager
+import info.loveyu.mfca.plugin.PluginManager
+import info.loveyu.mfca.plugin.core.PluginBase
+import info.loveyu.mfca.plugin.core.PluginEngine
+import info.loveyu.mfca.service.ForwardService
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.round
+
+/**
+ * 远程调试 API：原生插件槽位状态、能力与运行统计处理器。
+ */
+internal class DebugApiPluginHandlers(
+    private val context: Context,
+) {
+    fun handlePlugins(): ApiResult {
+        val config = ForwardService.currentConfig
+        val inputEngine = InputManager.getInputPluginEngine()
+        val outputEngine = OutputManager.getOutputPluginEngine()
+
+        val inputBindings = collectInputSlotBindings(config)
+        val outputBindings = collectOutputSlotBindings(config)
+
+        val inputItems =
+            buildPluginSlotArray("input", "Input", inputEngine, config?.plugin?.input.orEmpty(), inputBindings)
+        val outputItems =
+            buildPluginSlotArray("output", "Output", outputEngine, config?.plugin?.output.orEmpty(), outputBindings)
+
+        var totalSlots = 0
+        var loadedSlots = 0
+        var totalCalls = 0L
+        var totalModify = 0L
+        var totalDrop = 0L
+        var totalPass = 0L
+        var totalErrors = 0L
+
+        fun accumulate(arr: JSONArray) {
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                totalSlots++
+                if (item.optBoolean("loaded")) loadedSlots++
+                val stats = item.getJSONObject("stats")
+                totalCalls += stats.optLong("callCount")
+                totalModify += stats.optLong("modifyCount")
+                totalDrop += stats.optLong("dropCount")
+                totalPass += stats.optLong("passCount")
+                totalErrors += stats.optLong("errorCount")
+            }
+        }
+        accumulate(inputItems)
+        accumulate(outputItems)
+
+        val data =
+            JSONObject().apply {
+                put("abi", PluginManager.deviceAbi)
+                put("downloadProxy", config?.plugin?.downloadProxy ?: "")
+                put(
+                    "summary",
+                    JSONObject().apply {
+                        put("totalSlots", totalSlots)
+                        put("loadedSlots", loadedSlots)
+                        put("totalCalls", totalCalls)
+                        put("totalModify", totalModify)
+                        put("totalDrop", totalDrop)
+                        put("totalPass", totalPass)
+                        put("totalErrors", totalErrors)
+                    },
+                )
+                put("input", inputItems)
+                put("output", outputItems)
+            }
+        return ApiResult.ok(data)
+    }
+
+    private fun buildPluginSlotArray(
+        kind: String,
+        prefix: String,
+        engine: PluginEngine?,
+        slotConfigs: List<PluginSlotConfig>,
+        bindings: Map<Int, List<String>>,
+    ): JSONArray {
+        val urlBySlot = slotConfigs.associate { it.slot to it.url }
+        val slots = linkedSetOf<Int>()
+        slots.addAll(urlBySlot.keys)
+        slots.addAll(bindings.keys)
+        for (slot in 0 until PluginEngine.MAX_SLOTS) {
+            if (engine?.isLoaded(slot) == true) {
+                slots.add(slot)
+            } else {
+                val installed = PluginManager.getInstalledPath(context, "${prefix}_plugin_slot_$slot")
+                if (installed.exists()) slots.add(slot)
+            }
+        }
+
+        return JSONArray().apply {
+            slots.filter { it in 0 until PluginEngine.MAX_SLOTS }.sorted().forEach { slot ->
+                val pluginName = "${prefix}_plugin_slot_$slot"
+                val soFile = engine?.getInstalledPath(slot) ?: PluginManager.getInstalledPath(context, pluginName)
+                val loaded = engine?.isLoaded(slot) == true
+                val caps = engine?.getSlotCapabilities(slot) ?: 0
+                val stats = engine?.slotStats?.getOrNull(slot)
+                val callCount = stats?.callCount ?: 0L
+                val totalTimeMs = stats?.totalTimeMs ?: 0L
+                val avgTimeMs = if (callCount > 0L) round((totalTimeMs.toDouble() / callCount) * 100.0) / 100.0 else 0.0
+
+                val capList =
+                    JSONArray().apply {
+                        if (caps and PluginBase.CAP_FRONT != 0) put("FRONT")
+                        if (caps and PluginBase.CAP_REAR != 0) put("REAR")
+                    }
+
+                put(
+                    JSONObject().apply {
+                        put("kind", kind)
+                        put("slot", slot)
+                        put("pluginName", pluginName)
+                        put("loaded", loaded)
+                        put("installed", soFile.exists())
+                        put("configuredUrl", urlBySlot[slot] ?: "")
+                        put("installedPath", soFile.absolutePath)
+                        put("installedSizeBytes", if (soFile.exists()) soFile.length() else 0L)
+                        put("installedModifiedMs", if (soFile.exists()) soFile.lastModified() else 0L)
+                        put("capabilities", capList)
+                        put("boundComponents", JSONArray(bindings[slot].orEmpty()))
+                        put("error", engine?.getSlotError(slot) ?: JSONObject.NULL)
+                        put(
+                            "stats",
+                            JSONObject().apply {
+                                put("callCount", callCount)
+                                put("modifyCount", stats?.modifyCount ?: 0L)
+                                put("passCount", stats?.passCount ?: 0L)
+                                put("dropCount", stats?.dropCount ?: 0L)
+                                put("errorCount", stats?.errorCount ?: 0L)
+                                put("totalTimeMs", totalTimeMs)
+                                put("avgTimeMs", avgTimeMs)
+                            },
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun collectInputSlotBindings(config: AppConfig?): Map<Int, List<String>> {
+        if (config == null) return emptyMap()
+        val result = linkedMapOf<Int, MutableSet<String>>()
+        fun add(name: String, slots: List<Int>) {
+            slots.forEach { slot -> result.getOrPut(slot) { linkedSetOf() }.add(name) }
+        }
+        config.inputs.http.forEach { it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) } }
+        config.inputs.link.forEach { it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) } }
+        config.inputs.notification.forEach { it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) } }
+        config.inputs.action.forEach { it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) } }
+        config.inputs.system.forEach { it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) } }
+        return result.mapValues { it.value.toList() }
+    }
+
+    private fun collectOutputSlotBindings(config: AppConfig?): Map<Int, List<String>> {
+        if (config == null) return emptyMap()
+        val result = linkedMapOf<Int, MutableSet<String>>()
+        fun add(name: String, slots: List<Int>) {
+            slots.forEach { slot -> result.getOrPut(slot) { linkedSetOf() }.add(name) }
+        }
+        config.outputs.http.forEach { it.plugins?.let { p -> add(it.name, p.front.slots) } }
+        config.outputs.link.forEach { it.plugins?.let { p -> add(it.name, p.front.slots) } }
+        config.outputs.internal.forEach { it.plugins?.let { p -> add(it.name, p.front.slots) } }
+        return result.mapValues { it.value.toList() }
+    }
+}

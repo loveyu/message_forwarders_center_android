@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import { Badge, Button, Card, Empty, Space, Tag, Tooltip, Typography } from "antd"
+import { Badge, Button, Card, Empty, Space, Spin, Tag, Tooltip, Typography } from "antd"
 import { CopyOutlined } from "@ant-design/icons"
 import type { ComponentItem } from "@/core/api/types"
 import {
@@ -12,11 +12,17 @@ import {
 
 interface ComponentsCardViewProps {
   items: ComponentItem[]
+  loading?: boolean
   onSelect: (id: string) => void
   onCopyLink: (link: string) => void
 }
 
-export function ComponentsCardView({ items, onSelect, onCopyLink }: ComponentsCardViewProps) {
+export function ComponentsCardView({
+  items,
+  loading = false,
+  onSelect,
+  onCopyLink,
+}: ComponentsCardViewProps) {
   const groups = useMemo(() => {
     const map = new Map<string, ComponentItem[]>()
     for (const item of items) {
@@ -26,6 +32,16 @@ export function ComponentsCardView({ items, onSelect, onCopyLink }: ComponentsCa
     }
     return Array.from(map.entries()).sort((a, b) => getTypeMeta(a[0]).order - getTypeMeta(b[0]).order)
   }, [items])
+
+  if (loading && groups.length === 0) {
+    return (
+      <Card size="small">
+        <div className="flex h-48 items-center justify-center">
+          <Spin tip="正在加载组件状态..." />
+        </div>
+      </Card>
+    )
+  }
 
   if (groups.length === 0) {
     return (

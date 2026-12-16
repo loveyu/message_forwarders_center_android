@@ -316,6 +316,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_shot.add_argument("--out", default="", help="可选：解码并保存到本地图片文件（输出精简元信息）")
     p_shot.add_argument("--base64-only", action="store_true", help="仅输出纯 Base64 字符串")
 
+    sub.add_parser("plugins", help="查看已配置/已加载插件槽位状态与统计")
+
+    p_lf = sub.add_parser("log-files", help="日志文件列表、滚动查看、清空与删除")
+    lf_sub = p_lf.add_subparsers(dest="lf_cmd", required=True)
+    lf_sub.add_parser("list", help="列出所有可用日志文件")
+    p_lf_read = lf_sub.add_parser("read", help="分块读取日志文件内容（默认末尾）")
+    p_lf_read.add_argument("id", help="日志文件 ID（来自 log-files list）")
+    p_lf_read.add_argument("--direction", choices=["tail", "backward", "forward"], default="tail")
+    p_lf_read.add_argument("--offset", type=int, default=None, help="字节偏移量")
+    p_lf_read.add_argument("--limit", type=int, default=32768, help="本次读取最大字节数")
+    p_lf_read.add_argument("--plain", action="store_true", help="直接打印文本内容")
+    p_lf_clear = lf_sub.add_parser("clear", help="清空指定日志文件内容")
+    p_lf_clear.add_argument("id", help="日志文件 ID")
+    p_lf_del = lf_sub.add_parser("delete", help="删除一个或多个日志文件")
+    p_lf_del.add_argument("ids", nargs="+", help="日志文件 ID 列表")
+
     return parser
 
 
@@ -563,6 +579,41 @@ def main() -> int:
             print(data.get("base64", ""), end="")
             return 0
         return print_result(status, payload, args.raw)
+
+    if args.cmd == "plugins":
+        status, payload = request_api(base_url, token, "GET", "/api/debug/plugins")
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "log-files":
+        if args.lf_cmd == "list":
+            status, payload = request_api(base_url, token, "GET", "/api/debug/log-files")
+            return print_result(status, payload, args.raw)
+        if args.lf_cmd == "read":
+            query = {
+                "id": args.id,
+                "direction": args.direction,
+                "limit": str(args.limit),
+                "offset": str(args.offset) if args.offset is not None else "",
+            }
+            status, payload = request_api(base_url, token, "GET", "/api/debug/log-files/content", query=query)
+            if args.plain and payload.get("ok"):
+                data = payload["data"]
+                print(data.get("content", ""), end="")
+                print(
+                    f"\n--- range={data.get('startOffset')}..{data.get('endOffset')}/{data.get('fileSize')} "
+                    f"before={data.get('hasMoreBefore')} after={data.get('hasMoreAfter')} ---",
+                    file=sys.stderr,
+                )
+                return 0
+            return print_result(status, payload, args.raw)
+        if args.lf_cmd == "clear":
+            body = json.dumps({"id": args.id}).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/log-files/clear", body=body)
+            return print_result(status, payload, args.raw)
+        if args.lf_cmd == "delete":
+            body = json.dumps({"ids": args.ids}).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/log-files/delete", body=body)
+            return print_result(status, payload, args.raw)
 
     return 1
 

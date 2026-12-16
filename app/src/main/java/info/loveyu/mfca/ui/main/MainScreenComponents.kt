@@ -196,7 +196,7 @@ fun ComponentChip(
     val backgroundColor = if (isEnabled) {
         when (component.type) {
             ComponentType.LINK -> if (isDark) LinkChipBgDark else LinkChipBgLight
-            ComponentType.HTTP_INPUT -> if (isDark) HttpInputChipBgDark else HttpInputChipBgLight
+            ComponentType.HTTP_INPUT, ComponentType.SYSTEM_INPUT -> if (isDark) HttpInputChipBgDark else HttpInputChipBgLight
             ComponentType.LINK_INPUT -> if (isDark) LinkInputChipBgDark else LinkInputChipBgLight
             ComponentType.UDP2RAW -> if (isDark) Udp2RawChipBgDark else Udp2RawChipBgLight
             ComponentType.RULE -> if (isDark) LinkInputChipBgDark else LinkInputChipBgLight
@@ -211,7 +211,7 @@ fun ComponentChip(
     val borderColor = if (isEnabled) {
         when (component.type) {
             ComponentType.LINK -> if (isDark) LinkChipBorderDark else LinkChipBorderLight
-            ComponentType.HTTP_INPUT -> if (isDark) HttpInputChipBorderDark else HttpInputChipBorderLight
+            ComponentType.HTTP_INPUT, ComponentType.SYSTEM_INPUT -> if (isDark) HttpInputChipBorderDark else HttpInputChipBorderLight
             ComponentType.LINK_INPUT -> if (isDark) LinkInputChipBorderDark else LinkInputChipBorderLight
             ComponentType.UDP2RAW -> if (isDark) Udp2RawChipBorderDark else Udp2RawChipBorderLight
             ComponentType.RULE -> if (isDark) LinkInputChipBorderDark else LinkInputChipBorderLight
@@ -225,7 +225,7 @@ fun ComponentChip(
     val textColor = if (isEnabled) {
         when (component.type) {
             ComponentType.LINK -> if (isDark) LinkChipTextDark else LinkChipTextLight
-            ComponentType.HTTP_INPUT -> if (isDark) HttpInputChipTextDark else HttpInputChipTextLight
+            ComponentType.HTTP_INPUT, ComponentType.SYSTEM_INPUT -> if (isDark) HttpInputChipTextDark else HttpInputChipTextLight
             ComponentType.LINK_INPUT -> if (isDark) LinkInputChipTextDark else LinkInputChipTextLight
             ComponentType.UDP2RAW -> if (isDark) Udp2RawChipTextDark else Udp2RawChipTextLight
             ComponentType.RULE -> if (isDark) LinkInputChipTextDark else LinkInputChipTextLight

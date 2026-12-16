@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { App as AntdApp, Button, Card, Input, Select, Space, Switch, Tag, Typography } from "antd"
+import { App as AntdApp, Button, Card, Input, Select, Space, Switch, Tabs, Tag, Typography } from "antd"
 import {
   ClearOutlined,
   PauseCircleOutlined,
@@ -10,6 +10,7 @@ import { useMutation } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { LogItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
+import { LogFilesPanel } from "./logs/LogFilesPanel"
 
 const LEVEL_COLORS: Record<string, string> = {
   DEBUG: "default",
@@ -25,6 +26,7 @@ export default function LogsPage() {
   const token = useAppStore((s) => s.token)
 
   const [items, setItems] = useState<LogItem[]>([])
+  const [activeTab, setActiveTab] = useState<string>("live")
   const [appLogLevel, setAppLogLevel] = useState<string>("INFO")
   const [totalBuffered, setTotalBuffered] = useState<number>(0)
   const [polling, setPolling] = useState(true)
@@ -115,44 +117,56 @@ export default function LogsPage() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Typography.Title level={4} className="!mb-0">
-          实时日志
-          <Typography.Text type="secondary" className="ml-2 text-xs font-normal">
-            显示 {items.length} 条 · 设备缓冲 {totalBuffered} 条
-          </Typography.Text>
+          日志与文件
+          {activeTab === "live" && (
+            <Typography.Text type="secondary" className="ml-2 text-xs font-normal">
+              显示 {items.length} 条 · 设备缓冲 {totalBuffered} 条
+            </Typography.Text>
+          )}
         </Typography.Title>
-        <Space wrap>
-          <span className="text-xs opacity-70">App 等级:</span>
-          <Select
-            size="small"
-            value={appLogLevel}
-            loading={levelMutation.isPending}
-            onChange={(v) => levelMutation.mutate(v)}
-            style={{ width: 95 }}
-            options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
-          />
-          <Button
-            size="small"
-            icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-            onClick={() => setPolling((p) => !p)}
-          >
-            {polling ? "暂停轮询" : "继续轮询"}
-          </Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => fetchLogs(true)}>
-            重新拉取
-          </Button>
-          <Button
-            size="small"
-            danger
-            icon={<ClearOutlined />}
-            loading={clearMutation.isPending}
-            onClick={() => clearMutation.mutate()}
-          >
-            清空设备日志
-          </Button>
-        </Space>
+        {activeTab === "live" && (
+          <Space wrap>
+            <span className="text-xs opacity-70">App 等级:</span>
+            <Select
+              size="small"
+              value={appLogLevel}
+              loading={levelMutation.isPending}
+              onChange={(v) => levelMutation.mutate(v)}
+              style={{ width: 95 }}
+              options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
+            />
+            <Button
+              size="small"
+              icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+              onClick={() => setPolling((p) => !p)}
+            >
+              {polling ? "暂停轮询" : "继续轮询"}
+            </Button>
+            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => fetchLogs(true)}>
+              重新拉取
+            </Button>
+            <Button
+              size="small"
+              danger
+              icon={<ClearOutlined />}
+              loading={clearMutation.isPending}
+              onClick={() => clearMutation.mutate()}
+            >
+              清空设备日志
+            </Button>
+          </Space>
+        )}
       </div>
 
-      <Card size="small">
+      <Tabs
+        activeKey={activeTab}
+        onChange={setActiveTab}
+        items={[
+          {
+            key: "live",
+            label: "实时内存日志",
+            children: (
+              <Card size="small">
         <Space wrap className="mb-3">
           <Select
             allowClear
@@ -213,7 +227,16 @@ export default function LogsPage() {
             ))
           )}
         </div>
-      </Card>
+              </Card>
+            ),
+          },
+          {
+            key: "files",
+            label: "日志文件",
+            children: <LogFilesPanel />,
+          },
+        ]}
+      />
     </div>
   )
 }

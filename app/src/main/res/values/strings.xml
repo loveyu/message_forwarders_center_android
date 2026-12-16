@@ -82,6 +82,15 @@
     <string name="github">GitHub</string>
     <string name="tile_input_method_switcher">切换输入法</string>
     <string name="notification_action_input_method">输入</string>
+    <string name="notification_action_send_clipboard">发剪贴板</string>
+    <string name="notification_action_send_image">发图片</string>
+    <string name="notify_tab_pushed">推送通知</string>
+    <string name="notify_tab_captured">捕获通知</string>
+    <string name="captured_notify_empty">暂无捕获通知</string>
+    <string name="clipboard_action_sent">已触发发送剪贴板</string>
+    <string name="clipboard_action_empty">剪贴板为空</string>
+    <string name="image_action_sent">已触发发送最新图片</string>
+    <string name="image_action_empty">未找到相册图片或缺少权限</string>
     <string name="link_error_channel_name">连接错误</string>
     <string name="link_error_title">链接连接失败</string>
     <string name="link_recovered_title">链接已恢复</string>

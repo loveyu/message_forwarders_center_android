@@ -69,8 +69,14 @@ object OutputNodes {
                 any("format") {
                     description = "Output format: string template or list of format steps"
                 }
+                string("successExpr") {
+                    description =
+                        "Optional response body filter expression (e.g. 'data.code == 0'); " +
+                            "if evaluated to false, delivery fails and triggers retry/queue"
+                }
                 string("when") { description = "Enable condition (e.g. network=wifi&ssid=MyWiFi)" }
                 string("deny") { description = "Disable condition (e.g. network=mobile)" }
+                outputPluginsNode()
             }
 
             objectList(
@@ -125,6 +131,7 @@ object OutputNodes {
                 any("format") {
                     description = "Output format: string template or list of format steps"
                 }
+                outputPluginsNode()
             }
 
             objectList(
@@ -146,7 +153,12 @@ object OutputNodes {
                 }
                 string("basePath") { description = "Base path for file output" }
                 string("fileName") { description = "File name template for file output" }
-                string("channel") { description = "Notification channel ID" }
+                string("channel") { description = "Notification channel ID or broadcast channel" }
+                any("options") {
+                    description =
+                        "Type-specific options (file: append; notify: title/popup/persistent; " +
+                            "broadcast: mode=explicit, action, package, receiver, extras)"
+                }
                 objectNode("queue") {
                     string("name") { required() }
                     duration("delay") {
@@ -159,6 +171,19 @@ object OutputNodes {
                 }
                 string("when") { description = "Enable condition (e.g. network=wifi&ssid=MyWiFi)" }
                 string("deny") { description = "Disable condition (e.g. network=mobile)" }
+                outputPluginsNode()
             }
         }
+
+    private fun ObjectNodeBuilder.outputPluginsNode() {
+        objectNode("plugins") {
+            description = "Output SO plugin interception configuration"
+            boolean("enabled") { default = true }
+            objectNode("front") {
+                description = "Front interception (before output sends data)"
+                enum("mode", listOf("serial", "parallel")) { default = "serial" }
+                any("slots") { description = "List of slot indices (0-9)" }
+            }
+        }
+    }
 }

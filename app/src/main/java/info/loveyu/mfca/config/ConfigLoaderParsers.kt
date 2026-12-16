@@ -270,6 +270,7 @@ internal fun parseHttpOutputs(http: Any?): List<HttpOutputConfig> {
                 deny = map["deny"] as? String,
                 format = parseFormatSteps(map["format"]),
                 plugins = parseOutputPluginConfig(map["plugins"] as? Map<String, Any>),
+                successExpr = map["successExpr"] as? String,
             )
         }
     }
@@ -480,6 +481,9 @@ internal fun parseQuickSettings(quickSettings: Any?): QuickSettingsConfig {
     if (quickSettings == null) return QuickSettingsConfig()
     val map = quickSettings as Map<String, Any>
     return QuickSettingsConfig(
-        inputMethodSwitcher = map["inputMethodSwitcher"] as? Boolean ?: true
+        sendClipboard = map["sendClipboard"] as? Boolean ?: true,
+        sendImage = map["sendImage"] as? Boolean ?: true,
+        status = map["status"] as? Boolean ?: false,
+        inputMethodSwitcher = map["inputMethodSwitcher"] as? Boolean ?: false,
     )
 }

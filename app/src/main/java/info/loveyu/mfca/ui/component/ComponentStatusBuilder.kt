@@ -35,6 +35,15 @@ fun getAllComponentStatuses(context: Context): List<ComponentStatus> {
         appConfig.inputs.udp2raw.forEach { udp2rawConfig ->
             statuses.add(buildUdp2RawInputStatus(context, udp2rawConfig))
         }
+        appConfig.inputs.notification.forEach { notiConfig ->
+            statuses.add(buildNotificationInputStatus(context, notiConfig))
+        }
+        appConfig.inputs.action.forEach { actionConfig ->
+            statuses.add(buildActionInputStatus(context, actionConfig))
+        }
+        appConfig.inputs.system.forEach { systemConfig ->
+            statuses.add(buildSystemInputStatus(context, systemConfig))
+        }
         appConfig.rules.forEach { ruleConfig ->
             statuses.add(buildRuleStatus(context, ruleConfig))
         }

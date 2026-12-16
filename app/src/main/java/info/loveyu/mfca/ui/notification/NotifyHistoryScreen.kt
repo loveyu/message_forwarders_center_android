@@ -21,13 +21,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -35,8 +37,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import info.loveyu.mfca.R
 import info.loveyu.mfca.ui.notification.NotifyDetailActivity
 import info.loveyu.mfca.notification.NotifyHistoryDbHelper
 import info.loveyu.mfca.notification.NotifyHistoryDbHelper.Companion.changeVersion
@@ -66,6 +70,7 @@ fun NotifyHistoryContent(
     val listState = rememberLazyListState()
 
     var records by remember { mutableStateOf<List<NotifyRecord>>(emptyList()) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var totalCount by remember { mutableStateOf(0) }
     var searchKeyword by remember { mutableStateOf("") }
@@ -151,6 +156,21 @@ fun NotifyHistoryContent(
     ) {
         Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
             Column(modifier = Modifier.fillMaxSize()) {
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text(stringResource(R.string.notify_tab_pushed)) },
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text(stringResource(R.string.notify_tab_captured)) },
+                    )
+                }
+                if (selectedTab == 1) {
+                    CapturedNotificationTab()
+                } else {
                 if (searchKeyword.isNotBlank() && totalCount > 0) {
                     Text(
                         text = "共 $totalCount 条记录",
@@ -223,6 +243,7 @@ fun NotifyHistoryContent(
                             )
                         }
                     }
+                }
                 }
             }
         }

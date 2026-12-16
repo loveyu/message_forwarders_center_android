@@ -13,7 +13,7 @@
 | `call` | list[object] |  |  | Named call resource definitions (callable from pipeline transform.call) |
 | `rules` | list[object] |  |  | Message forwarding rules |
 | `deadLetter` | object |  |  | Dead-letter handling for messages that exhausted all retries |
-| `quickSettings` | object |  |  | Quick-settings tile configuration |
+| `quickSettings` | object |  |  | Foreground notification action buttons & quick settings |
 
 ## `plugin`
 
@@ -27,6 +27,32 @@
 | `udp2rawCore` | string |  |  | udp2raw 核心插件下载地址 |
 | `m2mCore` | string |  |  | m2m 核心插件下载地址 |
 | `downloadProxy` | string |  |  | 下载代理（如 socks5://127.0.0.1:1080） |
+| `input` | list[object] |  |  | Input SO 插件槽位安装列表（slot 0-9） |
+| `output` | list[object] |  |  | Output SO 插件槽位安装列表（slot 0-9） |
+
+### `input`
+
+Input SO 插件槽位安装列表（slot 0-9）
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `slot` | int | ✓ |  | 插件槽位编号 (0-9) _(0–9)_ |
+| `url` | string | ✓ |  | SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip） |
+
+### `output`
+
+Output SO 插件槽位安装列表（slot 0-9）
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `slot` | int | ✓ |  | 插件槽位编号 (0-9) _(0–9)_ |
+| `url` | string | ✓ |  | SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip） |
 
 ## `scheduler`
 
@@ -115,6 +141,9 @@ Input source configurations
 | `link` | list[object] |  |  | Link-based input sources (MQTT subscriber, WebSocket, TCP) |
 | `m2m` | list[object] |  |  | m2m inputs backed by a remote m2m config and a m2m JNI plugin |
 | `udp2raw` | list[object] |  |  | udp2raw inputs – plugin loaded dynamically from internal storage |
+| `notification` | list[object] |  |  | System notification capture input via NotificationListenerService |
+| `action` | list[object] |  |  | Manual quick-action input (foreground notification clipboard / latest image) |
+| `system` | list[object] |  |  | Native system event collector (SMS, calls, WiFi/BT network, WiFi scan, cell tower) |
 
 ### `http`
 
@@ -131,6 +160,44 @@ HTTP server input sources
 | `linkId` | string |  |  | Link to also publish received messages to |
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
+| `plugins` | object |  |  | Input SO plugin interception configuration |
+
+#### `plugins`
+
+Input SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before message enters RuleEngine) |
+| `rear` | object |  |  | Rear interception (HTTP response modification) |
+
+##### `front`
+
+Front interception (before message enters RuleEngine)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+##### `rear`
+
+Rear interception (HTTP response modification)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
 
 ### `link`
 
@@ -151,6 +218,7 @@ Link-based input sources (MQTT subscriber, WebSocket, TCP)
 | `replay` | object |  |  | Message replay configuration |
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
+| `plugins` | object |  |  | Input SO plugin interception configuration |
 
 #### `replay`
 
@@ -171,6 +239,43 @@ Message replay configuration
 | `baseUrl` | string |  |  | Provider base URL |
 | `token` | string |  |  | Provider authentication token |
 | `applicationId` | int |  |  | Provider application ID filter |
+
+#### `plugins`
+
+Input SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before message enters RuleEngine) |
+| `rear` | object |  |  | Rear interception (HTTP response modification) |
+
+##### `front`
+
+Front interception (before message enters RuleEngine)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+##### `rear`
+
+Rear interception (HTTP response modification)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
 
 ### `m2m`
 
@@ -206,6 +311,294 @@ udp2raw inputs – plugin loaded dynamically from internal storage
 | `enabled` | boolean |  | `true` | Whether this udp2raw input is enabled |
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
+
+### `notification`
+
+System notification capture input via NotificationListenerService
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `name` | string | ✓ |  | Unique notification input name referenced by rules |
+| `deviceName` | string |  |  | Device name injected into captured notification JSON |
+| `extractIcon` | boolean |  | `true` | Extract notification largeIcon / app icon as Base64 + MD5 |
+| `iconCornerRadius` | int |  | `20` | Icon rounded corner percentage (0-50) _(0–50)_ |
+| `historyLimit` | int |  | `500` | Maximum captured notifications retained in local SQLite history |
+| `includeSelf` | boolean |  | `false` | Include notifications posted by FlowGate itself |
+| `iconUpload` | object |  |  | Optional remote icon upload configuration used by iconUpload enricher |
+| `ignoreFilter` | list[object] |  |  | Notification ignore filter rules matched by appName + regex/text |
+| `dedupFilter` | object |  |  | Time-window notification deduplication filter |
+| `when` | string |  |  | Enable condition |
+| `deny` | string |  |  | Disable condition |
+| `plugins` | object |  |  | Input SO plugin interception configuration |
+
+#### `iconUpload`
+
+Optional remote icon upload configuration used by iconUpload enricher
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `baseUrl` | string | ✓ |  |  |
+| `token` | string |  | `` |  |
+| `tag` | string |  | `phone-notify-icon` |  |
+| `checkEndpoint` | string |  | `/tools/resource/check` |  |
+| `uploadEndpoint` | string |  | `/tools/resource/upload-raw` |  |
+| `headerAuthToken` | string |  | `x-auth-token` |  |
+| `source` | string |  | `flowgate` |  |
+
+#### `ignoreFilter`
+
+Notification ignore filter rules matched by appName + regex/text
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `appName` | string | ✓ |  | Exact application display name to match |
+| `regex` | list[string] |  |  | Regex pattern(s) matching title or content (supports /pattern/flags or plain regex) |
+| `text` | list[string] |  |  | Case-insensitive substring(s) matching title or content |
+
+#### `dedupFilter`
+
+Time-window notification deduplication filter
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `false` |  |
+| `onlyApps` | boolean |  | `false` | Only deduplicate packages explicitly listed in apps |
+| `strategy` | enum |  | `exact` | Comparison strategy for duplicate notifications `exact` / `titleOnly` / `contentOnly` |
+| `timeWindow` | any |  |  | Deduplication window in seconds or duration string (e.g. 20 or 20s) |
+| `apps` | list[object] |  |  | Per-package deduplication overrides (trailing '.' matches prefix) |
+
+##### `apps`
+
+Per-package deduplication overrides (trailing '.' matches prefix)
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `packageName` | string | ✓ |  |  |
+| `strategy` | enum |  |  | `exact` / `titleOnly` / `contentOnly` |
+| `timeWindow` | any |  |  |  |
+
+#### `plugins`
+
+Input SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before message enters RuleEngine) |
+| `rear` | object |  |  | Rear interception (HTTP response modification) |
+
+##### `front`
+
+Front interception (before message enters RuleEngine)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+##### `rear`
+
+Rear interception (HTTP response modification)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+### `action`
+
+Manual quick-action input (foreground notification clipboard / latest image)
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `name` | string | ✓ |  | Unique action input name referenced by rules |
+| `deviceName` | string |  |  | Device name injected into action payload |
+| `when` | string |  |  | Enable condition |
+| `deny` | string |  |  | Disable condition |
+| `plugins` | object |  |  | Input SO plugin interception configuration |
+
+#### `plugins`
+
+Input SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before message enters RuleEngine) |
+| `rear` | object |  |  | Rear interception (HTTP response modification) |
+
+##### `front`
+
+Front interception (before message enters RuleEngine)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+##### `rear`
+
+Rear interception (HTTP response modification)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+### `system`
+
+Native system event collector (SMS, calls, WiFi/BT network, WiFi scan, cell tower)
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `name` | string | ✓ |  | Unique system input name referenced by rules |
+| `deviceName` | string |  |  | Device name injected into emitted event JSON |
+| `sms` | object |  |  | SMS capture toggles |
+| `call` | object |  |  | Phone call capture toggles |
+| `network` | object |  |  | WiFi & Bluetooth state change toggles |
+| `wifiScan` | object |  |  | Periodic WiFi scan configuration |
+| `cellTower` | object |  |  | Cell tower change listener configuration |
+| `when` | string |  |  | Enable condition |
+| `deny` | string |  |  | Disable condition |
+| `plugins` | object |  |  | Input SO plugin interception configuration |
+
+#### `sms`
+
+SMS capture toggles
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `received` | boolean |  | `false` |  |
+| `sent` | boolean |  | `false` |  |
+
+#### `call`
+
+Phone call capture toggles
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `incoming` | boolean |  | `false` |  |
+| `outgoing` | boolean |  | `false` |  |
+
+#### `network`
+
+WiFi & Bluetooth state change toggles
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `wifi` | boolean |  | `false` |  |
+| `bluetooth` | boolean |  | `false` |  |
+
+#### `wifiScan`
+
+Periodic WiFi scan configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `false` |  |
+| `interval` | duration |  | `5m` |  |
+
+#### `cellTower`
+
+Cell tower change listener configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `false` |  |
+| `minInterval` | duration |  | `15s` |  |
+| `minSignalDelta` | int |  | `5` |  |
+
+#### `plugins`
+
+Input SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before message enters RuleEngine) |
+| `rear` | object |  |  | Rear interception (HTTP response modification) |
+
+##### `front`
+
+Front interception (before message enters RuleEngine)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+##### `rear`
+
+Rear interception (HTTP response modification)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
 
 ## `queues`
 
@@ -320,8 +713,10 @@ HTTP output sinks
 | `onFailureQueue` | object |  |  | Queue to enqueue message after all retries are exhausted (for async retry) |
 | `queue` | object |  |  | Queue reference for async delivery |
 | `format` | any |  |  | Output format: string template or list of format steps |
+| `successExpr` | string |  |  | Optional response body filter expression (e.g. 'data.code == 0'); if evaluated to false, delivery fails and triggers retry/queue |
 | `when` | string |  |  | Enable condition (e.g. network=wifi&ssid=MyWiFi) |
 | `deny` | string |  |  | Disable condition (e.g. network=mobile) |
+| `plugins` | object |  |  | Output SO plugin interception configuration |
 
 #### `retry`
 
@@ -359,6 +754,30 @@ Queue reference for async delivery
 | `name` | string | ✓ |  | Queue name as defined in queues section |
 | `delay` | duration |  | `0s` | Enqueue delay before the message is first processed |
 
+#### `plugins`
+
+Output SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before output sends data) |
+
+##### `front`
+
+Front interception (before output sends data)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
 ### `link`
 
 Link output sinks (MQTT publish, WebSocket send, TCP send)
@@ -380,6 +799,7 @@ Link output sinks (MQTT publish, WebSocket send, TCP send)
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
 | `format` | any |  |  | Output format: string template or list of format steps |
+| `plugins` | object |  |  | Output SO plugin interception configuration |
 
 #### `retry`
 
@@ -413,6 +833,30 @@ Queue to enqueue message after all retries are exhausted (for async retry)
 | `name` | string | ✓ |  |  |
 | `delay` | duration |  | `0s` | Enqueue delay before the message is first processed |
 
+#### `plugins`
+
+Output SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before output sends data) |
+
+##### `front`
+
+Front interception (before output sends data)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
 ### `internal`
 
 Internal output sinks (clipboard, file, broadcast, notify)
@@ -426,11 +870,13 @@ Internal output sinks (clipboard, file, broadcast, notify)
 | `type` | enum | ✓ |  | Internal output type `clipboard` / `file` / `broadcast` / `notify` / `clipboardHistory` |
 | `basePath` | string |  |  | Base path for file output |
 | `fileName` | string |  |  | File name template for file output |
-| `channel` | string |  |  | Notification channel ID |
+| `channel` | string |  |  | Notification channel ID or broadcast channel |
+| `options` | any |  |  | Type-specific options (file: append; notify: title/popup/persistent; broadcast: mode=explicit, action, package, receiver, extras) |
 | `queue` | object |  |  |  |
 | `format` | any |  |  | Output format: string template or list of format steps |
 | `when` | string |  |  | Enable condition (e.g. network=wifi&ssid=MyWiFi) |
 | `deny` | string |  |  | Disable condition (e.g. network=mobile) |
+| `plugins` | object |  |  | Output SO plugin interception configuration |
 
 #### `queue`
 
@@ -441,6 +887,30 @@ Internal output sinks (clipboard, file, broadcast, notify)
 |------|------|:----:|--------|------|
 | `name` | string | ✓ |  |  |
 | `delay` | duration |  | `0s` | Enqueue delay before the message is first processed |
+
+#### `plugins`
+
+Output SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before output sends data) |
+
+##### `front`
+
+Front interception (before output sends data)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
 
 ## `call`
 
@@ -589,11 +1059,14 @@ Data transformation to apply
 
 ## `quickSettings`
 
-Quick-settings tile configuration
+Foreground notification action buttons & quick settings
 
 - **Type**: object
 
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
-| `inputMethodSwitcher` | boolean |  | `true` | Show input method switcher tile |
+| `sendClipboard` | boolean |  | `true` | Show send clipboard action button in foreground notification |
+| `sendImage` | boolean |  | `true` | Show send latest image action button in foreground notification |
+| `status` | boolean |  | `false` | Show status control action button in foreground notification |
+| `inputMethodSwitcher` | boolean |  | `false` | Show input method switcher action button in foreground notification |

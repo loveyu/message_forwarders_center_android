@@ -7,16 +7,26 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- WiFi 信息访问权限（Android 13+需要，用于获取SSID/BSSID） -->
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
-    <!-- 定位权限（部分设备获取WiFi信息仍需要） -->
+    <!-- 定位权限（部分设备获取WiFi信息与基站信息需要） -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <!-- 后台定位权限（Android 10+，后台获取WiFi SSID/BSSID需要） -->
+    <!-- 后台定位权限（Android 10+，后台获取WiFi SSID/BSSID与基站需要） -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 蓝牙连接状态与设备名称监听（Android 12+） -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 短信与通话系统事件采集（自用侧载，替代 Automate） -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <!-- 添加前台服务权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- 添加唤醒锁权限（保持CPU在熄屏后运行） -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 远程消息推送类型前台服务权限（Android 14+，无时间限制，适用于 MQTT/WebSocket/TCP 长连接） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <!-- 定位类型前台服务权限（Android 14+，后台采集基站/WiFi 扫描需要） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- m2m 前台服务类型权限（Android 14+） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 添加开机自启动权限 -->
@@ -185,7 +195,18 @@
         <service
             android:name=".service.ForwardService"
             android:exported="false"
-            android:foregroundServiceType="remoteMessaging" />
+            android:foregroundServiceType="remoteMessaging|location" />
+
+        <!-- 系统通知监听服务（整合原 NotiHub） -->
+        <service
+            android:name=".input.notification.NotificationCaptureService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".m2m.service.MfcaM2mService"
@@ -219,6 +240,17 @@
             android:finishOnTaskLaunch="true"
             android:noHistory="true"
             android:taskAffinity="" />
+
+        <!-- 快捷剪贴板/相册图片捕获透明浮动Activity -->
+        <activity
+            android:name=".ui.floating.ClipboardCaptureActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:finishOnTaskLaunch="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance" />
 
         <service
             android:name=".receiver.ServiceWatchdogJob"

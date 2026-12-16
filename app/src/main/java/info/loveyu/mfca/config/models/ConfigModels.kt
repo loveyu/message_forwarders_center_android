@@ -3,7 +3,10 @@ package info.loveyu.mfca.config.models
 import java.util.concurrent.TimeUnit
 
 data class QuickSettingsConfig(
-    val inputMethodSwitcher: Boolean = true
+    val sendClipboard: Boolean = true,
+    val sendImage: Boolean = true,
+    val status: Boolean = false,
+    val inputMethodSwitcher: Boolean = false,
 )
 
 data class AppConfig(

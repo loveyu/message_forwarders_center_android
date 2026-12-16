@@ -504,60 +504,74 @@ export function createDebugProxyPlugin({
           await probePromise
         }
 
-        const targetBase = current.target
-        let upstreamUrl
-        try {
-          upstreamUrl = new URL(reqUrl, targetBase)
-        } catch (err) {
-          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" })
-          res.end(
-            JSON.stringify({
-              ok: false,
-              error: `无效的调试 API 目标 (${targetBase}): ${err instanceof Error ? err.message : String(err)}`,
-            }),
-          )
-          return
-        }
+        const isIdempotent = req.method === "GET" || req.method === "HEAD"
 
-        const client = upstreamUrl.protocol === "https:" ? https : http
-        const headers = buildForwardedHeaders(
-          { ...req.headers, host: upstreamUrl.host },
-          req.socket?.remoteAddress,
-        )
-        const proxyReq = client.request(
-          upstreamUrl,
-          { method: req.method, headers },
-          (proxyRes) => {
-            if (!current.healthy && (proxyRes.statusCode ?? 500) < 500) {
-              current = { ...current, healthy: true }
-              logState("请求恢复正常", current)
-            }
-            res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
-            proxyRes.pipe(res)
-          },
-        )
-
-        proxyReq.on("error", (err) => {
-          current = { ...current, healthy: false }
-          logState(`代理请求失败 (${err.code || err.message})`, current)
-          // 异步触发立即重新探测，无需等待下一轮 10s 定时器
-          void refreshTarget("请求失败触发重探", true)
-
-          if (!res.headersSent) {
+        const forwardOnce = (targetBase, allowRetry) => {
+          let upstreamUrl
+          try {
+            upstreamUrl = new URL(reqUrl, targetBase)
+          } catch (err) {
             res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" })
             res.end(
               JSON.stringify({
                 ok: false,
-                error: `无法连接手机调试 API (${targetBase}): ${err.message}。已触发自动探测，请稍后重试或确认手机端已开启「远程调试 API」。`,
+                error: `无效的调试 API 目标 (${targetBase}): ${err instanceof Error ? err.message : String(err)}`,
               }),
             )
-          } else if (!res.writableEnded) {
-            res.end()
+            return
           }
-        })
 
-        req.on("aborted", () => proxyReq.destroy())
-        req.pipe(proxyReq)
+          const client = upstreamUrl.protocol === "https:" ? https : http
+          const headers = buildForwardedHeaders(
+            { ...req.headers, host: upstreamUrl.host },
+            req.socket?.remoteAddress,
+          )
+          const proxyReq = client.request(
+            upstreamUrl,
+            { method: req.method, headers },
+            (proxyRes) => {
+              if (!current.healthy && (proxyRes.statusCode ?? 500) < 500) {
+                current = { ...current, healthy: true }
+                logState("请求恢复正常", current)
+              }
+              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
+              proxyRes.pipe(res)
+            },
+          )
+
+          proxyReq.on("error", async (err) => {
+            current = { ...current, healthy: false }
+            logState(`代理请求失败 (${err.code || err.message})`, current)
+            const nextState = await refreshTarget("请求失败触发重探", true)
+
+            // 幂等 GET/HEAD 请求在重探恢复健康后透明重试 1 次，避免首屏误报 502
+            if (allowRetry && isIdempotent && !res.headersSent && !req.destroyed && nextState?.healthy) {
+              forwardOnce(nextState.target, false)
+              return
+            }
+
+            if (!res.headersSent) {
+              res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" })
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: `无法连接手机调试 API (${targetBase}): ${err.message}。已触发自动探测，请稍后重试或确认手机端已开启「远程调试 API」。`,
+                }),
+              )
+            } else if (!res.writableEnded) {
+              res.end()
+            }
+          })
+
+          req.on("aborted", () => proxyReq.destroy())
+          if (isIdempotent) {
+            proxyReq.end()
+          } else {
+            req.pipe(proxyReq)
+          }
+        }
+
+        forwardOnce(current.target, true)
       })
     },
   }
