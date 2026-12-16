@@ -19,7 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -29,6 +28,8 @@ import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.m2m.M2mScreen
 import info.loveyu.mfca.ui.clipboard.ClipboardHistoryContent
 import info.loveyu.mfca.ui.clipboard.ClipboardHistoryTopBar
+import info.loveyu.mfca.ui.notification.CapturedNotificationsActivity
+import info.loveyu.mfca.ui.notification.NotificationSettingsNavigator
 import info.loveyu.mfca.ui.notification.NotifyHistoryContent
 import info.loveyu.mfca.ui.notification.NotifyHistoryTopBar
 import info.loveyu.mfca.ui.theme.MfcaTheme
@@ -42,7 +43,6 @@ import info.loveyu.mfca.ui.main.BottomTab
 import info.loveyu.mfca.ui.main.MainBottomBar
 import info.loveyu.mfca.ui.main.ensureServiceRunning
 import info.loveyu.mfca.ui.main.promptBatteryOptimization
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     val pendingNotifyId = mutableIntStateOf(-1)
@@ -219,9 +219,9 @@ private fun MainContent(
         showTabLabel = preferences.showTabLabel
         onPauseOrDispose { }
     }
-    val notifyDrawerState =
-        remember { androidx.compose.material3.DrawerState(androidx.compose.material3.DrawerValue.Closed) }
-    val notifyScope = rememberCoroutineScope()
+    var notifyActiveFilterCount by remember { mutableIntStateOf(0) }
+    var showNotifyFilterSheet by remember { mutableStateOf(false) }
+    var showNotifyClearDialog by remember { mutableStateOf(false) }
 
     var cleanByTimeTrigger by remember { mutableIntStateOf(0) }
     var cleanPasswordsTrigger by remember { mutableIntStateOf(0) }
@@ -246,7 +246,16 @@ private fun MainContent(
             when (selectedTab) {
                 BottomTab.HOME -> MainTopBar()
                 BottomTab.NOTIFY_HISTORY -> NotifyHistoryTopBar(
-                    onMenuClick = { notifyScope.launch { notifyDrawerState.open() } }
+                    activeFilterCount = notifyActiveFilterCount,
+                    onFilterClick = { showNotifyFilterSheet = true },
+                    onOpenCaptured = { CapturedNotificationsActivity.start(activity) },
+                    onOpenListenerSettings = {
+                        NotificationSettingsNavigator.openNotificationListenerSettings(activity)
+                    },
+                    onOpenSystemSettings = {
+                        NotificationSettingsNavigator.openAppNotificationSettings(activity)
+                    },
+                    onClearClick = { showNotifyClearDialog = true },
                 )
                 BottomTab.CLIPBOARD_HISTORY -> ClipboardHistoryTopBar(
                     onCleanByTime = { cleanByTimeTrigger++ },
@@ -280,11 +289,14 @@ private fun MainContent(
             )
 
             BottomTab.NOTIFY_HISTORY -> NotifyHistoryContent(
-                onBack = { selectedTab = BottomTab.HOME },
                 highlightNotifyId = highlightNotifyId,
-                drawerState = notifyDrawerState,
                 contentPadding = innerPadding,
-                refreshTrigger = refreshTrigger
+                refreshTrigger = refreshTrigger,
+                showFilterSheet = showNotifyFilterSheet,
+                onDismissFilterSheet = { showNotifyFilterSheet = false },
+                showClearDialog = showNotifyClearDialog,
+                onDismissClearDialog = { showNotifyClearDialog = false },
+                onActiveFilterCountChange = { notifyActiveFilterCount = it },
             )
 
             BottomTab.CLIPBOARD_HISTORY -> ClipboardHistoryContent(

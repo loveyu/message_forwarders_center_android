@@ -115,22 +115,13 @@ class CapturedNotificationDbHelper(context: Context) :
     fun query(
         keyword: String? = null,
         status: String? = null,
+        packageName: String? = null,
+        timeRange: TimeRange = TimeRange.ALL,
         limit: Int = 200,
+        offset: Int = 0,
     ): List<CapturedNotificationRecord> {
         val db = readableDatabase
-        val clauses = mutableListOf<String>()
-        val args = mutableListOf<String>()
-        if (!status.isNullOrBlank()) {
-            clauses += "$COL_STATUS = ?"
-            args += status
-        }
-        if (!keyword.isNullOrBlank()) {
-            val pat = "%$keyword%"
-            clauses += "($COL_APP_NAME LIKE ? OR $COL_PACKAGE_NAME LIKE ? OR $COL_TITLE LIKE ? OR $COL_CONTENT LIKE ?)"
-            args += listOf(pat, pat, pat, pat)
-        }
-        val selection = clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
-        val selectionArgs = args.takeIf { it.isNotEmpty() }?.toTypedArray()
+        val (selection, selectionArgs) = buildSelection(keyword, status, packageName, timeRange)
         val cursor =
             db.query(
                 TABLE_NAME,
@@ -140,16 +131,68 @@ class CapturedNotificationDbHelper(context: Context) :
                 null,
                 null,
                 "$COL_POST_TIME DESC",
-                limit.toString(),
+                "$limit OFFSET $offset",
             )
         return cursorToList(cursor)
     }
 
-    fun count(): Int {
+    fun count(
+        keyword: String? = null,
+        status: String? = null,
+        packageName: String? = null,
+        timeRange: TimeRange = TimeRange.ALL,
+    ): Int {
         val db = readableDatabase
-        db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME", null).use { c ->
+        val (selection, selectionArgs) = buildSelection(keyword, status, packageName, timeRange)
+        val whereClause = if (selection.isNullOrEmpty()) "" else " WHERE $selection"
+        db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME$whereClause", selectionArgs).use { c ->
             return if (c.moveToFirst()) c.getInt(0) else 0
         }
+    }
+
+    /**
+     * 获取已记录的去重来源应用列表（packageName -> appName）。
+     */
+    fun getDistinctApps(): List<Pair<String, String>> {
+        val db = readableDatabase
+        val list = mutableListOf<Pair<String, String>>()
+        db.rawQuery(
+                "SELECT $COL_PACKAGE_NAME, MAX($COL_APP_NAME) AS appName FROM $TABLE_NAME GROUP BY $COL_PACKAGE_NAME ORDER BY appName COLLATE NOCASE ASC",
+                null,
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val pkg = c.getString(0)
+                    val name = c.getString(1).takeIf { !it.isNullOrBlank() } ?: pkg
+                    list.add(pkg to name)
+                }
+            }
+        return list
+    }
+
+    /**
+     * 按处理状态聚合统计记录数量（支持附加关键词、包名与时间范围筛选，不包含状态本身筛选）。
+     */
+    fun countByStatus(
+        keyword: String? = null,
+        packageName: String? = null,
+        timeRange: TimeRange = TimeRange.ALL,
+    ): Map<String, Int> {
+        val db = readableDatabase
+        val (selection, selectionArgs) = buildSelection(keyword, null, packageName, timeRange)
+        val whereClause = if (selection.isNullOrEmpty()) "" else " WHERE $selection"
+        val counts = linkedMapOf<String, Int>()
+        db.rawQuery(
+                "SELECT $COL_STATUS, COUNT(*) FROM $TABLE_NAME$whereClause GROUP BY $COL_STATUS",
+                selectionArgs,
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val key = c.getString(0) ?: continue
+                    counts[key] = c.getInt(1)
+                }
+            }
+        return counts
     }
 
     fun deleteById(id: Long): Boolean {
@@ -158,10 +201,75 @@ class CapturedNotificationDbHelper(context: Context) :
         return deleted
     }
 
+    /**
+     * 按 ID 批量删除捕获记录（分批执行 IN 条件）。
+     */
+    fun deleteByIds(ids: Collection<Long>): Int {
+        val uniqueIds = ids.filter { it > 0 }.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val db = writableDatabase
+        var totalDeleted = 0
+        uniqueIds.chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            totalDeleted += db.delete(TABLE_NAME, "$COL_ID IN ($placeholders)", args)
+        }
+        if (totalDeleted > 0) _changeVersion.value += 1
+        return totalDeleted
+    }
+
     fun deleteAll(): Int {
         val deleted = writableDatabase.delete(TABLE_NAME, null, null)
         if (deleted > 0) _changeVersion.value += 1
         return deleted
+    }
+
+    fun deleteFiltered(
+        keyword: String? = null,
+        status: String? = null,
+        packageName: String? = null,
+        timeRange: TimeRange = TimeRange.ALL,
+    ): Int {
+        val (selection, selectionArgs) = buildSelection(keyword, status, packageName, timeRange)
+        val deleted =
+            if (selection.isNullOrEmpty()) {
+                writableDatabase.delete(TABLE_NAME, null, null)
+            } else {
+                writableDatabase.delete(TABLE_NAME, selection, selectionArgs)
+            }
+        if (deleted > 0) _changeVersion.value += 1
+        return deleted
+    }
+
+    private fun buildSelection(
+        keyword: String?,
+        status: String?,
+        packageName: String?,
+        timeRange: TimeRange,
+    ): Pair<String?, Array<String>?> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (!status.isNullOrBlank()) {
+            clauses += "$COL_STATUS = ?"
+            args += status
+        }
+        if (!packageName.isNullOrBlank()) {
+            clauses += "$COL_PACKAGE_NAME = ?"
+            args += packageName
+        }
+        if (!keyword.isNullOrBlank()) {
+            val pat = "%$keyword%"
+            clauses += "($COL_APP_NAME LIKE ? OR $COL_PACKAGE_NAME LIKE ? OR $COL_TITLE LIKE ? OR $COL_CONTENT LIKE ?)"
+            args += listOf(pat, pat, pat, pat)
+        }
+        val cutoff = timeRange.effectiveCutoff()
+        if (cutoff > 0) {
+            clauses += "$COL_POST_TIME >= ?"
+            args += cutoff.toString()
+        }
+        val selection = clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
+        val selectionArgs = args.takeIf { it.isNotEmpty() }?.toTypedArray()
+        return selection to selectionArgs
     }
 
     private fun cursorToList(cursor: Cursor): List<CapturedNotificationRecord> {

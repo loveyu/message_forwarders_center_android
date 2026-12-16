@@ -1,66 +1,47 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package info.loveyu.mfca.ui.notification
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 
-@Composable
-fun NotifySearchBar(keyword: String, onKeywordChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = keyword,
-        onValueChange = onKeywordChange,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .height(48.dp),
-        placeholder = {
-            Text("搜索标题、内容...", style = MaterialTheme.typography.bodyMedium)
-        },
-        leadingIcon = {
-            Icon(
-                Icons.Default.Search,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp)
-            )
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        textStyle = MaterialTheme.typography.bodyLarge,
-    )
-}
-
 /**
- * Floating search bar with FAB trigger.
- * Shows a FAB in the bottom-end; tapping it reveals a bottom search input with animation.
- * @param visible Whether the search bar is currently shown.
- * @param keyword Current search keyword.
- * @param onKeywordChange Callback when keyword changes.
- * @param onRequestShow Callback to request showing the search bar.
- * @param onRequestHide Callback to request hiding the search bar.
+ * 悬浮搜索栏与触发 FAB（供推送通知、捕获通知与剪贴板历史共用）。
  */
 @Composable
 fun FloatingSearchBar(
@@ -69,137 +50,169 @@ fun FloatingSearchBar(
     onKeywordChange: (String) -> Unit,
     onRequestShow: () -> Unit,
     onRequestHide: () -> Unit,
-    placeholder: String = "搜索..."
+    placeholder: String = "搜索...",
 ) {
     val focusRequester = remember { FocusRequester() }
 
-    // FAB - hidden when search bar is visible
-    AnimatedVisibility(
-        visible = !visible,
-        exit = androidx.compose.animation.fadeOut()
-    ) {
+    AnimatedVisibility(visible = !visible, exit = fadeOut()) {
         FloatingActionButton(
             onClick = onRequestShow,
             containerColor = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.padding(end = 4.dp, bottom = 4.dp)
+            modifier = Modifier.padding(end = 4.dp, bottom = 4.dp),
         ) {
             Icon(
                 Icons.Default.Search,
                 contentDescription = "搜索",
-                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
     }
 
-    // Search bar at bottom
     AnimatedVisibility(
         visible = visible,
         enter = slideInVertically(initialOffsetY = { it }),
-        exit = slideOutVertically(targetOffsetY = { it })
+        exit = slideOutVertically(targetOffsetY = { it }),
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             shape = RoundedCornerShape(12.dp),
             shadowElevation = 4.dp,
-            tonalElevation = 2.dp
+            tonalElevation = 2.dp,
         ) {
             OutlinedTextField(
                 value = keyword,
                 onValueChange = onKeywordChange,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .focusRequester(focusRequester),
-                placeholder = {
-                    Text(placeholder, style = MaterialTheme.typography.bodyMedium)
-                },
+                modifier = Modifier.fillMaxWidth().height(52.dp).focusRequester(focusRequester),
+                placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
                 leadingIcon = {
                     Icon(
                         Icons.Default.Search,
                         contentDescription = null,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp),
                     )
                 },
                 trailingIcon = {
                     Surface(
                         onClick = onRequestHide,
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "关闭搜索",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            modifier = Modifier.padding(2.dp).size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
-                textStyle = MaterialTheme.typography.bodyLarge
+                textStyle = MaterialTheme.typography.bodyLarge,
             )
         }
     }
 
-    // Auto-focus when shown
-    androidx.compose.runtime.LaunchedEffect(visible) {
+    LaunchedEffect(visible) {
         if (visible) {
             focusRequester.requestFocus()
         }
     }
 }
 
-@Composable
-fun TimeRangeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    androidx.compose.material3.FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.bodySmall) },
-        modifier = Modifier.height(32.dp)
-    )
-}
+/**
+ * 已激活筛选条件项。
+ */
+internal data class ActiveFilterItem(
+    val key: String,
+    val label: String,
+    val onRemove: () -> Unit,
+)
 
+/**
+ * 列表顶部紧凑的已选筛选条，仅在存在筛选或搜索条件时展示。
+ */
 @Composable
-fun FilterOptionList(
-    options: List<String>,
-    selected: String?,
-    onSelect: (String?) -> Unit
+internal fun ActiveFilterBar(
+    items: List<ActiveFilterItem>,
+    totalCount: Int,
+    onResetAll: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        FilterOptionItem(label = "全部", isSelected = selected == null) { onSelect(null) }
-        options.forEach { option ->
-            FilterOptionItem(
-                label = option,
-                isSelected = selected == option
-            ) { onSelect(option) }
+    if (items.isEmpty()) return
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "共 $totalCount 条匹配记录",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = onResetAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp),
+                ) {
+                    Text("重置", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(items, key = { it.key }) { item ->
+                    InputChip(
+                        selected = true,
+                        onClick = item.onRemove,
+                        label = { Text(item.label, style = MaterialTheme.typography.labelSmall) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "清除",
+                                modifier = Modifier.size(14.dp),
+                            )
+                        },
+                        modifier = Modifier.height(30.dp),
+                    )
+                }
+            }
         }
     }
 }
 
+/**
+ * 筛选弹窗中的分组标题 + 流式 Chip 选项组。
+ */
 @Composable
-fun FilterOptionItem(label: String, isSelected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+internal fun <T> FilterChipSection(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { (value, label) ->
+                FilterChip(
+                    selected = selected == value,
+                    onClick = { onSelect(value) },
+                    label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                )
+            }
+        }
     }
-}
-
-@Composable
-fun FilterIndicatorChip(label: String, onClear: () -> Unit) {
-    AssistChip(
-        onClick = onClear,
-        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-        modifier = Modifier.height(28.dp)
-    )
 }

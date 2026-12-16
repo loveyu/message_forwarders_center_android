@@ -15,7 +15,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk  # 安装 APK
 
 ## 必守规则
 
-1. **提交前**：`spotlessApply` → `assembleDebug` → `testDebugUnitTest` 全部通过
+1. **提交前**：`spotlessApply` → `assembleDebug` → `testDebugUnitTest` 全部通过（涉及 `web/` 变更时额外通过 `pnpm --dir web lint && pnpm --dir web build`）
 2. **涉及 Schema 修改**：额外执行 `generateConfigDoc`
 3. **涉及 UI/功能变更**：额外用 `adb install` 实机验证，确认无崩溃
 4. **禁止**提交 ktlint/ktfmt 违规或测试失败的代码

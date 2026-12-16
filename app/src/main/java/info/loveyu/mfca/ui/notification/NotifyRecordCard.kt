@@ -1,6 +1,6 @@
 @file:OptIn(
     androidx.compose.foundation.ExperimentalFoundationApi::class,
-    androidx.compose.material3.ExperimentalMaterial3Api::class
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
 )
 
 package info.loveyu.mfca.ui.notification
@@ -23,8 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -52,22 +54,25 @@ import info.loveyu.mfca.ui.component.formatRelativeTime
 import info.loveyu.mfca.util.cache.IconCacheManager
 
 @Composable
-fun NotifyRecordCard(
+internal fun NotifyRecordCard(
     record: NotifyRecord,
     urls: List<String>,
     isHighlighted: Boolean,
     onClick: () -> Unit,
     onCopy: () -> Unit,
     onOpenLink: () -> Unit,
-    onDelete: () -> Unit
+    onFilterByRule: ((String) -> Unit)? = null,
+    onFilterByOutput: ((String) -> Unit)? = null,
+    onDelete: () -> Unit,
 ) {
     val targetColor =
         if (isHighlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-    val animatedColor by animateColorAsState(
-        targetValue = targetColor,
-        animationSpec = tween(durationMillis = 500),
-        label = "highlight"
-    )
+    val animatedColor by
+        animateColorAsState(
+            targetValue = targetColor,
+            animationSpec = tween(durationMillis = 500),
+            label = "highlight",
+        )
     var showMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
@@ -79,48 +84,58 @@ fun NotifyRecordCard(
         }
     }
 
+    val metaText =
+        remember(record.outputName, record.sourceRule) {
+            listOfNotNull(
+                    record.outputName.takeIf { it.isNotBlank() },
+                    record.sourceRule?.takeIf { it.isNotBlank() },
+                )
+                .joinToString(" · ")
+        }
+
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = { showMenu = true }
-            ),
-        colors = CardDefaults.cardColors(containerColor = animatedColor)
+        modifier =
+            Modifier.fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { showMenu = true },
+                ),
+        colors = CardDefaults.cardColors(containerColor = animatedColor),
     ) {
         Box {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (iconBitmap != null) {
                     Image(
                         bitmap = iconBitmap!!.asImageBitmap(),
                         contentDescription = null,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
                     )
                 } else {
                     Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                RoundedCornerShape(8.dp)
-                            ),
-                        contentAlignment = Alignment.Center
+                        modifier =
+                            Modifier.size(40.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant,
+                                    RoundedCornerShape(8.dp),
+                                ),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Default.Search,
+                            Icons.Default.Notifications,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = record.title,
@@ -128,7 +143,7 @@ fun NotifyRecordCard(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (urls.isNotEmpty()) {
@@ -136,13 +151,13 @@ fun NotifyRecordCard(
                                     Icons.Default.Link,
                                     contentDescription = if (urls.size == 1) "链接" else "${urls.size}个链接",
                                     modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (urls.size > 1) {
                                     Text(
                                         text = "${urls.size}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -150,49 +165,100 @@ fun NotifyRecordCard(
                                 text = formatRelativeTime(record.createdAt),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp)
+                                modifier = Modifier.padding(start = 6.dp),
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = record.content,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (record.content.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = record.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (metaText.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = metaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
             DropdownMenu(
                 expanded = showMenu,
-                onDismissRequest = { showMenu = false }
+                onDismissRequest = { showMenu = false },
             ) {
                 DropdownMenuItem(
                     text = { Text("复制内容") },
-                    onClick = { showMenu = false; onCopy() },
+                    onClick = {
+                        showMenu = false
+                        onCopy()
+                    },
                     leadingIcon = {
                         Icon(
                             Icons.Default.ContentCopy,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(18.dp),
                         )
-                    }
+                    },
                 )
                 if (urls.isNotEmpty()) {
                     DropdownMenuItem(
                         text = {
                             Text(if (urls.size == 1) "打开链接" else "打开链接 (${urls.size})")
                         },
-                        onClick = { showMenu = false; onOpenLink() },
+                        onClick = {
+                            showMenu = false
+                            onOpenLink()
+                        },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.Link,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(18.dp),
                             )
-                        }
+                        },
+                    )
+                }
+                val rule = record.sourceRule?.takeIf { it.isNotBlank() }
+                if (rule != null && onFilterByRule != null) {
+                    DropdownMenuItem(
+                        text = { Text("只看此规则") },
+                        onClick = {
+                            showMenu = false
+                            onFilterByRule(rule)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.FilterList,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                    )
+                }
+                if (record.outputName.isNotBlank() && onFilterByOutput != null) {
+                    DropdownMenuItem(
+                        text = { Text("只看此输出") },
+                        onClick = {
+                            showMenu = false
+                            onFilterByOutput(record.outputName)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.FilterList,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
                     )
                 }
                 DropdownMenuItem(
@@ -206,9 +272,9 @@ fun NotifyRecordCard(
                             Icons.Default.Delete,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.error
+                            tint = MaterialTheme.colorScheme.error,
                         )
-                    }
+                    },
                 )
             }
 
@@ -218,14 +284,18 @@ fun NotifyRecordCard(
                     title = { Text("删除通知") },
                     text = { Text("确定要删除这条通知记录吗？") },
                     confirmButton = {
-                        TextButton(onClick = {
-                            showDeleteDialog = false
-                            onDelete()
-                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        TextButton(
+                            onClick = {
+                                showDeleteDialog = false
+                                onDelete()
+                            },
+                        ) {
+                            Text("删除", color = MaterialTheme.colorScheme.error)
+                        }
                     },
                     dismissButton = {
                         TextButton(onClick = { showDeleteDialog = false }) { Text("取消") }
-                    }
+                    },
                 )
             }
         }

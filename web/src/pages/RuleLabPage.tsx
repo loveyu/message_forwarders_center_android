@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useLocation } from "react-router"
 import {
   Alert,
   App as AntdApp,
@@ -20,13 +21,22 @@ import { CodeEditor } from "@/components/CodeEditor"
 import { debugApi } from "@/core/api/endpoints"
 import type { InjectTraceData, NetworkData } from "@/core/api/types"
 
+interface RuleLabLocationState {
+  source?: string
+  data?: string
+}
+
 export default function RuleLabPage() {
   const { message } = AntdApp.useApp()
+  const location = useLocation()
+  const initialState = (location.state as RuleLabLocationState | null) ?? null
 
   // 消息注入参数
-  const [source, setSource] = useState("http_in")
+  const [source, setSource] = useState(initialState?.source || "http_in")
   const [ruleName, setRuleName] = useState("")
-  const [payloadText, setPayloadText] = useState('{\n  "title": "测试消息",\n  "level": "info"\n}')
+  const [payloadText, setPayloadText] = useState(
+    initialState?.data || '{\n  "title": "测试消息",\n  "level": "info"\n}',
+  )
   const [headersText, setHeadersText] = useState("{}")
   const [dryRun, setDryRun] = useState(true)
   const [executeCalls, setExecuteCalls] = useState(false)

@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.util.Calendar
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -256,7 +257,26 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun deleteById(id: Long): Boolean {
         val db = writableDatabase
-        return db.delete(TABLE_NAME, "$COL_ID = ?", arrayOf(id.toString())) > 0
+        val deleted = db.delete(TABLE_NAME, "$COL_ID = ?", arrayOf(id.toString())) > 0
+        if (deleted) _changeVersion.value += 1
+        return deleted
+    }
+
+    /**
+     * 按 ID 批量删除记录（分批执行 IN 条件）
+     */
+    fun deleteByIds(ids: Collection<Long>): Int {
+        val uniqueIds = ids.filter { it > 0 }.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val db = writableDatabase
+        var totalDeleted = 0
+        uniqueIds.chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            totalDeleted += db.delete(TABLE_NAME, "$COL_ID IN ($placeholders)", args)
+        }
+        if (totalDeleted > 0) _changeVersion.value += 1
+        return totalDeleted
     }
 
     /**
@@ -264,7 +284,9 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun deleteAll(): Int {
         val db = writableDatabase
-        return db.delete(TABLE_NAME, null, null)
+        val deleted = db.delete(TABLE_NAME, null, null)
+        if (deleted > 0) _changeVersion.value += 1
+        return deleted
     }
 
     /**
@@ -279,11 +301,13 @@ class NotifyHistoryDbHelper(context: Context) :
         val db = writableDatabase
         val selection = buildSelection(keyword, sourceRule, outputName, timeRange)
         val selectionArgs = buildSelectionArgs(keyword, sourceRule, outputName, timeRange)
-        return if (selection.isNullOrEmpty()) {
+        val deleted = if (selection.isNullOrEmpty()) {
             db.delete(TABLE_NAME, null, null)
         } else {
             db.delete(TABLE_NAME, selection, selectionArgs)
         }
+        if (deleted > 0) _changeVersion.value += 1
+        return deleted
     }
 
     /**
@@ -397,15 +421,20 @@ class NotifyHistoryDbHelper(context: Context) :
 /**
  * 时间范围筛选
  */
-enum class TimeRange(val cutoff: Long) {
-    ALL(0),
-    TODAY(0),  // 动态计算
-    WEEK(0),   // 动态计算
-    MONTH(0);  // 动态计算
+enum class TimeRange(val label: String) {
+    ALL("全部"),
+    TODAY("今天"),
+    WEEK("近7天"),
+    MONTH("近30天");
 
     companion object {
         fun todayCutoff(): Long {
-            return System.currentTimeMillis() - (System.currentTimeMillis() % 86400000L)
+            return Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
         }
 
         fun weekCutoff(): Long {
@@ -414,11 +443,6 @@ enum class TimeRange(val cutoff: Long) {
 
         fun monthCutoff(): Long {
             return System.currentTimeMillis() - 30 * 86400000L
-        }
-
-        fun fromCutoff(cutoff: Long): TimeRange = when (cutoff) {
-            0L -> ALL
-            else -> ALL // 用于动态 cutoff
         }
     }
 

@@ -359,3 +359,74 @@ export interface LogFileContentData {
   hasMoreAfter: boolean
   content: string
 }
+
+export type NotificationTimeRange = "all" | "today" | "week" | "month"
+
+export type CapturedNotificationStatus = "forwarded" | "ignored" | "deduped" | "dropped"
+
+export interface NotifyHistoryItem {
+  id: number
+  notifyId: number
+  title: string
+  content: string
+  rawData: string | null
+  outputName: string
+  channel: string
+  tag: string | null
+  group: string | null
+  iconUrl: string | null
+  sourceRule: string | null
+  sourceInput: string | null
+  popup: boolean
+  persistent: boolean
+  createdAt: number
+}
+
+export interface NotifyHistoryData {
+  total: number
+  matched: number
+  limit: number
+  offset: number
+  filters: {
+    sourceRules: string[]
+    outputNames: string[]
+  }
+  items: NotifyHistoryItem[]
+}
+
+export interface CapturedAppOption {
+  packageName: string
+  appName: string
+}
+
+export interface CapturedNotificationItem {
+  id: number
+  uniqueId: string
+  notifyId: number
+  packageName: string
+  appName: string
+  title: string
+  content: string
+  iconMd5: string | null
+  status: CapturedNotificationStatus | string
+  postTime: number
+}
+
+export interface CapturedNotificationsData {
+  total: number
+  matched: number
+  limit: number
+  offset: number
+  hasNotificationAccess: boolean
+  listenerConnected: boolean
+  statusCounts: Record<CapturedNotificationStatus, number>
+  filters: {
+    apps: CapturedAppOption[]
+  }
+  items: CapturedNotificationItem[]
+}
+
+export interface NotificationDeleteResult {
+  mode: "ids" | "filtered"
+  deletedCount: number
+}

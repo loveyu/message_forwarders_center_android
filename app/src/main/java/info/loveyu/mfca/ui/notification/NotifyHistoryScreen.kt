@@ -8,21 +8,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DrawerState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,11 +29,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import info.loveyu.mfca.R
-import info.loveyu.mfca.ui.notification.NotifyDetailActivity
 import info.loveyu.mfca.notification.NotifyHistoryDbHelper
 import info.loveyu.mfca.notification.NotifyHistoryDbHelper.Companion.changeVersion
 import info.loveyu.mfca.notification.NotifyRecord
@@ -54,53 +43,69 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 @OptIn(FlowPreview::class)
 @Composable
 fun NotifyHistoryContent(
-    onBack: () -> Unit,
     highlightNotifyId: Int? = null,
-    drawerState: DrawerState,
     contentPadding: PaddingValues = PaddingValues(),
-    refreshTrigger: Int = 0
+    refreshTrigger: Int = 0,
+    showFilterSheet: Boolean = false,
+    onDismissFilterSheet: () -> Unit = {},
+    showClearDialog: Boolean = false,
+    onDismissClearDialog: () -> Unit = {},
+    onActiveFilterCountChange: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     var records by remember { mutableStateOf<List<NotifyRecord>>(emptyList()) }
-    var selectedTab by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
-    var totalCount by remember { mutableStateOf(0) }
+    var totalCount by remember { mutableIntStateOf(0) }
     var searchKeyword by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
     var selectedSourceRule by remember { mutableStateOf<String?>(null) }
     var selectedOutputName by remember { mutableStateOf<String?>(null) }
     var selectedTimeRange by remember { mutableStateOf(TimeRange.ALL) }
     var sourceRuleOptions by remember { mutableStateOf<List<String>>(emptyList()) }
     var outputNameOptions by remember { mutableStateOf<List<String>>(emptyList()) }
     var highlightId by remember { mutableStateOf<Long?>(null) }
-    var showTimeFilter by remember { mutableStateOf(false) }
-    var showClearConfirmDialog by remember { mutableStateOf(false) }
     var linkPickerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val dbHelper = remember { NotifyHistoryDbHelper(context) }
 
+    val activeFilterCount =
+        (if (selectedSourceRule != null) 1 else 0) +
+            (if (selectedOutputName != null) 1 else 0) +
+            (if (selectedTimeRange != TimeRange.ALL) 1 else 0)
+    val hasAnyFilterOrSearch = activeFilterCount > 0 || searchKeyword.isNotBlank()
+
+    LaunchedEffect(activeFilterCount) { onActiveFilterCountChange(activeFilterCount) }
+
     fun loadRecords() {
+        val kw = searchKeyword.ifBlank { null }
+        val rule = selectedSourceRule
+        val output = selectedOutputName
+        val range = selectedTimeRange
         scope.launch(Dispatchers.IO) {
-            val result = dbHelper.query(
-                keyword = searchKeyword.ifBlank { null },
-                sourceRule = selectedSourceRule,
-                outputName = selectedOutputName,
-                timeRange = selectedTimeRange,
-                limit = 200
-            )
-            val count = dbHelper.count(
-                keyword = searchKeyword.ifBlank { null },
-                sourceRule = selectedSourceRule,
-                outputName = selectedOutputName,
-                timeRange = selectedTimeRange
-            )
+            val result =
+                dbHelper.query(
+                    keyword = kw,
+                    sourceRule = rule,
+                    outputName = output,
+                    timeRange = range,
+                    limit = 200,
+                )
+            val count =
+                dbHelper.count(
+                    keyword = kw,
+                    sourceRule = rule,
+                    outputName = output,
+                    timeRange = range,
+                )
             val rules = dbHelper.getDistinctSourceRules()
             val outputs = dbHelper.getDistinctOutputNames()
             launch(Dispatchers.Main) {
@@ -113,140 +118,178 @@ fun NotifyHistoryContent(
         }
     }
 
-    LaunchedEffect(Unit) { loadRecords() }
+    LaunchedEffect(selectedSourceRule, selectedOutputName, selectedTimeRange) { loadRecords() }
     val dbVersion by changeVersion.collectAsState()
     LaunchedEffect(dbVersion) { if (dbVersion > 0) loadRecords() }
-    LifecycleResumeEffect(Unit) { loadRecords(); onPauseOrDispose { } }
+    LifecycleResumeEffect(Unit) {
+        loadRecords()
+        onPauseOrDispose {}
+    }
     LaunchedEffect(Unit) {
         snapshotFlow { searchKeyword }
-            .debounce(300).distinctUntilChanged().collect { loadRecords() }
+            .drop(1)
+            .debounce(300)
+            .distinctUntilChanged()
+            .collect { loadRecords() }
     }
     LaunchedEffect(highlightNotifyId) {
         if (highlightNotifyId != null) {
             val position = dbHelper.getPositionByNotifyId(highlightNotifyId)
             if (position >= 0) {
-                delay(300); listState.animateScrollToItem(position)
+                delay(300)
+                listState.animateScrollToItem(position)
                 val record = dbHelper.queryByNotifyId(highlightNotifyId)
-                if (record != null) { highlightId = record.id; delay(2000); highlightId = null }
+                if (record != null) {
+                    highlightId = record.id
+                    delay(2000)
+                    highlightId = null
+                }
             }
         }
     }
     LaunchedEffect(refreshTrigger) {
-        if (refreshTrigger > 0) { listState.scrollToItem(0); loadRecords() }
+        if (refreshTrigger > 0) {
+            listState.scrollToItem(0)
+            loadRecords()
+        }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = true,
-        drawerContent = {
-            FilterDrawerContent(
-                sourceRuleOptions = sourceRuleOptions,
-                selectedSourceRule = selectedSourceRule,
-                onSourceRuleSelect = { selectedSourceRule = it; loadRecords() },
-                outputNameOptions = outputNameOptions,
-                selectedOutputName = selectedOutputName,
-                onOutputNameSelect = { selectedOutputName = it; loadRecords() },
-                selectedTimeRange = selectedTimeRange,
-                onTimeRangeSelect = { selectedTimeRange = it; loadRecords() },
-                showTimeFilter = showTimeFilter,
-                onToggleTimeFilter = { showTimeFilter = it },
-                onClear = { showClearConfirmDialog = true },
-            )
-        },
-    ) {
-        Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text(stringResource(R.string.notify_tab_pushed)) },
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text(stringResource(R.string.notify_tab_captured)) },
+    val activeFilterItems =
+        remember(searchKeyword, selectedTimeRange, selectedSourceRule, selectedOutputName) {
+            buildList {
+                if (searchKeyword.isNotBlank()) {
+                    add(
+                        ActiveFilterItem("kw", "搜索: $searchKeyword") {
+                            searchKeyword = ""
+                            showSearchBar = false
+                        },
                     )
                 }
-                if (selectedTab == 1) {
-                    CapturedNotificationTab()
-                } else {
-                if (searchKeyword.isNotBlank() && totalCount > 0) {
-                    Text(
-                        text = "共 $totalCount 条记录",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                if (selectedTimeRange != TimeRange.ALL) {
+                    add(
+                        ActiveFilterItem("time", selectedTimeRange.label) {
+                            selectedTimeRange = TimeRange.ALL
+                        },
                     )
                 }
-                if (isLoading) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) { CircularProgressIndicator() }
-                } else if (records.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "暂无通知记录",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        itemsIndexed(
-                            items = records,
-                            key = { _, record -> record.id }
-                        ) { _, record ->
-                            val isHighlighted = record.id == highlightId
-                            val urls = remember(record.content) {
-                                extractUrls(record.content)
-                            }
-                            NotifyRecordCard(
-                                record = record,
-                                urls = urls,
-                                isHighlighted = isHighlighted,
-                                onCopy = {
-                                    val clipboard =
-                                        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("通知内容", record.content)
-                                    )
-                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                                },
-                                onClick = {
-                                    NotifyDetailActivity.start(context, record.id)
-                                },
-                                onOpenLink = {
-                                    if (urls.isEmpty()) {
-                                        NotifyDetailActivity.start(context, record.id)
-                                    } else if (urls.size == 1) {
-                                        openUrl(context, urls.first())
-                                    } else {
-                                        linkPickerUrls = urls
-                                    }
-                                },
-                                onDelete = {
-                                    scope.launch(Dispatchers.IO) {
-                                        dbHelper.deleteById(record.id)
-                                        loadRecords()
-                                    }
-                                },
-                            )
-                        }
-                    }
+                selectedSourceRule?.let { rule ->
+                    add(
+                        ActiveFilterItem("rule", "规则: $rule") {
+                            selectedSourceRule = null
+                        },
+                    )
                 }
+                selectedOutputName?.let { output ->
+                    add(
+                        ActiveFilterItem("output", "输出: $output") {
+                            selectedOutputName = null
+                        },
+                    )
                 }
             }
         }
+
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            ActiveFilterBar(
+                items = activeFilterItems,
+                totalCount = totalCount,
+                onResetAll = {
+                    searchKeyword = ""
+                    showSearchBar = false
+                    selectedTimeRange = TimeRange.ALL
+                    selectedSourceRule = null
+                    selectedOutputName = null
+                },
+            )
+
+            if (isLoading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (records.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (hasAnyFilterOrSearch) "没有符合条件的通知记录" else "暂无通知记录",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 84.dp),
+                ) {
+                    itemsIndexed(items = records, key = { _, record -> record.id }) { _, record ->
+                        val isHighlighted = record.id == highlightId
+                        val urls = remember(record.content) { extractUrls(record.content) }
+                        NotifyRecordCard(
+                            record = record,
+                            urls = urls,
+                            isHighlighted = isHighlighted,
+                            onCopy = {
+                                val clipboard =
+                                    context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("通知内容", record.content))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            },
+                            onClick = { NotifyDetailActivity.start(context, record.id) },
+                            onOpenLink = {
+                                if (urls.isEmpty()) {
+                                    NotifyDetailActivity.start(context, record.id)
+                                } else if (urls.size == 1) {
+                                    openUrl(context, urls.first())
+                                } else {
+                                    linkPickerUrls = urls
+                                }
+                            },
+                            onFilterByRule = { selectedSourceRule = it },
+                            onFilterByOutput = { selectedOutputName = it },
+                            onDelete = {
+                                scope.launch(Dispatchers.IO) { dbHelper.deleteById(record.id) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
+        ) {
+            FloatingSearchBar(
+                visible = showSearchBar,
+                keyword = searchKeyword,
+                onKeywordChange = { searchKeyword = it },
+                onRequestShow = { showSearchBar = true },
+                onRequestHide = {
+                    showSearchBar = false
+                    searchKeyword = ""
+                },
+                placeholder = "搜索标题、内容...",
+            )
+        }
+    }
+
+    if (showFilterSheet) {
+        NotifyFilterBottomSheet(
+            sourceRuleOptions = sourceRuleOptions,
+            selectedSourceRule = selectedSourceRule,
+            onSourceRuleSelect = { selectedSourceRule = it },
+            outputNameOptions = outputNameOptions,
+            selectedOutputName = selectedOutputName,
+            onOutputNameSelect = { selectedOutputName = it },
+            selectedTimeRange = selectedTimeRange,
+            onTimeRangeSelect = { selectedTimeRange = it },
+            onReset = {
+                selectedTimeRange = TimeRange.ALL
+                selectedSourceRule = null
+                selectedOutputName = null
+            },
+            onDismiss = onDismissFilterSheet,
+        )
     }
 
     if (linkPickerUrls.isNotEmpty()) {
@@ -256,27 +299,33 @@ fun NotifyHistoryContent(
                 linkPickerUrls = emptyList()
                 openUrl(context, url)
             },
-            onDismiss = { linkPickerUrls = emptyList() }
+            onDismiss = { linkPickerUrls = emptyList() },
         )
     }
 
-    if (showClearConfirmDialog) {
+    if (showClearDialog) {
         ClearNotifyHistoryDialog(
+            hasActiveFilter = hasAnyFilterOrSearch,
+            count = totalCount,
             onConfirm = {
+                val kw = searchKeyword.ifBlank { null }
+                val rule = selectedSourceRule
+                val output = selectedOutputName
+                val range = selectedTimeRange
                 scope.launch(Dispatchers.IO) {
                     dbHelper.deleteFiltered(
-                        keyword = searchKeyword.ifBlank { null },
-                        sourceRule = selectedSourceRule,
-                        outputName = selectedOutputName,
-                        timeRange = selectedTimeRange
+                        keyword = kw,
+                        sourceRule = rule,
+                        outputName = output,
+                        timeRange = range,
                     )
                     launch(Dispatchers.Main) {
-                        showClearConfirmDialog = false
+                        onDismissClearDialog()
                         loadRecords()
                     }
                 }
             },
-            onDismiss = { showClearConfirmDialog = false }
+            onDismiss = onDismissClearDialog,
         )
     }
 }

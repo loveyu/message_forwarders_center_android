@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from "react-router"
 import {
   ApiOutlined,
   AppstoreOutlined,
+  BellOutlined,
   BugOutlined,
   ClockCircleOutlined,
   DashboardOutlined,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/components", icon: <AppstoreOutlined />, label: "组件状态" },
   { key: "/plugins", icon: <ApiOutlined />, label: "插件状态" },
+  { key: "/notifications", icon: <BellOutlined />, label: "通知数据" },
   { key: "/logs", icon: <UnorderedListOutlined />, label: "日志与文件" },
   { key: "/config", icon: <FileTextOutlined />, label: "配置与备份" },
   { key: "/rule-lab", icon: <BugOutlined />, label: "规则调试台" },

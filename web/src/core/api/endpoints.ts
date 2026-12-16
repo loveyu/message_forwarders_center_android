@@ -1,6 +1,8 @@
 import { debugRequest } from "./client"
 import type {
   BackupsData,
+  CapturedNotificationStatus,
+  CapturedNotificationsData,
   ComponentsData,
   ConfigApplyData,
   ConfigGetData,
@@ -12,6 +14,9 @@ import type {
   LogsData,
   M2mData,
   NetworkData,
+  NotificationDeleteResult,
+  NotificationTimeRange,
+  NotifyHistoryData,
   PluginsData,
   ScreenshotData,
   ScreenshotSize,
@@ -140,4 +145,55 @@ export const debugApi = {
         body: { id },
       },
     ),
+
+  getNotifyHistory: (params?: {
+    q?: string
+    sourceRule?: string
+    outputName?: string
+    timeRange?: NotificationTimeRange
+    limit?: number
+    offset?: number
+  }) => debugRequest<NotifyHistoryData>("/api/debug/notifications/history", { query: params }),
+
+  deleteNotifyHistory: (
+    params:
+      | { id?: number; ids?: number[] }
+      | {
+          mode: "filtered"
+          q?: string
+          sourceRule?: string
+          outputName?: string
+          timeRange?: NotificationTimeRange
+        },
+  ) =>
+    debugRequest<NotificationDeleteResult>("/api/debug/notifications/history/delete", {
+      method: "POST",
+      body: params,
+    }),
+
+  getCapturedNotifications: (params?: {
+    q?: string
+    status?: CapturedNotificationStatus
+    packageName?: string
+    timeRange?: NotificationTimeRange
+    limit?: number
+    offset?: number
+  }) =>
+    debugRequest<CapturedNotificationsData>("/api/debug/notifications/captured", { query: params }),
+
+  deleteCapturedNotifications: (
+    params:
+      | { id?: number; ids?: number[] }
+      | {
+          mode: "filtered"
+          q?: string
+          status?: CapturedNotificationStatus
+          packageName?: string
+          timeRange?: NotificationTimeRange
+        },
+  ) =>
+    debugRequest<NotificationDeleteResult>("/api/debug/notifications/captured/delete", {
+      method: "POST",
+      body: params,
+    }),
 }
