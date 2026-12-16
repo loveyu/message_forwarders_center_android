@@ -1,9 +1,18 @@
-import { useMemo } from "react"
-import CodeMirror from "@uiw/react-codemirror"
+import { useMemo, useState, type ReactNode } from "react"
+import { App as AntdApp, Button, Tooltip } from "antd"
+import {
+  AlignLeftOutlined,
+  CheckOutlined,
+  CompressOutlined,
+  CopyOutlined,
+  MenuUnfoldOutlined,
+} from "@ant-design/icons"
+import CodeMirror, { EditorView, type Extension } from "@uiw/react-codemirror"
 import { yaml } from "@codemirror/lang-yaml"
 import { json } from "@codemirror/lang-json"
 import { oneDark } from "@codemirror/theme-one-dark"
 import { useAppStore } from "@/core/store/app"
+import { copyCodeText, tryParseJson } from "./codeFormatters"
 
 interface CodeEditorProps {
   value: string
@@ -12,9 +21,29 @@ interface CodeEditorProps {
   height?: string
   readOnly?: boolean
   placeholder?: string
+  /** 是否显示顶部工具栏（语言标签、强制换行、JSON 格式化/压缩、复制）。 */
+  showToolbar?: boolean
+  /** 工具栏左侧自定义标题。 */
+  title?: ReactNode
+  /** 是否默认开启强制自动换行，默认 false（编辑配置时保持行对齐，可一键切换）。 */
+  defaultWrap?: boolean
 }
 
-/** CodeMirror 6 轻量封装，自动跟随全局亮暗主题。 */
+function buildEditorWrapTheme(wordWrap: boolean): Extension {
+  return EditorView.theme({
+    "&.cm-focused": {
+      outline: "none",
+    },
+    ".cm-line": wordWrap
+      ? {
+          overflowWrap: "anywhere",
+          wordBreak: "break-all",
+        }
+      : {},
+  })
+}
+
+/** CodeMirror 6 轻量封装，自动跟随全局亮暗主题，支持强制换行与 JSON 格式化工具栏。 */
 export function CodeEditor({
   value,
   onChange,
@@ -22,12 +51,111 @@ export function CodeEditor({
   height = "460px",
   readOnly = false,
   placeholder,
+  showToolbar = false,
+  title,
+  defaultWrap = false,
 }: CodeEditorProps) {
+  const { message } = AntdApp.useApp()
   const resolvedTheme = useAppStore((s) => s.resolvedTheme)
-  const extensions = useMemo(() => [language === "yaml" ? yaml() : json()], [language])
+  const [wordWrap, setWordWrap] = useState(defaultWrap)
+  const [copied, setCopied] = useState(false)
+
+  const extensions = useMemo(() => {
+    const exts: Extension[] = [
+      language === "yaml" ? yaml() : json(),
+      buildEditorWrapTheme(wordWrap),
+    ]
+    if (wordWrap) {
+      exts.push(EditorView.lineWrapping)
+    }
+    return exts
+  }, [language, wordWrap])
+
+  const handleFormatJson = (compact: boolean) => {
+    if (!onChange) return
+    const parsed = tryParseJson(value, false)
+    if (!parsed.ok) {
+      message.error("当前内容不是合法的 JSON，无法格式化")
+      return
+    }
+    onChange(compact ? JSON.stringify(parsed.value) : JSON.stringify(parsed.value, null, 2))
+  }
+
+  const handleCopy = async () => {
+    if (!value) return
+    const ok = await copyCodeText(value)
+    if (ok) {
+      setCopied(true)
+      message.success("已复制到剪贴板")
+      window.setTimeout(() => setCopied(false), 1500)
+    } else {
+      message.error("复制失败，请手动选中复制")
+    }
+  }
 
   return (
     <div className="overflow-hidden rounded-md border border-black/15 dark:border-white/15">
+      {showToolbar && (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-black/10 bg-black/[0.03] px-2 py-1 dark:border-white/10 dark:bg-white/[0.04]">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+            {title && <span className="font-medium">{title}</span>}
+            <span className="mono rounded bg-black/8 px-1.5 py-0 text-[10px] font-medium uppercase opacity-75 dark:bg-white/10">
+              {language}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-0.5">
+            {language === "json" && !readOnly && onChange && (
+              <>
+                <Tooltip title="格式化 JSON">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<AlignLeftOutlined />}
+                    className="!h-5 !px-1.5 !text-[11px]"
+                    onClick={() => handleFormatJson(false)}
+                  >
+                    格式化
+                  </Button>
+                </Tooltip>
+                <Tooltip title="压缩为单行 JSON">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<CompressOutlined />}
+                    className="!h-5 !px-1.5 !text-[11px]"
+                    onClick={() => handleFormatJson(true)}
+                  >
+                    压缩
+                  </Button>
+                </Tooltip>
+              </>
+            )}
+            <Tooltip title={wordWrap ? "已开启强制换行，点击切换为横向滚动" : "点击开启强制换行"}>
+              <Button
+                size="small"
+                type={wordWrap ? "primary" : "text"}
+                ghost={wordWrap}
+                icon={<MenuUnfoldOutlined />}
+                className="!h-5 !px-1.5 !text-[11px]"
+                onClick={() => setWordWrap((w) => !w)}
+              >
+                换行
+              </Button>
+            </Tooltip>
+            <Tooltip title="复制内容">
+              <Button
+                size="small"
+                type="text"
+                icon={copied ? <CheckOutlined className="text-emerald-500" /> : <CopyOutlined />}
+                className="!h-5 !px-1.5 !text-[11px]"
+                onClick={() => void handleCopy()}
+              >
+                复制
+              </Button>
+            </Tooltip>
+          </div>
+        </div>
+      )}
       <CodeMirror
         value={value}
         height={height}

@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Descriptions, Drawer, Space, Spin, Tabs, Tag, Typography } from "antd"
+import { Alert, Button, Descriptions, Drawer, Space, Spin, Tabs, Tag, Typography } from "antd"
 import {
   ApartmentOutlined,
   BugOutlined,
@@ -6,6 +6,7 @@ import {
 } from "@ant-design/icons"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
+import { CodeBlock } from "@/components/CodeBlock"
 import { RuleTraceViewer } from "@/components/RuleTraceViewer"
 import { debugApi } from "@/core/api/endpoints"
 import { formatBytes, formatTraceTime, getTraceStatusMeta } from "./traceHelpers"
@@ -176,16 +177,19 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
                 label: "原始输入 & Headers",
                 children: (
                   <div className="space-y-3">
-                    <Card size="small" title={`Payload (${formatBytes(data.inputSize)})`}>
-                      <pre className="mono m-0 max-h-72 overflow-auto whitespace-pre-wrap break-all text-xs">
-                        {detail.inputPreview || "(空内容)"}
-                      </pre>
-                    </Card>
-                    <Card size="small" title="Headers">
-                      <pre className="mono m-0 max-h-56 overflow-auto text-xs">
-                        {JSON.stringify(detail.inputHeaders ?? {}, null, 2)}
-                      </pre>
-                    </Card>
+                    <CodeBlock
+                      value={detail.inputPreview}
+                      language="auto"
+                      title={`Payload (${formatBytes(data.inputSize)})`}
+                      maxHeight="360px"
+                      emptyText="(空内容)"
+                    />
+                    <CodeBlock
+                      value={detail.inputHeaders ?? {}}
+                      language="json"
+                      title="Headers"
+                      maxHeight="260px"
+                    />
                   </div>
                 ),
               },

@@ -1,4 +1,5 @@
 import { Card, Space, Tag, Typography } from "antd"
+import { CodeBlock } from "@/components/CodeBlock"
 import { RuleTraceViewer } from "@/components/RuleTraceViewer"
 import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
 import { formatBytes, getOutputStatusMeta, getTraceStatusMeta } from "@/pages/traces/traceHelpers"
@@ -72,9 +73,24 @@ export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSecti
                   </div>
                 )}
                 {out.dataPreview && (
-                  <pre className="mono mt-1.5 mb-0 max-h-40 overflow-auto rounded bg-black/5 p-1.5 text-[11px] whitespace-pre-wrap break-all dark:bg-white/5">
-                    {out.dataPreview}
-                  </pre>
+                  <CodeBlock
+                    value={out.dataPreview}
+                    language="auto"
+                    title="输出数据预览"
+                    compact
+                    maxHeight="200px"
+                    className="mt-1.5"
+                  />
+                )}
+                {out.headers && Object.keys(out.headers).length > 0 && (
+                  <CodeBlock
+                    value={out.headers}
+                    language="json"
+                    title="输出 Headers"
+                    compact
+                    maxHeight="160px"
+                    className="mt-1.5"
+                  />
                 )}
               </div>
             )
@@ -98,9 +114,25 @@ export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSecti
         <Typography.Paragraph className="mono !mb-1 text-xs" type="secondary">
           摘要：{traceDetail.summary || "-"}
         </Typography.Paragraph>
-        <pre className="mono m-0 max-h-44 overflow-auto rounded bg-black/5 p-2 text-[11px] whitespace-pre-wrap break-all dark:bg-white/5">
-          {detail.inputPreview || "(空内容)"}
-        </pre>
+        <div className="space-y-2">
+          <CodeBlock
+            value={detail.inputPreview}
+            language="auto"
+            title="Payload"
+            compact
+            maxHeight="220px"
+            emptyText="(空内容)"
+          />
+          {detail.inputHeaders && Object.keys(detail.inputHeaders).length > 0 && (
+            <CodeBlock
+              value={detail.inputHeaders}
+              language="json"
+              title="Headers"
+              compact
+              maxHeight="180px"
+            />
+          )}
+        </div>
       </Card>
     )
   }

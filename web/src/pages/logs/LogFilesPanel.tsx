@@ -5,6 +5,7 @@ import {
   ArrowUpOutlined,
   ClearOutlined,
   DeleteOutlined,
+  MenuUnfoldOutlined,
   ReloadOutlined,
 } from "@ant-design/icons"
 import { useMutation, useQuery } from "@tanstack/react-query"
@@ -29,6 +30,7 @@ export function LogFilesPanel() {
   const [hasMoreBefore, setHasMoreBefore] = useState(false)
   const [hasMoreAfter, setHasMoreAfter] = useState(false)
   const [chunkLoading, setChunkLoading] = useState(false)
+  const [wordWrap, setWordWrap] = useState(true)
 
   const viewerRef = useRef<HTMLDivElement | null>(null)
   const loadingMoreRef = useRef(false)
@@ -216,6 +218,15 @@ export function LogFilesPanel() {
               <Space wrap size="small">
                 <Button
                   size="small"
+                  type={wordWrap ? "primary" : "default"}
+                  ghost={wordWrap}
+                  icon={<MenuUnfoldOutlined />}
+                  onClick={() => setWordWrap((w) => !w)}
+                >
+                  强制换行
+                </Button>
+                <Button
+                  size="small"
                   icon={<ArrowUpOutlined />}
                   disabled={!hasMoreBefore}
                   loading={chunkLoading}
@@ -284,7 +295,9 @@ export function LogFilesPanel() {
                     </Button>
                   </div>
                 )}
-                <pre className="m-0 break-all whitespace-pre-wrap">{content}</pre>
+                <pre className={`m-0 ${wordWrap ? "break-all whitespace-pre-wrap" : "whitespace-pre"}`}>
+                  {content}
+                </pre>
               </>
             )}
           </div>

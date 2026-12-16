@@ -1,4 +1,5 @@
 import { Alert, Card, Collapse, Space, Tag, Typography } from "antd"
+import { CodeBlock } from "@/components/CodeBlock"
 import type { RuleTraceItem } from "@/core/api/types"
 import { getOutputStatusMeta } from "@/pages/traces/traceHelpers"
 
@@ -54,12 +55,18 @@ export function RuleTraceViewer({
                 <div className="space-y-2">
                   {STAGES.map((stage) =>
                     step[stage] ? (
-                      <div key={stage}>
-                        <Tag color="geekblue">{stage}</Tag>
-                        <pre className="mono mt-1 mb-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5">
-                          {JSON.stringify(step[stage], null, 2)}
-                        </pre>
-                      </div>
+                      <CodeBlock
+                        key={stage}
+                        value={step[stage]}
+                        language="json"
+                        title={
+                          <Tag color="geekblue" className="!m-0">
+                            {stage}
+                          </Tag>
+                        }
+                        compact
+                        maxHeight="280px"
+                      />
                     ) : null,
                   )}
 
@@ -100,9 +107,24 @@ export function RuleTraceViewer({
                               </div>
                             )}
                             {out.dataPreview !== undefined && out.dataPreview !== "" && (
-                              <pre className="mono mt-1.5 mb-0 max-h-40 overflow-auto rounded bg-black/5 p-1.5 text-[11px] whitespace-pre-wrap break-all dark:bg-white/5">
-                                {out.dataPreview}
-                              </pre>
+                              <CodeBlock
+                                value={out.dataPreview}
+                                language="auto"
+                                title="输出数据预览"
+                                compact
+                                maxHeight="220px"
+                                className="mt-1.5"
+                              />
+                            )}
+                            {out.headers && Object.keys(out.headers).length > 0 && (
+                              <CodeBlock
+                                value={out.headers}
+                                language="json"
+                                title="输出 Headers"
+                                compact
+                                maxHeight="180px"
+                                className="mt-1.5"
+                              />
                             )}
                           </div>
                         )

@@ -3,11 +3,13 @@ import { useSearchParams } from "react-router"
 import { App as AntdApp, Button, Card, Input, Select, Space, Switch, Tabs, Tag, Typography } from "antd"
 import {
   ClearOutlined,
+  CodeOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
 } from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
+import { CodeBlock } from "@/components/CodeBlock"
 import { debugApi } from "@/core/api/endpoints"
 import type { LogItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
@@ -33,6 +35,8 @@ export default function LogsPage() {
   const [totalBuffered, setTotalBuffered] = useState<number>(0)
   const [polling, setPolling] = useState(true)
   const [autoScroll, setAutoScroll] = useState(true)
+  const [wrapContext, setWrapContext] = useState(true)
+  const [expandedContextIds, setExpandedContextIds] = useState<Record<number, boolean>>({})
   const [minLevel, setMinLevel] = useState<string | undefined>(undefined)
   const [tagFilter, setTagFilter] = useState(() => searchParams.get("tag") || "")
   const [keyword, setKeyword] = useState(() => searchParams.get("q") || "")
@@ -196,6 +200,10 @@ export default function LogsPage() {
             <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
             <Typography.Text className="text-xs">自动滚动底部</Typography.Text>
           </Space>
+          <Space size={6}>
+            <Switch size="small" checked={wrapContext} onChange={setWrapContext} />
+            <Typography.Text className="text-xs">强制换行</Typography.Text>
+          </Space>
         </Space>
 
         <div
@@ -221,9 +229,42 @@ export default function LogsPage() {
                 <Tag className="!mr-1.5 !px-1 !text-[11px] !leading-4">{log.tag}</Tag>
                 <span className="break-all whitespace-pre-wrap">{log.message}</span>
                 {log.context && (
-                  <pre className="mt-1 mb-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5">
-                    {log.context}
-                  </pre>
+                  <div className="mt-1">
+                    <div className="mb-1 flex items-center justify-end">
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<CodeOutlined />}
+                        className="!h-4 !px-1 !text-[11px]"
+                        onClick={() =>
+                          setExpandedContextIds((prev) => ({
+                            ...prev,
+                            [log.id]: !prev[log.id],
+                          }))
+                        }
+                      >
+                        {expandedContextIds[log.id] ? "切回精简视图" : "高亮 / 格式化查看"}
+                      </Button>
+                    </div>
+                    {expandedContextIds[log.id] ? (
+                      <CodeBlock
+                        value={log.context}
+                        language="auto"
+                        title="Context"
+                        compact
+                        defaultWrap={wrapContext}
+                        maxHeight="260px"
+                      />
+                    ) : (
+                      <pre
+                        className={`m-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5 ${
+                          wrapContext ? "whitespace-pre-wrap break-all" : "whitespace-pre"
+                        }`}
+                      >
+                        {log.context}
+                      </pre>
+                    )}
+                  </div>
                 )}
               </div>
             ))

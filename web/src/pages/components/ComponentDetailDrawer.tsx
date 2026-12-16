@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { Alert, Badge, Card, Descriptions, Drawer, Space, Tag, Tooltip, Typography } from "antd"
 import { LinkOutlined, RightOutlined } from "@ant-design/icons"
+import { CodeBlock } from "@/components/CodeBlock"
 import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
 import { ComponentTraceSection } from "./ComponentTraceSection"
 import {
@@ -259,11 +260,14 @@ export function ComponentDetailDrawer({
             }
 
             return (
-              <Card key={`${section.title}-${idx}`} size="small" title={section.title}>
-                <pre className="mono m-0 overflow-x-auto whitespace-pre-wrap break-words text-xs leading-relaxed">
-                  {section.raw}
-                </pre>
-              </Card>
+              <CodeBlock
+                key={`${section.title}-${idx}`}
+                value={section.raw}
+                language="auto"
+                title={section.title}
+                showLineNumbers={false}
+                maxHeight="300px"
+              />
             )
           })}
 

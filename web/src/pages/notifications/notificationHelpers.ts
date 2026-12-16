@@ -1,3 +1,4 @@
+import { copyCodeText } from "@/components/codeFormatters"
 import type {
   CapturedNotificationItem,
   CapturedNotificationStatus,
@@ -86,16 +87,6 @@ export function extractUrls(text: string): string[] {
   return Array.from(new Set(cleaned))
 }
 
-export function formatPrettyRawData(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ""
-  try {
-    return JSON.stringify(JSON.parse(trimmed), null, 2)
-  } catch {
-    return raw
-  }
-}
-
 export function buildCapturedPlainText(record: CapturedNotificationItem): string {
   if (record.title && record.content) return `${record.title}\n${record.content}`
   return record.title || record.content || ""
@@ -119,10 +110,5 @@ export function buildCapturedRecordJson(record: CapturedNotificationItem): strin
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
+  return copyCodeText(text)
 }

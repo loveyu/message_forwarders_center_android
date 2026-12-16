@@ -21,6 +21,7 @@ import {
   SaveOutlined,
 } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { CodeBlock } from "@/components/CodeBlock"
 import { CodeEditor } from "@/components/CodeEditor"
 import { debugApi } from "@/core/api/endpoints"
 import type { BackupItem, ConfigValidationData } from "@/core/api/types"
@@ -194,8 +195,15 @@ export default function ConfigPage() {
                 </div>
               ))}
               {validation.summary && (
-                <div className="pt-1 opacity-80">
-                  摘要: {JSON.stringify(validation.summary)}
+                <div className="pt-1">
+                  <CodeBlock
+                    value={validation.summary}
+                    language="json"
+                    title="校验摘要"
+                    compact
+                    showLineNumbers={false}
+                    maxHeight="180px"
+                  />
                 </div>
               )}
             </div>
@@ -211,6 +219,7 @@ export default function ConfigPage() {
               onChange={setYamlText}
               language="yaml"
               height="calc(100vh - 300px)"
+              showToolbar
               placeholder="在此编辑 FlowGate YAML 配置..."
             />
           </Card>

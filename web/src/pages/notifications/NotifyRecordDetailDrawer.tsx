@@ -16,13 +16,9 @@ import {
   FilterOutlined,
   LinkOutlined,
 } from "@ant-design/icons"
+import { CodeBlock } from "@/components/CodeBlock"
 import type { NotifyHistoryItem } from "@/core/api/types"
-import {
-  copyToClipboard,
-  extractUrls,
-  formatDateTime,
-  formatPrettyRawData,
-} from "./notificationHelpers"
+import { copyToClipboard, extractUrls, formatDateTime } from "./notificationHelpers"
 
 interface NotifyRecordDetailDrawerProps {
   record: NotifyHistoryItem | null
@@ -44,10 +40,6 @@ export function NotifyRecordDetailDrawer({
   const { message } = AntdApp.useApp()
 
   const urls = useMemo(() => (record ? extractUrls(record.content) : []), [record])
-  const formattedRawData = useMemo(
-    () => (record?.rawData ? formatPrettyRawData(record.rawData) : ""),
-    [record],
-  )
 
   const handleCopy = async (text: string, label: string) => {
     const ok = await copyToClipboard(text)
@@ -223,25 +215,13 @@ export function NotifyRecordDetailDrawer({
             </Descriptions>
           </Card>
 
-          {formattedRawData && (
-            <Card
-              size="small"
+          {record.rawData && record.rawData.trim() !== "" && (
+            <CodeBlock
+              value={record.rawData}
+              language="auto"
               title="原始数据 (rawData)"
-              extra={
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<CopyOutlined />}
-                  onClick={() => void handleCopy(formattedRawData, "原始数据")}
-                >
-                  复制
-                </Button>
-              }
-            >
-              <pre className="mono m-0 max-h-96 overflow-auto rounded bg-black/[0.03] p-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap dark:bg-white/[0.04]">
-                {formattedRawData}
-              </pre>
-            </Card>
+              maxHeight="360px"
+            />
           )}
         </div>
       )}

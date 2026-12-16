@@ -17,6 +17,7 @@ import {
   DeleteOutlined,
   FilterOutlined,
 } from "@ant-design/icons"
+import { CodeBlock } from "@/components/CodeBlock"
 import type { CapturedNotificationItem } from "@/core/api/types"
 import {
   buildCapturedPlainText,
@@ -193,24 +194,7 @@ export function CapturedNotificationDetailDrawer({
             </Descriptions>
           </Card>
 
-          <Card
-            size="small"
-            title="JSON 数据"
-            extra={
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                onClick={() => void handleCopy(jsonText, "JSON")}
-              >
-                复制
-              </Button>
-            }
-          >
-            <pre className="mono m-0 max-h-80 overflow-auto rounded bg-black/[0.03] p-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap dark:bg-white/[0.04]">
-              {jsonText}
-            </pre>
-          </Card>
+          <CodeBlock value={jsonText} language="json" title="JSON 数据" maxHeight="320px" />
         </div>
       )}
     </Drawer>

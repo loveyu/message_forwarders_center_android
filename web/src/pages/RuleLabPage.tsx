@@ -124,16 +124,20 @@ export default function RuleLabPage() {
                   onChange={setPayloadText}
                   language="json"
                   height="160px"
+                  showToolbar
+                  defaultWrap
                 />
               </div>
 
               <div>
                 <div className="mb-1 text-xs opacity-70">Headers (JSON 对象)</div>
-                <Input.TextArea
-                  rows={2}
-                  className="mono text-xs"
+                <CodeEditor
                   value={headersText}
-                  onChange={(e) => setHeadersText(e.target.value)}
+                  onChange={setHeadersText}
+                  language="json"
+                  height="110px"
+                  showToolbar
+                  defaultWrap
                 />
               </div>
 
@@ -156,6 +160,7 @@ export default function RuleLabPage() {
                   onChange={setTempYaml}
                   language="yaml"
                   height="180px"
+                  showToolbar
                   placeholder="粘贴用于离线演练的完整 YAML..."
                 />
               )}
