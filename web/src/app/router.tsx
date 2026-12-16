@@ -11,6 +11,7 @@ const TracesPage = lazy(() => import("@/pages/TracesPage"))
 const LogsPage = lazy(() => import("@/pages/LogsPage"))
 const ConfigPage = lazy(() => import("@/pages/ConfigPage"))
 const RuleLabPage = lazy(() => import("@/pages/RuleLabPage"))
+const ScreenshotPage = lazy(() => import("@/pages/ScreenshotPage"))
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"))
 
 function wrapLazy(node: React.ReactNode) {
@@ -40,6 +41,7 @@ export const router = createBrowserRouter([
       { path: "logs", element: wrapLazy(<LogsPage />) },
       { path: "config", element: wrapLazy(<ConfigPage />) },
       { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },
+      { path: "screenshot", element: wrapLazy(<ScreenshotPage />) },
       { path: "settings", element: wrapLazy(<SettingsPage />) },
       { path: "*", element: <Navigate to="/" replace /> },
     ],

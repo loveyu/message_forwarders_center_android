@@ -1,6 +1,5 @@
 import { useState } from "react"
 import {
-  Alert,
   App as AntdApp,
   Button,
   Card,
@@ -9,23 +8,14 @@ import {
   InputNumber,
   Popconfirm,
   Row,
-  Segmented,
   Select,
   Space,
   Switch,
-  Tag,
   Typography,
 } from "antd"
-import {
-  CameraOutlined,
-  ClockCircleOutlined,
-  DeleteOutlined,
-  DownloadOutlined,
-  PoweroffOutlined,
-} from "@ant-design/icons"
+import { ClockCircleOutlined, DeleteOutlined, PoweroffOutlined } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
-import type { ScreenshotData, ScreenshotSize } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
 import { ViteProxyCard } from "./settings/ViteProxyCard"
 
@@ -54,8 +44,6 @@ export default function SettingsPage() {
   const token = useAppStore((s) => s.token)
 
   const [extendMinutes, setExtendMinutes] = useState<number>(60)
-  const [shotSize, setShotSize] = useState<ScreenshotSize>("small")
-  const [screenshot, setScreenshot] = useState<ScreenshotData | null>(null)
 
   const settingsQ = useQuery({
     queryKey: ["settings"],
@@ -85,33 +73,18 @@ export default function SettingsPage() {
     onError: (err) => message.error(err instanceof Error ? err.message : "操作失败"),
   })
 
-  const shotMutation = useMutation({
-    mutationFn: (size: ScreenshotSize) => debugApi.getScreenshot({ size }),
-    onSuccess: (data) => setScreenshot(data),
-    onError: (err) => message.error(err instanceof Error ? err.message : "截图失败"),
-  })
-
   const s = settingsQ.data
-  const dataUrl = screenshot ? `data:${screenshot.mimeType};base64,${screenshot.base64}` : null
-
-  const downloadScreenshot = () => {
-    if (!screenshot || !dataUrl) return
-    const a = document.createElement("a")
-    a.href = dataUrl
-    a.download = `flowgate-${screenshot.size}-${Date.now()}.${screenshot.format}`
-    a.click()
-  }
 
   return (
     <div className="space-y-4">
       <Typography.Title level={4} className="!mb-0">
-        系统设置与实时截图
+        系统设置
       </Typography.Title>
 
       <ViteProxyCard />
 
       <Row gutter={[12, 12]}>
-        <Col xs={24} lg={12} className="space-y-4">
+        <Col xs={24} lg={12}>
           <Card size="small" title="App 运行与转发开关" loading={settingsQ.isLoading}>
             {s && (
               <div>
@@ -168,7 +141,9 @@ export default function SettingsPage() {
               </div>
             )}
           </Card>
+        </Col>
 
+        <Col xs={24} lg={12}>
           <Card size="small" title="日志、调试 API 与维护" loading={settingsQ.isLoading}>
             {s && (
               <div className="space-y-3">
@@ -297,66 +272,6 @@ export default function SettingsPage() {
                     </Button>
                   </Popconfirm>
                 </Space>
-              </div>
-            )}
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={12}>
-          <Card
-            size="small"
-            title="App 实时截图 (/api/debug/screenshot)"
-            extra={
-              <Space wrap size="small">
-                <Segmented<ScreenshotSize>
-                  size="small"
-                  value={shotSize}
-                  onChange={setShotSize}
-                  options={[
-                    { label: "Small", value: "small" },
-                    { label: "Medium", value: "medium" },
-                    { label: "Large", value: "large" },
-                    { label: "原图", value: "original" },
-                  ]}
-                />
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<CameraOutlined />}
-                  loading={shotMutation.isPending}
-                  onClick={() => shotMutation.mutate(shotSize)}
-                >
-                  截取当前页
-                </Button>
-              </Space>
-            }
-          >
-            {!screenshot ? (
-              <Alert
-                type="info"
-                showIcon
-                message="点击右上角「截取当前页」即可获取 App 前台页面截图（默认 small 480px JPEG 压缩）。"
-              />
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Space wrap size={4}>
-                    <Tag color="blue">{screenshot.activity}</Tag>
-                    <Tag>{screenshot.width} × {screenshot.height}</Tag>
-                    <Tag>{(screenshot.sizeBytes / 1024).toFixed(1)} KB</Tag>
-                    <Tag>{screenshot.elapsedMs} ms</Tag>
-                  </Space>
-                  <Button size="small" icon={<DownloadOutlined />} onClick={downloadScreenshot}>
-                    下载图片
-                  </Button>
-                </div>
-                <div className="flex justify-center rounded border border-black/10 bg-black/[0.03] p-2 dark:border-white/10 dark:bg-white/[0.03]">
-                  <img
-                    src={dataUrl!}
-                    alt="App Screenshot"
-                    className="max-h-[620px] max-w-full rounded object-contain shadow"
-                  />
-                </div>
               </div>
             )}
           </Card>

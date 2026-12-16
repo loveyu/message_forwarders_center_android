@@ -64,9 +64,13 @@ body {
   }
 
   .ant-card-head-title {
+    flex: 1 1 auto !important;
+    min-width: min(100%, 140px);
+    max-width: 100%;
     padding-top: 0 !important;
     padding-bottom: 0 !important;
     white-space: normal !important;
+    overflow-wrap: anywhere;
   }
 
   .ant-card-extra {

@@ -5,6 +5,7 @@ import {
   AppstoreOutlined,
   BellOutlined,
   BugOutlined,
+  CameraOutlined,
   ClockCircleOutlined,
   DashboardOutlined,
   FileTextOutlined,
@@ -48,7 +49,8 @@ const NAV_ITEMS = [
   { key: "/logs", icon: <UnorderedListOutlined />, label: "日志与文件" },
   { key: "/config", icon: <FileTextOutlined />, label: "配置与备份" },
   { key: "/rule-lab", icon: <BugOutlined />, label: "规则调试台" },
-  { key: "/settings", icon: <SettingOutlined />, label: "设置与截图" },
+  { key: "/screenshot", icon: <CameraOutlined />, label: "实时截图" },
+  { key: "/settings", icon: <SettingOutlined />, label: "系统设置" },
 ]
 
 const AUTO_EXTEND_THRESHOLD_SEC = 10 * 60
