@@ -205,6 +205,8 @@ class SqliteQueue(
                 if (!success) {
                     handleRetry(item, "Consumer returned false")
                 }
+            } catch (e: NonRetryableQueueException) {
+                finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
             } catch (e: Exception) {
                 LogManager.logWarn("QUEUE", "Error processing item in queue $name: ${e.message}")
                 handleRetry(item, e.message ?: "Unknown error")
@@ -215,11 +217,7 @@ class SqliteQueue(
     private fun handleRetry(item: QueueItem, error: String = "Consumer failure") {
         val nextRetry = item.retryCount + 1
         if (nextRetry >= config.maxRetry) {
-            LogManager.logWarn(
-                "QUEUE",
-                "Item exceeded max retries in queue $name, moving to dead letter"
-            )
-            DeadLetterHandler.handle(item.copy(retryCount = nextRetry), name, error)
+            finalizeFailedItem(item, nextRetry, error, nonRetryable = false)
         } else {
             val nextAttemptAt = System.currentTimeMillis() + calculateBackoff(item.retryCount)
             enqueue(
@@ -228,6 +226,26 @@ class SqliteQueue(
                     nextAttemptAt = nextAttemptAt
                 )
             )
+        }
+    }
+
+    private fun finalizeFailedItem(
+        item: QueueItem,
+        attempts: Int,
+        error: String,
+        nonRetryable: Boolean,
+    ) {
+        val reasonPrefix =
+            if (nonRetryable) {
+                "Item failed with non-retryable error in queue $name"
+            } else {
+                "Item exceeded max retries in queue $name"
+            }
+        if (DeadLetterHandler.isEnabled()) {
+            LogManager.logWarn("QUEUE", "$reasonPrefix, moving to dead letter ($error)")
+            DeadLetterHandler.handle(item.copy(retryCount = attempts), name, error)
+        } else {
+            LogManager.logWarn("QUEUE", "$reasonPrefix, dropped (deadLetter disabled): $error")
         }
     }
 

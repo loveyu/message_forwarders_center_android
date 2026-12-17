@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.service.refreshStats
@@ -42,11 +41,13 @@ internal class LinkNetworkMonitor(
     }
 
     fun startMonitoring(ctx: Context) {
+        unregisterCallback(ctx)
         val connectivityManager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
         networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                LogManager.logInfo("LINK", "Network available")
+                val transport = resolveTransportType(connectivityManager.getNetworkCapabilities(network))
+                LogManager.logInfo("LINK", "Network available (net=$network, type=$transport)")
                 isNetworkAvailable = true
                 onResetAllFailureCounts()
                 NetworkChecker.invalidateCache()
@@ -56,12 +57,12 @@ internal class LinkNetworkMonitor(
             }
 
             override fun onLost(network: Network) {
-                LogManager.logWarn("LINK", "Network lost")
                 NetworkChecker.invalidateCache()
                 onResetAllFailureCounts()
 
                 val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 val hasNetwork = cm.activeNetwork != null
+                LogManager.logWarn("LINK", "Network lost (net=$network, active=$hasNetwork)")
                 isNetworkAvailable = hasNetwork
 
                 if (!hasNetwork && isInitialized()) {
@@ -83,12 +84,7 @@ internal class LinkNetworkMonitor(
 
                 NetworkChecker.invalidateCache()
 
-                val newType = when {
-                    networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> LinkManager.NetworkType.WIFI
-                    networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> LinkManager.NetworkType.MOBILE
-                    networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> LinkManager.NetworkType.ETHERNET
-                    else -> LinkManager.NetworkType.UNKNOWN
-                }
+                val newType = resolveTransportType(networkCapabilities)
                 val newBssid = if (newType == LinkManager.NetworkType.WIFI) NetworkChecker.getCurrentBssid(ctx) else null
                 val newSsid = if (newType == LinkManager.NetworkType.WIFI) NetworkChecker.getCurrentSsid(ctx) else null
                 val bssidChanged = newType == LinkManager.NetworkType.WIFI &&
@@ -117,18 +113,25 @@ internal class LinkNetworkMonitor(
             }
         }
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-
         try {
-            connectivityManager.registerNetworkCallback(request, networkCallback!!)
+            // 仅监听系统默认路由网络，避免休眠期非默认/探测网络反复拉起释放造成假抖动刷屏
+            connectivityManager.registerDefaultNetworkCallback(networkCallback!!)
             val activeNetwork = connectivityManager.activeNetwork
             isNetworkAvailable = activeNetwork != null
             lastWifiBssid = NetworkChecker.getCurrentBssid(ctx)
             updateNetworkType(ctx)
         } catch (e: Exception) {
-            LogManager.logError("LINK", "Failed to register network callback: ${e.message}")
+            LogManager.logError("LINK", "Failed to register default network callback: ${e.message}")
+        }
+    }
+
+    private fun resolveTransportType(capabilities: NetworkCapabilities?): LinkManager.NetworkType {
+        if (capabilities == null) return LinkManager.NetworkType.UNKNOWN
+        return when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> LinkManager.NetworkType.WIFI
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> LinkManager.NetworkType.MOBILE
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> LinkManager.NetworkType.ETHERNET
+            else -> LinkManager.NetworkType.UNKNOWN
         }
     }
 

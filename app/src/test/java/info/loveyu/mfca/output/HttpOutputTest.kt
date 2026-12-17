@@ -129,4 +129,31 @@ class HttpOutputTest {
         assertTrue(output.verifyResponseSuccess("data.code == 0", """{"code":0,"msg":"ok"}""".toByteArray()))
         assertFalse(output.verifyResponseSuccess("data.code == 0", """{"code":500,"msg":"err"}""".toByteArray()))
     }
+
+    @Test
+    fun `isRetryableHttpStatus rejects deterministic 4xx and retries 408 429 5xx`() {
+        assertFalse(HttpOutput.isRetryableHttpStatus(400))
+        assertFalse(HttpOutput.isRetryableHttpStatus(401))
+        assertFalse(HttpOutput.isRetryableHttpStatus(403))
+        assertFalse(HttpOutput.isRetryableHttpStatus(404))
+        assertFalse(HttpOutput.isRetryableHttpStatus(422))
+
+        assertTrue(HttpOutput.isRetryableHttpStatus(408))
+        assertTrue(HttpOutput.isRetryableHttpStatus(429))
+        assertTrue(HttpOutput.isRetryableHttpStatus(500))
+        assertTrue(HttpOutput.isRetryableHttpStatus(502))
+        assertTrue(HttpOutput.isRetryableHttpStatus(503))
+    }
+
+    @Test
+    fun `formatHttpError includes normalized truncated response preview`() {
+        assertEquals("HTTP 403", HttpOutput.formatHttpError(403, "   \n  "))
+        assertEquals(
+            "HTTP 403: access denied by waf",
+            HttpOutput.formatHttpError(403, "  access\n  denied\tby waf  "),
+        )
+        val longBody = "x".repeat(260)
+        val formatted = HttpOutput.formatHttpError(500, longBody)
+        assertEquals("HTTP 500: " + "x".repeat(200), formatted)
+    }
 }

@@ -133,6 +133,8 @@ class MemoryQueue(
             if (!success) {
                 handleFailure(workerId, item, "Consumer returned false")
             }
+        } catch (e: NonRetryableQueueException) {
+            finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
         } catch (e: Exception) {
             LogManager.logWarn("QUEUE", "Worker $workerId error in queue $name: ${e.message}")
             handleFailure(workerId, item, e.message ?: "Unknown error")
@@ -142,11 +144,7 @@ class MemoryQueue(
     private suspend fun handleFailure(workerId: Int, item: QueueItem, error: String) {
         val nextRetry = item.retryCount + 1
         if (nextRetry >= config.maxRetry) {
-            LogManager.logWarn(
-                "QUEUE",
-                "Queue $name item exhausted after $nextRetry retries, sending to dead letter"
-            )
-            DeadLetterHandler.handle(item.copy(retryCount = nextRetry), name, error)
+            finalizeFailedItem(item, nextRetry, error, nonRetryable = false)
             return
         }
 
@@ -158,6 +156,26 @@ class MemoryQueue(
         )
         delay(backoffMs)
         enqueue(item.copy(retryCount = nextRetry))
+    }
+
+    private fun finalizeFailedItem(
+        item: QueueItem,
+        attempts: Int,
+        error: String,
+        nonRetryable: Boolean,
+    ) {
+        val reasonPrefix =
+            if (nonRetryable) {
+                "Queue $name item failed with non-retryable error"
+            } else {
+                "Queue $name item exhausted after $attempts retries"
+            }
+        if (DeadLetterHandler.isEnabled()) {
+            LogManager.logWarn("QUEUE", "$reasonPrefix, moving to dead letter ($error)")
+            DeadLetterHandler.handle(item.copy(retryCount = attempts), name, error)
+        } else {
+            LogManager.logWarn("QUEUE", "$reasonPrefix, dropped (deadLetter disabled): $error")
+        }
     }
 
     private fun calculateBackoff(retryCount: Int): Long {

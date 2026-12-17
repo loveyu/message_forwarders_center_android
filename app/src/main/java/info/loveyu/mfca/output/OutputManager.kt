@@ -130,9 +130,24 @@ object OutputManager {
                     }
                     // Mark item as being processed by queue — suppresses output-level onFailureQueue
                     val markedItem = item.copy(metadata = item.metadata + ("_inQueue" to "true"))
-                    val result = CompletableDeferred<Boolean>()
-                    target.send(markedItem) { success -> result.complete(success) }
-                    result.await()
+                    if (target is HttpOutput) {
+                        val result = CompletableDeferred<OutputResult>()
+                        target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                        when (val outcome = result.await()) {
+                            is OutputResult.Success -> true
+                            is OutputResult.Failure -> {
+                                if (!outcome.retryable) {
+                                    throw info.loveyu.mfca.queue.NonRetryableQueueException(outcome.error)
+                                }
+                                false
+                            }
+                            OutputResult.Unavailable -> false
+                        }
+                    } else {
+                        val result = CompletableDeferred<Boolean>()
+                        target.send(markedItem) { success -> result.complete(success) }
+                        result.await()
+                    }
                 } ?: LogManager.logWarn("OUTPUT", "Queue not found: $queueName")
             }
         }

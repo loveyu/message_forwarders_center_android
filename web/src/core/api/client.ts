@@ -64,7 +64,12 @@ interface RequestOptions {
  */
 export async function debugRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = "GET", query, body, tokenOverride } = options
-  const token = (tokenOverride ?? useAppStore.getState().token).trim()
+  const appState = useAppStore.getState()
+  if (!tokenOverride && appState.authPromptOpen) {
+    // 认证弹窗已打开时统一熔断非校验请求，避免后台轮询反复向手机发送 401 请求
+    throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
+  }
+  const token = (tokenOverride ?? appState.token).trim()
 
   const search = new URLSearchParams()
   if (query) {

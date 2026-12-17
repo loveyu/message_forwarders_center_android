@@ -1,58 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Outlet, useLocation, useNavigate } from "react-router"
 import {
-  ApiOutlined,
-  AppstoreOutlined,
-  BellOutlined,
-  BugOutlined,
-  CameraOutlined,
   ClockCircleOutlined,
-  DashboardOutlined,
-  FileTextOutlined,
   KeyOutlined,
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
   MoonOutlined,
-  NodeIndexOutlined,
-  SettingOutlined,
   SunOutlined,
-  UnorderedListOutlined,
 } from "@ant-design/icons"
-import {
-  App as AntdApp,
-  Badge,
-  Button,
-  Drawer,
-  Layout,
-  Menu,
-  Popover,
-  Space,
-  Tag,
-  Tooltip,
-  Typography,
-} from "antd"
+import { App as AntdApp, Button, Layout, Space, Tag, Tooltip, Typography } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getDebugApiConnectionHint } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore, type ThemePreference } from "@/core/store/app"
+import { AdminNav } from "./AdminNav"
+import { MobileStatusPopover } from "./MobileStatusPopover"
 import { TokenModal } from "./TokenModal"
 
-const { Sider, Header, Content } = Layout
+const { Header, Content } = Layout
 
-const NAV_ITEMS = [
-  { key: "/", icon: <DashboardOutlined />, label: "概览" },
-  { key: "/components", icon: <AppstoreOutlined />, label: "组件状态" },
-  { key: "/plugins", icon: <ApiOutlined />, label: "插件状态" },
-  { key: "/notifications", icon: <BellOutlined />, label: "通知数据" },
-  { key: "/traces", icon: <NodeIndexOutlined />, label: "调用链" },
-  { key: "/logs", icon: <UnorderedListOutlined />, label: "日志与文件" },
-  { key: "/config", icon: <FileTextOutlined />, label: "配置与备份" },
-  { key: "/rule-lab", icon: <BugOutlined />, label: "规则调试台" },
-  { key: "/screenshot", icon: <CameraOutlined />, label: "实时截图" },
-  { key: "/settings", icon: <SettingOutlined />, label: "系统设置" },
-]
+const NAV_TITLES: Record<string, string> = {
+  "/": "概览",
+  "/components": "组件状态",
+  "/plugins": "插件状态",
+  "/notifications": "通知数据",
+  "/traces": "调用链",
+  "/logs": "日志与文件",
+  "/config": "配置与备份",
+  "/rule-lab": "规则调试台",
+  "/screenshot": "实时截图",
+  "/settings": "系统设置",
+}
 
 const AUTO_EXTEND_THRESHOLD_SEC = 10 * 60
 const AUTO_EXTEND_MINUTES = 60
@@ -74,6 +54,7 @@ export function AdminLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const token = useAppStore((s) => s.token)
+  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
   const themePref = useAppStore((s) => s.theme)
   const resolvedTheme = useAppStore((s) => s.resolvedTheme)
   const collapsed = useAppStore((s) => s.sidebarCollapsed)
@@ -84,7 +65,7 @@ export function AdminLayout() {
   const statusQuery = useQuery({
     queryKey: ["status"],
     queryFn: () => debugApi.getStatus(),
-    enabled: Boolean(token),
+    enabled: Boolean(token) && !authPromptOpen,
     refetchInterval: 5_000,
     retry: false,
   })
@@ -125,7 +106,7 @@ export function AdminLayout() {
   const { mutateAsync: runExtendAsync } = extendMutation
 
   useEffect(() => {
-    if (!token) return
+    if (!token || authPromptOpen) return
     let cancelled = false
 
     const checkAndAutoExtend = async () => {
@@ -154,7 +135,7 @@ export function AdminLayout() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [token, runExtendAsync])
+  }, [token, authPromptOpen, runExtendAsync])
 
   const cycleTheme = () => {
     const order: ThemePreference[] = ["auto", "light", "dark"]
@@ -166,8 +147,8 @@ export function AdminLayout() {
   const serviceRunning = statusQuery.data?.service.running
   const statusErrorHint = statusQuery.isError ? getDebugApiConnectionHint(statusQuery.error) : null
   const selectedNavKey = location.pathname === "" ? "/" : location.pathname
-  const currentNavLabel =
-    NAV_ITEMS.find((item) => item.key === selectedNavKey)?.label ?? "FlowGate"
+  const currentNavLabel = NAV_TITLES[selectedNavKey] ?? "FlowGate"
+  const formattedRemain = formatRemain(remainingSec)
 
   const handleMenuSelect = (key: string) => {
     navigate(key)
@@ -176,66 +157,15 @@ export function AdminLayout() {
 
   return (
     <Layout className="min-h-screen">
-      {!isMobile && (
-        <Sider
-          collapsible
-          collapsed={collapsed}
-          trigger={null}
-          width={200}
-          className="border-r border-black/10 dark:border-white/10"
-        >
-          <div className="flex h-14 items-center justify-center gap-2 border-b border-black/10 px-3 dark:border-white/10">
-            <img src="/favicon.svg" alt="FlowGate" className="h-6 w-6 shrink-0" />
-            {!collapsed && (
-              <Typography.Text strong className="truncate text-base">
-                FlowGate
-              </Typography.Text>
-            )}
-          </div>
-          <Menu
-            mode="inline"
-            selectedKeys={[selectedNavKey]}
-            items={NAV_ITEMS}
-            onClick={({ key }) => handleMenuSelect(key)}
-            className="!border-e-0"
-          />
-        </Sider>
-      )}
-
-      {isMobile && (
-        <Drawer
-          placement="left"
-          open={mobileMenuOpen}
-          onClose={() => setMobileMenuOpen(false)}
-          size={240}
-          closable={false}
-          styles={{ body: { padding: 0 } }}
-        >
-          <div className="flex h-14 items-center gap-2 border-b border-black/10 px-4 dark:border-white/10">
-            <img src="/favicon.svg" alt="FlowGate" className="h-6 w-6 shrink-0" />
-            <Typography.Text strong className="truncate text-base">
-              FlowGate
-            </Typography.Text>
-            {statusQuery.data && (
-              <Tag color={serviceRunning ? "success" : "default"} className="!m-0 ml-auto">
-                {serviceRunning ? "运行中" : "已停止"}
-              </Tag>
-            )}
-          </div>
-          <Menu
-            mode="inline"
-            selectedKeys={[selectedNavKey]}
-            items={NAV_ITEMS}
-            onClick={({ key }) => handleMenuSelect(key)}
-            className="!border-e-0"
-          />
-          {statusQuery.data && (
-            <div className="border-t border-black/10 px-4 py-3 text-xs text-black/50 dark:border-white/10 dark:text-white/50">
-              v{statusQuery.data.app.versionName} ({statusQuery.data.app.gitBranch})
-            </div>
-          )}
-        </Drawer>
-      )}
+      <AdminNav
+        isMobile={isMobile}
+        collapsed={collapsed}
+        mobileMenuOpen={mobileMenuOpen}
+        selectedKey={selectedNavKey}
+        status={statusQuery.data}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onSelect={handleMenuSelect}
+      />
 
       <Layout className="min-w-0">
         <Header className="flex !h-14 items-center justify-between gap-2 border-b border-black/10 !px-2.5 !leading-normal sm:!px-4 dark:border-white/10">
@@ -279,73 +209,14 @@ export function AdminLayout() {
 
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {isMobile && (statusQuery.data || (statusQuery.isError && token)) && (
-              <Popover
-                trigger="click"
-                placement="bottom"
-                content={
-                  <div className="w-56 space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="opacity-65">设备状态</span>
-                      {statusQuery.isError ? (
-                        <Tag color={statusErrorHint?.tagColor ?? "error"} className="!m-0">
-                          {statusErrorHint?.tagText ?? "设备连接异常"}
-                        </Tag>
-                      ) : (
-                        <Tag color={serviceRunning ? "success" : "default"} className="!m-0">
-                          {serviceRunning ? "转发运行中" : "服务已停止"}
-                        </Tag>
-                      )}
-                    </div>
-                    {statusQuery.data && (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="opacity-65">版本</span>
-                          <span className="mono truncate">
-                            v{statusQuery.data.app.versionName}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="opacity-65">分支</span>
-                          <span className="mono">{statusQuery.data.app.gitBranch}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="opacity-65">调试剩余</span>
-                          <span className="mono">{formatRemain(remainingSec)}</span>
-                        </div>
-                        <Button
-                          size="small"
-                          type="primary"
-                          block
-                          icon={<ClockCircleOutlined />}
-                          loading={extendMutation.isPending}
-                          onClick={() => extendMutation.mutate({ minutes: AUTO_EXTEND_MINUTES })}
-                        >
-                          延长调试 API (+1h)
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                }
-              >
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label="查看运行状态与版本"
-                  className="!inline-flex !h-8 !items-center !px-2"
-                >
-                  <Badge
-                    status={
-                      statusQuery.isError
-                        ? statusErrorHint?.tagColor === "warning"
-                          ? "warning"
-                          : "error"
-                        : serviceRunning
-                          ? "success"
-                          : "default"
-                    }
-                  />
-                </Button>
-              </Popover>
+              <MobileStatusPopover
+                status={statusQuery.data}
+                isError={statusQuery.isError}
+                errorHint={statusErrorHint}
+                formattedRemain={formattedRemain}
+                extending={extendMutation.isPending}
+                onExtend={() => extendMutation.mutate({ minutes: AUTO_EXTEND_MINUTES })}
+              />
             )}
             {statusQuery.data && (
               <Tooltip title="剩余不足 10 分钟时自动续期，也可点击手动延长 60 分钟">
@@ -355,7 +226,7 @@ export function AdminLayout() {
                   loading={extendMutation.isPending}
                   onClick={() => extendMutation.mutate({ minutes: AUTO_EXTEND_MINUTES })}
                 >
-                  {isMobile ? formatRemain(remainingSec) : `剩余 ${formatRemain(remainingSec)} (+1h)`}
+                  {isMobile ? formattedRemain : `剩余 ${formattedRemain} (+1h)`}
                 </Button>
               </Tooltip>
             )}

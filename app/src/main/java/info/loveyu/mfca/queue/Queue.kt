@@ -59,6 +59,10 @@ data class QueueItem(
 
 /**
  * 队列消费者回调（挂起函数，支持异步等待结果）
- * 返回 true 表示处理成功，false 触发队列层重试逻辑
+ * 返回 true 表示处理成功，false 触发队列层重试逻辑；
+ * 抛出 [NonRetryableQueueException] 表示确定性失败，直接跳过后续队列重试。
  */
 typealias QueueConsumer = suspend (QueueItem) -> Boolean
+
+/** 消费者遇到确定性不可重试错误（如 HTTP 400/401/403/404）时抛出，避免队列层反复无效重试。 */
+internal class NonRetryableQueueException(message: String) : Exception(message)

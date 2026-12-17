@@ -54,10 +54,37 @@ class HttpOutput(
             .build()
     }
 
+    companion object {
+        private const val ERROR_BODY_PREVIEW_LIMIT = 200
+
+        /**
+         * 判断非 2xx HTTP 状态码是否值得重试。
+         * 仅 408(超时)、429(限流) 与 5xx 属于可恢复错误；其余 4xx（如 400/401/403/404）不重试。
+         */
+        internal fun isRetryableHttpStatus(code: Int): Boolean {
+            return code == 408 || code == 429 || code >= 500
+        }
+
+        internal fun formatHttpError(code: Int, rawBody: String?): String {
+            val preview =
+                rawBody
+                    ?.trim()
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.take(ERROR_BODY_PREVIEW_LIMIT)
+                    .orEmpty()
+            return if (preview.isNotEmpty()) "HTTP $code: $preview" else "HTTP $code"
+        }
+    }
+
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        sendWithResult(item) { result -> callback?.invoke(result is OutputResult.Success) }
+    }
+
+    internal fun sendWithResult(item: QueueItem, callback: ((OutputResult) -> Unit)?) {
         scope.launch {
             var attempt = 0
             val maxAttempts = config.retry?.maxAttempts ?: 1
+            var lastFailure = OutputResult.Failure("Unknown error")
 
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("HTTP", "send() - name=$name, ${config.method} ${config.url}, dataLen=${item.data.size}, maxAttempts=$maxAttempts")
@@ -68,12 +95,22 @@ class HttpOutput(
                     val result = doSend(item)
                     if (result is OutputResult.Success) {
                         LogManager.logDebug("HTTP", "HTTP output $name succeeded (${result.responseCode})")
-                        callback?.invoke(true)
+                        callback?.invoke(result)
                         return@launch
+                    } else if (result is OutputResult.Failure) {
+                        lastFailure = result
+                        if (!result.retryable) {
+                            LogManager.logError("HTTP", "HTTP output $name non-retryable failure: ${result.error}")
+                            callback?.invoke(result)
+                            return@launch
+                        }
+                        LogManager.logWarn("HTTP", "HTTP output $name failed: ${result.error}")
                     } else {
-                        LogManager.logWarn("HTTP", "HTTP output $name failed: ${(result as? OutputResult.Failure)?.error}")
+                        lastFailure = OutputResult.Failure("output unavailable")
+                        LogManager.logWarn("HTTP", "HTTP output $name failed: output unavailable")
                     }
                 } catch (e: Exception) {
+                    lastFailure = OutputResult.Failure(e.message ?: "Unknown error", e)
                     LogManager.logError("HTTP", "HTTP output $name error: ${e.message}")
                 }
 
@@ -89,7 +126,7 @@ class HttpOutput(
 
             LogManager.logError("HTTP", "HTTP output $name exhausted all $maxAttempts attempts")
             handleOnFailureQueue(item)
-            callback?.invoke(false)
+            callback?.invoke(lastFailure)
         }
     }
 
@@ -143,7 +180,15 @@ class HttpOutput(
             client.newCall(request).execute().use { response ->
                 val responseCode = response.code
                 if (responseCode !in 200..299) {
-                    return OutputResult.Failure("HTTP $responseCode")
+                    val errBody = try {
+                        response.body?.string()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    return OutputResult.Failure(
+                        error = formatHttpError(responseCode, errBody),
+                        retryable = isRetryableHttpStatus(responseCode),
+                    )
                 }
                 val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
                 if (successExpr != null) {

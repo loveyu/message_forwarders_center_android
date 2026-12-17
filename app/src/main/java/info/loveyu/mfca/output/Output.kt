@@ -75,6 +75,10 @@ enum class OutputType {
  */
 sealed class OutputResult {
     data class Success(val responseCode: Int = 200) : OutputResult()
-    data class Failure(val error: String, val exception: Exception? = null) : OutputResult()
+    data class Failure(
+        val error: String,
+        val exception: Exception? = null,
+        val retryable: Boolean = true,
+    ) : OutputResult()
     object Unavailable : OutputResult()
 }

@@ -1,7 +1,6 @@
 package info.loveyu.mfca.link
 
 import android.content.Context
-import android.os.Build
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.service.ForwardService
@@ -15,8 +14,6 @@ import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import java.net.InetAddress
 import java.net.URI
-import java.net.URLDecoder
-import java.security.MessageDigest
 import java.security.cert.X509Certificate
 
 /**
@@ -46,7 +43,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     @Volatile private var resolvedIp: String? = null
 
     // Heartbeat monitoring
-    private var effectiveKeepAliveSeconds = FIXED_KEEP_ALIVE_SECONDS
+    private var effectiveKeepAliveSeconds = DEFAULT_KEEP_ALIVE_SECONDS
     private var connectedAt = 0L
     @Volatile private var lastOutboundActivity = 0L
 
@@ -61,7 +58,15 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     companion object {
         private const val MAX_CONSECUTIVE_FAILURES = 5
         private const val DEFAULT_RETRY_INTERVAL_MS = 10_000L // 10 seconds
-        private const val FIXED_KEEP_ALIVE_SECONDS = 60
+        private const val DEFAULT_KEEP_ALIVE_SECONDS = 60
+        private const val MIN_KEEP_ALIVE_SECONDS = 10
+        private const val MAX_KEEP_ALIVE_SECONDS = 600
+
+        /** 解析 DSN 中的 keepAliveInterval 参数（秒），限制在合理区间内并兼容默认值。 */
+        internal fun resolveKeepAliveSeconds(rawValue: String?): Int {
+            return rawValue?.toIntOrNull()?.coerceIn(MIN_KEEP_ALIVE_SECONDS, MAX_KEEP_ALIVE_SECONDS)
+                ?: DEFAULT_KEEP_ALIVE_SECONDS
+        }
     }
 
     @Synchronized
@@ -90,9 +95,9 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         val broker = config.dsn ?: return false
 
         // Parse DSN first to extract params
-        val (rawBroker, params) = parseBrokerUrl(broker)
+        val (rawBroker, params) = parseMqttBrokerUrl(broker)
 
-        effectiveKeepAliveSeconds = FIXED_KEEP_ALIVE_SECONDS
+        effectiveKeepAliveSeconds = resolveKeepAliveSeconds(params["keepAliveInterval"])
 
         // Resolve retry interval: DSN param > config.reconnect > default
         retryIntervalMs = params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
@@ -109,21 +114,25 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         // Resolve clientId: query param > config.clientId > device ID
         val resolvedClientId = params["clientId"]
             ?: config.clientId
-            ?: getDeviceId()
+            ?: buildMqttDeviceId()
 
         try {
             // Paho MQTT requires tcp:// (non-TLS) or ssl:// (TLS), not mqtt:// / mqtts://
-            val parsedBroker = when {
-                rawBroker.startsWith("mqtts://") -> rawBroker.replaceFirst("mqtts://", "ssl://")
-                rawBroker.startsWith("mqtt://") -> rawBroker.replaceFirst("mqtt://", "tcp://")
-                else -> rawBroker
-            }
+            val parsedBroker = toPahoBrokerUri(rawBroker)
 
             LogManager.logDebug("MQTT", "Connecting to $parsedBroker as $resolvedClientId for $id")
 
             val persistence = MemoryPersistence()
-            val tickPingSender = TickDrivenMqttPingSender()
-            client = TickDrivenMqttAsyncClient(parsedBroker, resolvedClientId, persistence, tickPingSender)
+            val timer = ElapsedRealtimeHighResolutionTimer()
+            val tickPingSender = TickDrivenMqttPingSender(timer::currentTimeMillis)
+            client =
+                TickDrivenMqttAsyncClient(
+                    parsedBroker,
+                    resolvedClientId,
+                    persistence,
+                    tickPingSender,
+                    timer,
+                )
 
             val options = MqttConnectOptions().apply {
                 isCleanSession = params["cleanSession"]?.toBoolean() ?: true
@@ -132,7 +141,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 isAutomaticReconnect = false
 
                 connectionTimeout = params["connectTimeout"]?.toIntOrNull() ?: 10
-                keepAliveInterval = FIXED_KEEP_ALIVE_SECONDS
+                keepAliveInterval = effectiveKeepAliveSeconds
 
                 // User credentials: priority to URL params, then URL userinfo
                 val user = params["username"]
@@ -278,12 +287,12 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         return "Heartbeat[$id]: uptime=${uptimeSec}s, idle=${idleSec}s, keepAlive=${effectiveKeepAliveSeconds}s, pingExpected=${idleSec >= effectiveKeepAliveSeconds}"
     }
 
-    fun onTick(now: Long = System.currentTimeMillis()): Long? {
+    fun onTick(): Long? {
         if (!connected) return null
         val mqttClient = client as? TickDrivenMqttAsyncClient ?: return null
         return try {
-            mqttClient.onTick(now)
-            mqttClient.getDelayUntilNextCheck(now)
+            mqttClient.onTick()
+            mqttClient.getDelayUntilNextCheck()
         } catch (e: Exception) {
             LogManager.logWarn("MQTT", "KeepAlive tick failed for $id: ${e.message}")
             null
@@ -380,109 +389,9 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         errorListener = listener
     }
 
-    override fun getConnectionDetails(): Map<String, String> {
-        val details = mutableMapOf<String, String>()
-        val broker = config.dsn ?: return details
-        details["protocol"] = if (broker.startsWith("mqtts://")) "MQTTS" else "MQTT"
-        try {
-            val (cleanBroker, _) = parseBrokerUrl(broker)
-            val transformed = when {
-                cleanBroker.startsWith("mqtts://") -> cleanBroker.replaceFirst("mqtts://", "ssl://")
-                cleanBroker.startsWith("mqtt://") -> cleanBroker.replaceFirst("mqtt://", "tcp://")
-                else -> cleanBroker
-            }
-            val uri = URI(transformed)
-            uri.host?.let { h ->
-                details["host"] = h
-                if (uri.port != -1) details["port"] = uri.port.toString()
-                resolvedIp?.let { if (it != h) details["resolved_ip"] = it }
-            }
-        } catch (_: Exception) {}
-        return details
-    }
+    override fun getConnectionDetails(): Map<String, String> =
+        buildMqttConnectionDetails(config.dsn, resolvedIp)
 
-    override fun getTlsInfo(): TlsConnectionInfo? {
-        val certs = peerCertificates ?: return null
-        val certInfos = certs.map { cert ->
-            CertInfo(
-                subject = cert.subjectX500Principal.name,
-                issuer = cert.issuerX500Principal.name,
-                validFrom = cert.notBefore.toString(),
-                validTo = cert.notAfter.toString(),
-                serialNumber = cert.serialNumber.toString(16),
-                fingerprintSha256 = cert.encoded?.let {
-                    val md = MessageDigest.getInstance("SHA-256")
-                    md.digest(it).joinToString(":") { "%02x".format(it) }
-                }
-            )
-        }
-        return TlsConnectionInfo(
-            protocol = "TLS",
-            peerCertificates = certInfos
-        )
-    }
-
-    /**
-     * Parse broker URL and extract connection parameters from query string and userinfo.
-     * Example: mqtt://admin:123456@10.4.125.53:1883?connectTimeout=3
-     * Returns pair of (cleanBrokerUrl, paramsMap)
-     */
-    private fun parseBrokerUrl(broker: String): Pair<String, Map<String, String>> {
-        val params = mutableMapOf<String, String>()
-
-        // Extract query string parameters first
-        val queryStart = broker.indexOf('?')
-        val urlWithoutQuery = if (queryStart == -1) broker else broker.substring(0, queryStart)
-
-        if (queryStart != -1) {
-            val queryString = broker.substring(queryStart + 1)
-            queryString.split('&').forEach { param ->
-                val kv = param.split('=', limit = 2)
-                if (kv.size == 2) {
-                    val key = URLDecoder.decode(kv[0], "UTF-8")
-                    val value = URLDecoder.decode(kv[1], "UTF-8")
-                    params[key] = value
-                }
-            }
-        }
-
-        // Extract userinfo (user:pass@host) from URL, only if not already in query params
-        // Format: scheme://user:pass@host:port
-        val schemeEnd = urlWithoutQuery.indexOf("://")
-        if (schemeEnd != -1) {
-            val scheme = urlWithoutQuery.substring(0, schemeEnd + 3)
-            val rest = urlWithoutQuery.substring(schemeEnd + 3)
-
-            val atIndex = rest.lastIndexOf('@')
-            if (atIndex != -1) {
-                val userInfo = rest.substring(0, atIndex)
-                val hostPort = rest.substring(atIndex + 1)
-
-                val colonIndex = userInfo.indexOf(':')
-                if (colonIndex != -1) {
-                    // Only set from URL if not already provided via query params
-                    if (!params.containsKey("username")) {
-                        params["username"] = URLDecoder.decode(userInfo.substring(0, colonIndex), "UTF-8")
-                    }
-                    if (!params.containsKey("password")) {
-                        params["password"] = URLDecoder.decode(userInfo.substring(colonIndex + 1), "UTF-8")
-                    }
-                }
-
-                return Pair(scheme + hostPort, params)
-            }
-        }
-
-        return Pair(urlWithoutQuery, params)
-    }
-
-    /**
-     * 获取设备唯一标识
-     * 使用 Build 属性组合生成
-     */
-    private fun getDeviceId(): String {
-        return "mfca_${Build.BOARD}_${Build.BRAND}_${Build.DEVICE}_${Build.MODEL}_${Build.PRODUCT}".hashCode().toString(16)
-    }
-
+    override fun getTlsInfo(): TlsConnectionInfo? = buildMqttTlsInfo(peerCertificates)
 }
 

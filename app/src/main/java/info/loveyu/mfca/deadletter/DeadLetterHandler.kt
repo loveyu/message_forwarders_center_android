@@ -36,6 +36,8 @@ object DeadLetterHandler {
         }
     }
 
+    fun isEnabled(): Boolean = config.enabled
+
     fun clear() {
         context = null
         config = DeadLetterConfig()

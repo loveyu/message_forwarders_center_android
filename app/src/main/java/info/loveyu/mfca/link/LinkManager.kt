@@ -111,13 +111,12 @@ object LinkManager {
 
         checkAllLinkConditions()
 
-        val now = System.currentTimeMillis()
         var nextDelayMs: Long? = null
 
         // MQTT 心跳日志
         links.values.forEach { link ->
             if (link is MqttLink) {
-                link.onTick(now)?.let { delayMs ->
+                link.onTick()?.let { delayMs ->
                     nextDelayMs = nextDelayMs?.let { minOf(it, delayMs) } ?: delayMs
                 }
                 link.collectHeartbeatStatus()?.let { LogManager.logDebug("MQTT", it) }
