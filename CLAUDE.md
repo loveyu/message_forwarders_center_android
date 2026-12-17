@@ -90,4 +90,5 @@ python3 scripts/fg-debug.py --adb inject --source http_in --data '{"title":"test
 pnpm --dir web build                                              # 构建并输出到 app/src/main/assets/web/
 FG_DEBUG_URL=http://<手机IP>:<端口> pnpm --dir web dev             # 本地热更新开发（自动读取 .fg-debug.env，/api/debug 代理至手机）
 FG_DEBUG_URL=http://<手机IP>:<端口> pnpm --dir web dev:tmux start  # 后台 tmux 启动（支持 start/stop/restart/status/logs）
+make web-dev-tmux                                                 # 快捷后台 tmux 启动（支持 ACTION=status|logs|restart|stop）
 ```
