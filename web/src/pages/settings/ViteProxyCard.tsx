@@ -18,6 +18,7 @@ interface ViteProxyConfigData {
     target: string
     mode: string
     serial: string | null
+    debugApiState: "disabled" | "expired" | "enabled" | "unknown" | null
     summary: string
     healthy: boolean
     warning: string | null
@@ -93,7 +94,9 @@ export function ViteProxyCard() {
         void queryClient.invalidateQueries({ queryKey: ["settings"] })
         void queryClient.invalidateQueries({ queryKey: ["components"] })
       } else {
-        message.warning(`配置已更新，但当前目标暂不可达：${next.current.summary}`)
+        message.warning(
+          next.current.warning || `配置已更新，但当前目标暂不可达：${next.current.summary}`,
+        )
       }
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "保存代理配置失败"),
@@ -102,14 +105,28 @@ export function ViteProxyCard() {
   // 非 Vite 开发环境（如手机内置托管）静默隐藏
   if (!data) return null
 
+  const statusTag = data.current.healthy
+    ? { color: "success" as const, text: "已连通" }
+    : data.current.mode === "adb"
+      ? {
+          color: "warning" as const,
+          text:
+            data.current.debugApiState === "disabled"
+              ? "调试 API 未开启"
+              : data.current.debugApiState === "expired"
+                ? "调试 API 已过期"
+                : "调试 API 未响应",
+        }
+      : { color: "error" as const, text: "暂不可达" }
+
   return (
     <Card
       size="small"
       title={
         <Space size={8} wrap>
           <span>开发代理与 ADB 自动重连 (Vite)</span>
-          <Tag color={data.current.healthy ? "success" : "error"} className="!m-0">
-            {data.current.healthy ? "已连通" : "暂不可达"}
+          <Tag color={statusTag.color} className="!m-0">
+            {statusTag.text}
           </Tag>
         </Space>
       }

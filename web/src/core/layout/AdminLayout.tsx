@@ -33,6 +33,7 @@ import {
   Typography,
 } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { getDebugApiConnectionHint } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore, type ThemePreference } from "@/core/store/app"
@@ -163,6 +164,7 @@ export function AdminLayout() {
 
   const themeLabel = themePref === "auto" ? "跟随系统" : themePref === "dark" ? "暗色" : "亮色"
   const serviceRunning = statusQuery.data?.service.running
+  const statusErrorHint = statusQuery.isError ? getDebugApiConnectionHint(statusQuery.error) : null
   const selectedNavKey = location.pathname === "" ? "/" : location.pathname
   const currentNavLabel =
     NAV_ITEMS.find((item) => item.key === selectedNavKey)?.label ?? "FlowGate"
@@ -269,8 +271,8 @@ export function AdminLayout() {
               </Space>
             )}
             {!isMobile && statusQuery.isError && token && (
-              <Tag color="error" className="!m-0 shrink-0">
-                设备连接异常
+              <Tag color={statusErrorHint?.tagColor ?? "error"} className="!m-0 shrink-0">
+                {statusErrorHint?.tagText ?? "设备连接异常"}
               </Tag>
             )}
           </div>
@@ -285,8 +287,8 @@ export function AdminLayout() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="opacity-65">设备状态</span>
                       {statusQuery.isError ? (
-                        <Tag color="error" className="!m-0">
-                          设备连接异常
+                        <Tag color={statusErrorHint?.tagColor ?? "error"} className="!m-0">
+                          {statusErrorHint?.tagText ?? "设备连接异常"}
                         </Tag>
                       ) : (
                         <Tag color={serviceRunning ? "success" : "default"} className="!m-0">
@@ -333,7 +335,13 @@ export function AdminLayout() {
                 >
                   <Badge
                     status={
-                      statusQuery.isError ? "error" : serviceRunning ? "success" : "default"
+                      statusQuery.isError
+                        ? statusErrorHint?.tagColor === "warning"
+                          ? "warning"
+                          : "error"
+                        : serviceRunning
+                          ? "success"
+                          : "default"
                     }
                   />
                 </Button>

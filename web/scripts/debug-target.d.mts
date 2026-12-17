@@ -1,10 +1,13 @@
 import type { Plugin } from "vite"
 
+export type AdbDebugApiState = "disabled" | "expired" | "enabled" | "unknown"
+
 export interface DebugProxyResolution {
   target: string
   mode: "url" | "adb" | "adb-error" | "env-url" | "default"
   serial?: string
   port?: number
+  debugApiState?: AdbDebugApiState
   summary: string
   warning?: string
   healthy?: boolean

@@ -21,6 +21,7 @@ import {
 } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
+import { getDebugApiConnectionHint } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
 import type { CellTowerItem, ComponentItem } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
@@ -100,6 +101,7 @@ export default function DashboardPage() {
   })
 
   const status = statusQ.data
+  const statusErrorHint = statusQ.isError ? getDebugApiConnectionHint(statusQ.error) : null
   const summary = compSummaryQ.data
   const net = networkQ.data
   const m2m = m2mQ.data
@@ -115,9 +117,9 @@ export default function DashboardPage() {
     <div className="space-y-4">
       {statusQ.isError && (
         <Alert
-          type="error"
+          type={statusErrorHint?.alertType ?? "error"}
           showIcon
-          message="无法获取设备状态"
+          title={statusErrorHint?.title ?? "无法获取设备状态"}
           description={statusQ.error instanceof Error ? statusQ.error.message : "未知错误"}
         />
       )}

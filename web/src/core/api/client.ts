@@ -13,6 +13,44 @@ export class DebugApiError extends Error {
   }
 }
 
+export interface DebugApiConnectionHint {
+  alertType: "warning" | "error"
+  title: string
+  tagText: string
+  tagColor: "warning" | "error"
+}
+
+/** 依据代理层返回的错误码区分「ADB 已连但调试 API 未开/已过期」与普通连接异常。 */
+export function getDebugApiConnectionHint(error: unknown): DebugApiConnectionHint | null {
+  if (!(error instanceof DebugApiError)) return null
+  const code = error.details?.code
+  if (code === "ADB_DEBUG_API_DISABLED") {
+    return {
+      alertType: "warning",
+      title: "ADB 已连接，但远程调试 API 未开启",
+      tagText: "调试 API 未开启",
+      tagColor: "warning",
+    }
+  }
+  if (code === "ADB_DEBUG_API_EXPIRED") {
+    return {
+      alertType: "warning",
+      title: "ADB 已连接，但远程调试 API 已过期",
+      tagText: "调试 API 已过期",
+      tagColor: "warning",
+    }
+  }
+  if (code === "ADB_DEBUG_API_UNREACHABLE") {
+    return {
+      alertType: "warning",
+      title: "ADB 已连接，但手机调试 API 未响应",
+      tagText: "调试 API 未响应",
+      tagColor: "warning",
+    }
+  }
+  return null
+}
+
 interface RequestOptions {
   method?: "GET" | "POST"
   query?: Record<string, string | number | boolean | undefined | null>
