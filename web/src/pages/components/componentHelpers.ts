@@ -375,7 +375,12 @@ export function findRelatedComponents(
     addMatches("依赖链接", splitCsv(fields.Links), ["LINK"])
   }
   if (fields.From) {
-    addMatches("输入源", splitCsv(fields.From), ["HTTP_INPUT", "LINK_INPUT", "UDP2RAW"])
+    addMatches("输入源", splitCsv(fields.From), [
+      "HTTP_INPUT",
+      "LINK_INPUT",
+      "UDP2RAW",
+      "SYSTEM_INPUT",
+    ])
   }
   if (fields.Outputs) {
     addMatches("下游输出", splitCsv(fields.Outputs), ["OUTPUT"])
@@ -403,6 +408,7 @@ export function findRelatedComponents(
     item.type === "HTTP_INPUT" ||
     item.type === "LINK_INPUT" ||
     item.type === "UDP2RAW" ||
+    item.type === "SYSTEM_INPUT" ||
     item.type === "OUTPUT"
   ) {
     const baseName = item.id.includes("@") ? item.id.split("@")[0] : item.name

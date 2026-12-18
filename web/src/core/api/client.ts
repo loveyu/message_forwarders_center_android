@@ -51,22 +51,33 @@ export function getDebugApiConnectionHint(error: unknown): DebugApiConnectionHin
   return null
 }
 
-interface RequestOptions {
+const DEFAULT_TIMEOUT_MS = 15_000
+
+export interface RequestOptions {
   method?: "GET" | "POST"
   query?: Record<string, string | number | boolean | undefined | null>
   body?: unknown
   tokenOverride?: string
+  signal?: AbortSignal
+  timeoutMs?: number
 }
 
 /**
- * 统一请求调试 API（自动附加 Bearer Token、解析 {ok, data, error, details} 信封，
- * 并在 401 时触发认证弹窗）。
+ * 统一请求调试 API（自动附加 Bearer Token、超时与 AbortSignal 取消、解析 {ok, data, error, details} 信封，
+ * 并在 401 时触发强制认证弹窗）。
  */
 export async function debugRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", query, body, tokenOverride } = options
+  const {
+    method = "GET",
+    query,
+    body,
+    tokenOverride,
+    signal,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = options
   const appState = useAppStore.getState()
-  if (!tokenOverride && appState.authPromptOpen) {
-    // 认证弹窗已打开时统一熔断非校验请求，避免后台轮询反复向手机发送 401 请求
+  if (!tokenOverride && appState.authRequired) {
+    // 处于强制认证态时统一熔断非校验请求，避免后台轮询反复向手机发送 401 请求
     throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
   }
   const token = (tokenOverride ?? appState.token).trim()
@@ -100,19 +111,46 @@ export async function debugRequest<T>(path: string, options: RequestOptions = {}
     }
   }
 
+  const controller = new AbortController()
+  let timedOut = false
+  const onExternalAbort = () => controller.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort(signal.reason)
+    } else {
+      signal.addEventListener("abort", onExternalAbort, { once: true })
+    }
+  }
+  const timer =
+    timeoutMs > 0
+      ? window.setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+
   let response: Response
   try {
-    response = await fetch(url, { method, headers, body: payload })
+    response = await fetch(url, { method, headers, body: payload, signal: controller.signal })
   } catch (err) {
+    if (signal?.aborted && !timedOut) {
+      throw err
+    }
+    if (timedOut) {
+      throw new DebugApiError(`请求超时 (${Math.round(timeoutMs / 1000)}s)，请检查设备连接`, 0)
+    }
     throw new DebugApiError(
       `无法连接到调试服务: ${err instanceof Error ? err.message : String(err)}`,
       0,
     )
+  } finally {
+    if (timer !== null) window.clearTimeout(timer)
+    signal?.removeEventListener("abort", onExternalAbort)
   }
 
   if (response.status === 401) {
     if (!tokenOverride) {
-      useAppStore.getState().setAuthPromptOpen(true)
+      useAppStore.getState().requireAuth()
     }
     throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
   }

@@ -21,8 +21,11 @@ export function RuleTraceViewer({
     return <Alert type="warning" showIcon title={emptyText} />
   }
 
+  const collapseKey = rules.map((r) => r.ruleName).join("\0")
+
   return (
     <Collapse
+      key={collapseKey}
       defaultActiveKey={defaultExpandAll ? rules.map((r) => r.ruleName) : [rules[0].ruleName]}
       items={rules.map((rule) => ({
         key: rule.ruleName,

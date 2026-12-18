@@ -26,31 +26,65 @@ import type {
   TraceDeleteResult,
 } from "./types"
 
+type SignalOpt = { signal?: AbortSignal }
+
+export type ConfigDownloadData =
+  | (ConfigApplyData & { applied?: true; yaml?: string })
+  | {
+      downloaded: boolean
+      url: string
+      insecure: boolean
+      length: number
+      persisted: boolean
+      applied: false
+      backupFile?: string
+      validation: ConfigValidationData
+      yaml: string
+      elapsedMs?: number
+    }
+
+export type ConfigRestoreData =
+  | (ConfigApplyData & { applied?: true; yaml?: string })
+  | {
+      fileName: string
+      restored: boolean
+      persisted: boolean
+      applied: false
+      yaml: string
+      elapsedMs?: number
+    }
+
 export const debugApi = {
-  getStatus: (tokenOverride?: string) =>
-    debugRequest<DebugStatusData>("/api/debug/status", { tokenOverride }),
+  getStatus: (tokenOverride?: string, opt?: SignalOpt) =>
+    debugRequest<DebugStatusData>("/api/debug/status", { tokenOverride, signal: opt?.signal }),
 
-  getComponents: (params?: {
-    summary?: boolean
-    type?: string
-    enabled?: boolean
-    running?: boolean
-    hasError?: boolean
-    q?: string
-  }) => debugRequest<ComponentsData>("/api/debug/components", { query: params }),
+  getComponents: (
+    params?: {
+      summary?: boolean
+      type?: string
+      enabled?: boolean
+      running?: boolean
+      hasError?: boolean
+      q?: string
+    },
+    opt?: SignalOpt,
+  ) => debugRequest<ComponentsData>("/api/debug/components", { query: params, signal: opt?.signal }),
 
-  getNetwork: (params?: { refresh?: boolean; when?: string; deny?: string }) =>
-    debugRequest<NetworkData>("/api/debug/network", { query: params }),
+  getNetwork: (params?: { refresh?: boolean; when?: string; deny?: string }, opt?: SignalOpt) =>
+    debugRequest<NetworkData>("/api/debug/network", { query: params, signal: opt?.signal }),
 
-  getM2m: () => debugRequest<M2mData>("/api/debug/m2m"),
+  getM2m: (opt?: SignalOpt) => debugRequest<M2mData>("/api/debug/m2m", { signal: opt?.signal }),
 
-  getLogs: (params?: {
-    sinceId?: number
-    level?: string
-    tag?: string
-    q?: string
-    limit?: number
-  }) => debugRequest<LogsData>("/api/debug/logs", { query: params }),
+  getLogs: (
+    params?: {
+      sinceId?: number
+      level?: string
+      tag?: string
+      q?: string
+      limit?: number
+    },
+    opt?: SignalOpt,
+  ) => debugRequest<LogsData>("/api/debug/logs", { query: params, signal: opt?.signal }),
 
   setLogLevel: (level: string) =>
     debugRequest<{ logLevel: string }>("/api/debug/log-level", {
@@ -58,18 +92,21 @@ export const debugApi = {
       body: { level },
     }),
 
-  getConfig: () => debugRequest<ConfigGetData>("/api/debug/config"),
+  getConfig: (opt?: SignalOpt) =>
+    debugRequest<ConfigGetData>("/api/debug/config", { signal: opt?.signal }),
 
   validateConfig: (yaml: string) =>
     debugRequest<ConfigValidationData>("/api/debug/config/validate", {
       method: "POST",
       body: { yaml },
+      timeoutMs: 30_000,
     }),
 
   applyConfig: (params: { yaml: string; persist: boolean; configUrl?: string }) =>
     debugRequest<ConfigApplyData>("/api/debug/config/apply", {
       method: "POST",
       body: params,
+      timeoutMs: 60_000,
     }),
 
   downloadConfig: (params: {
@@ -79,20 +116,24 @@ export const debugApi = {
     persist: boolean
     backup: boolean
   }) =>
-    debugRequest<ConfigApplyData & { yaml?: string }>("/api/debug/config/download", {
+    debugRequest<ConfigDownloadData>("/api/debug/config/download", {
       method: "POST",
       body: params,
+      timeoutMs: 60_000,
     }),
 
-  getBackups: () => debugRequest<BackupsData>("/api/debug/config/backups"),
+  getBackups: (opt?: SignalOpt) =>
+    debugRequest<BackupsData>("/api/debug/config/backups", { signal: opt?.signal }),
 
   restoreBackup: (params: { fileName: string; apply: boolean; persist: boolean }) =>
-    debugRequest<ConfigApplyData & { yaml?: string }>("/api/debug/config/backups/restore", {
+    debugRequest<ConfigRestoreData>("/api/debug/config/backups/restore", {
       method: "POST",
       body: params,
+      timeoutMs: 60_000,
     }),
 
-  getSettings: () => debugRequest<SettingsSnapshot>("/api/debug/settings"),
+  getSettings: (opt?: SignalOpt) =>
+    debugRequest<SettingsSnapshot>("/api/debug/settings", { signal: opt?.signal }),
 
   updateSettings: (patch: Record<string, unknown>) =>
     debugRequest<{ updated: string[]; settings: SettingsSnapshot }>("/api/debug/settings", {
@@ -104,6 +145,7 @@ export const debugApi = {
     debugRequest<Record<string, unknown>>("/api/debug/action", {
       method: "POST",
       body: { action, ...extra },
+      timeoutMs: 30_000,
     }),
 
   inject: (params: {
@@ -118,21 +160,31 @@ export const debugApi = {
     debugRequest<InjectTraceData>("/api/debug/inject", {
       method: "POST",
       body: params,
+      timeoutMs: 60_000,
     }),
 
   getScreenshot: (params: { size: ScreenshotSize; format?: string; quality?: number }) =>
-    debugRequest<ScreenshotData>("/api/debug/screenshot", { query: params }),
+    debugRequest<ScreenshotData>("/api/debug/screenshot", { query: params, timeoutMs: 30_000 }),
 
-  getPlugins: () => debugRequest<PluginsData>("/api/debug/plugins"),
+  getPlugins: (opt?: SignalOpt) =>
+    debugRequest<PluginsData>("/api/debug/plugins", { signal: opt?.signal }),
 
-  getLogFiles: () => debugRequest<LogFilesListData>("/api/debug/log-files"),
+  getLogFiles: (opt?: SignalOpt) =>
+    debugRequest<LogFilesListData>("/api/debug/log-files", { signal: opt?.signal }),
 
-  getLogFileContent: (params: {
-    id: string
-    direction?: "tail" | "backward" | "forward"
-    offset?: number
-    limit?: number
-  }) => debugRequest<LogFileContentData>("/api/debug/log-files/content", { query: params }),
+  getLogFileContent: (
+    params: {
+      id: string
+      direction?: "tail" | "backward" | "forward"
+      offset?: number
+      limit?: number
+    },
+    opt?: SignalOpt,
+  ) =>
+    debugRequest<LogFileContentData>("/api/debug/log-files/content", {
+      query: params,
+      signal: opt?.signal,
+    }),
 
   clearLogFile: (id: string) =>
     debugRequest<{ id: string; cleared: boolean; fileSize: number }>("/api/debug/log-files/clear", {
@@ -149,14 +201,21 @@ export const debugApi = {
       },
     ),
 
-  getNotifyHistory: (params?: {
-    q?: string
-    sourceRule?: string
-    outputName?: string
-    timeRange?: NotificationTimeRange
-    limit?: number
-    offset?: number
-  }) => debugRequest<NotifyHistoryData>("/api/debug/notifications/history", { query: params }),
+  getNotifyHistory: (
+    params?: {
+      q?: string
+      sourceRule?: string
+      outputName?: string
+      timeRange?: NotificationTimeRange
+      limit?: number
+      offset?: number
+    },
+    opt?: SignalOpt,
+  ) =>
+    debugRequest<NotifyHistoryData>("/api/debug/notifications/history", {
+      query: params,
+      signal: opt?.signal,
+    }),
 
   deleteNotifyHistory: (
     params:
@@ -174,15 +233,21 @@ export const debugApi = {
       body: params,
     }),
 
-  getCapturedNotifications: (params?: {
-    q?: string
-    status?: CapturedNotificationStatus
-    packageName?: string
-    timeRange?: NotificationTimeRange
-    limit?: number
-    offset?: number
-  }) =>
-    debugRequest<CapturedNotificationsData>("/api/debug/notifications/captured", { query: params }),
+  getCapturedNotifications: (
+    params?: {
+      q?: string
+      status?: CapturedNotificationStatus
+      packageName?: string
+      timeRange?: NotificationTimeRange
+      limit?: number
+      offset?: number
+    },
+    opt?: SignalOpt,
+  ) =>
+    debugRequest<CapturedNotificationsData>("/api/debug/notifications/captured", {
+      query: params,
+      signal: opt?.signal,
+    }),
 
   deleteCapturedNotifications: (
     params:
@@ -200,19 +265,25 @@ export const debugApi = {
       body: params,
     }),
 
-  getTraces: (params?: {
-    q?: string
-    source?: string
-    ruleName?: string
-    outputName?: string
-    status?: string
-    timeRange?: NotificationTimeRange
-    limit?: number
-    offset?: number
-  }) => debugRequest<RuleTracesData>("/api/debug/traces", { query: params }),
+  getTraces: (
+    params?: {
+      q?: string
+      source?: string
+      ruleName?: string
+      outputName?: string
+      status?: string
+      timeRange?: NotificationTimeRange
+      limit?: number
+      offset?: number
+    },
+    opt?: SignalOpt,
+  ) => debugRequest<RuleTracesData>("/api/debug/traces", { query: params, signal: opt?.signal }),
 
-  getTraceDetail: (params: { id?: number; traceId?: string }) =>
-    debugRequest<RuleTraceDetail>("/api/debug/traces/detail", { query: params }),
+  getTraceDetail: (params: { id?: number; traceId?: string }, opt?: SignalOpt) =>
+    debugRequest<RuleTraceDetail>("/api/debug/traces/detail", {
+      query: params,
+      signal: opt?.signal,
+    }),
 
   deleteTraces: (
     params:

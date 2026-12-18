@@ -33,34 +33,38 @@ export default function DashboardPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
-  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
-  const canPoll = Boolean(token) && !authPromptOpen
+  const authRequired = useAppStore((s) => s.authRequired)
+  const canPoll = Boolean(token) && !authRequired
   const isMobile = useIsMobile()
   const actionBtnSize = isMobile ? "small" : "middle"
 
   const statusQ = useQuery({
     queryKey: ["status"],
-    queryFn: () => debugApi.getStatus(),
+    queryFn: ({ signal }) => debugApi.getStatus(undefined, { signal }),
     enabled: canPoll,
     refetchInterval: 5_000,
+    retry: false,
   })
   const compSummaryQ = useQuery({
     queryKey: ["components", "summary"],
-    queryFn: () => debugApi.getComponents({ summary: true }),
+    queryFn: ({ signal }) => debugApi.getComponents({ summary: true }, { signal }),
     enabled: canPoll,
     refetchInterval: 5_000,
+    retry: false,
   })
   const networkQ = useQuery({
     queryKey: ["network"],
-    queryFn: () => debugApi.getNetwork(),
+    queryFn: ({ signal }) => debugApi.getNetwork(undefined, { signal }),
     enabled: canPoll,
     refetchInterval: 10_000,
+    retry: false,
   })
   const m2mQ = useQuery({
     queryKey: ["m2m"],
-    queryFn: () => debugApi.getM2m(),
+    queryFn: ({ signal }) => debugApi.getM2m({ signal }),
     enabled: canPoll,
     refetchInterval: 10_000,
+    retry: false,
   })
 
   const actionMutation = useMutation({
@@ -108,7 +112,7 @@ export default function DashboardPage() {
             size={actionBtnSize}
             type="primary"
             icon={<PlayCircleOutlined />}
-            disabled={status?.service.running}
+            disabled={status?.service.running || actionMutation.isPending}
             loading={actionMutation.isPending && actionMutation.variables === "start"}
             onClick={() => actionMutation.mutate("start")}
           >
@@ -118,28 +122,36 @@ export default function DashboardPage() {
             title="确认停止 FlowGate 转发服务？"
             description="停止后将中断消息接收与转发"
             onConfirm={() => actionMutation.mutate("stop")}
-            disabled={!status?.service.running}
+            disabled={!status?.service.running || actionMutation.isPending}
           >
             <Button
               size={actionBtnSize}
               danger
               icon={<StopOutlined />}
-              disabled={!status?.service.running}
+              disabled={!status?.service.running || actionMutation.isPending}
               loading={actionMutation.isPending && actionMutation.variables === "stop"}
             >
               停止服务
             </Button>
           </Popconfirm>
-          <Button
-            size={actionBtnSize}
-            icon={<SyncOutlined />}
-            loading={actionMutation.isPending && actionMutation.variables === "reload"}
-            onClick={() => actionMutation.mutate("reload")}
+          <Popconfirm
+            title="确认按持久化配置重载全部组件？"
+            description="将重建转发组件并丢弃未持久化的临时热加载配置"
+            onConfirm={() => actionMutation.mutate("reload")}
+            disabled={actionMutation.isPending}
           >
-            重载配置
-          </Button>
+            <Button
+              size={actionBtnSize}
+              icon={<SyncOutlined />}
+              disabled={actionMutation.isPending}
+              loading={actionMutation.isPending && actionMutation.variables === "reload"}
+            >
+              重载配置
+            </Button>
+          </Popconfirm>
           <Button
             size={actionBtnSize}
+            disabled={actionMutation.isPending}
             loading={actionMutation.isPending && actionMutation.variables === "tick"}
             onClick={() => actionMutation.mutate("tick")}
           >
@@ -148,6 +160,7 @@ export default function DashboardPage() {
           <Button
             size={actionBtnSize}
             icon={<WifiOutlined />}
+            disabled={actionMutation.isPending}
             loading={actionMutation.isPending && actionMutation.variables === "refreshNetwork"}
             onClick={() => actionMutation.mutate("refreshNetwork")}
           >

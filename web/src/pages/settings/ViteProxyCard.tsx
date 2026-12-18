@@ -49,9 +49,14 @@ async function saveViteProxyConfig(body: {
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),
   })
-  const json = (await res.json()) as { ok?: boolean; data?: ViteProxyConfigData; error?: string }
-  if (!res.ok || !json.ok || !json.data) {
-    throw new Error(json.error || `更新失败 (HTTP ${res.status})`)
+  let json: { ok?: boolean; data?: ViteProxyConfigData; error?: string } | null = null
+  try {
+    json = (await res.json()) as { ok?: boolean; data?: ViteProxyConfigData; error?: string }
+  } catch {
+    json = null
+  }
+  if (!res.ok || !json?.ok || !json.data) {
+    throw new Error(json?.error || `更新失败 (HTTP ${res.status})`)
   }
   return json.data
 }
@@ -85,10 +90,12 @@ export function ViteProxyCard() {
 
   const updateMutation = useMutation({
     mutationFn: saveViteProxyConfig,
-    onSuccess: (next) => {
+    onSuccess: (next, vars) => {
       queryClient.setQueryData(["vite-proxy-config"], next)
-      setTargetsText(next.adbTargets.join(", "))
-      setDirty(false)
+      if (vars.adbTargets !== undefined) {
+        setTargetsText(next.adbTargets.join(", "))
+        setDirty(false)
+      }
       if (next.current.healthy) {
         message.success(`代理已就绪：${next.current.summary}`)
         void queryClient.invalidateQueries({ queryKey: ["status"] })
@@ -187,7 +194,11 @@ export function ViteProxyCard() {
                 setTargetsText(e.target.value)
                 setDirty(true)
               }}
-              onPressEnter={() => updateMutation.mutate({ adbTargets: targetsText })}
+              onPressEnter={() => {
+                if (!updateMutation.isPending) {
+                  updateMutation.mutate({ adbTargets: targetsText })
+                }
+              }}
               placeholder={`如 ${data.defaultTarget} 或 10.11.11.117:5555, ${data.defaultTarget}`}
               className="mono min-w-0 flex-1"
             />

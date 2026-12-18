@@ -24,7 +24,12 @@ export function extractHashToken(): string | null {
   const hash = window.location.hash || ""
   const match = hash.match(/(?:^#|&)token=([^&]+)/)
   if (!match) return null
-  const token = decodeURIComponent(match[1]).trim()
+  let token = ""
+  try {
+    token = decodeURIComponent(match[1]).trim()
+  } catch {
+    token = ""
+  }
   const cleanedHash = hash
     .replace(/(^#|&)token=[^&]+/, "")
     .replace(/^&/, "#")
@@ -40,8 +45,11 @@ interface AppState {
   resolvedTheme: ResolvedTheme
   sidebarCollapsed: boolean
   authPromptOpen: boolean
+  /** 为 true 表示当前缺少有效 Token 或刚收到 401，需强制认证并熔断后台轮询。 */
+  authRequired: boolean
   setToken: (token: string) => void
   clearToken: () => void
+  requireAuth: () => void
   setTheme: (theme: ThemePreference) => void
   syncSystemTheme: () => void
   toggleSidebar: () => void
@@ -56,11 +64,13 @@ export const useAppStore = create<AppState>()(
       resolvedTheme: resolveTheme("auto"),
       sidebarCollapsed: false,
       authPromptOpen: false,
+      authRequired: false,
       setToken: (raw) => {
         const token = raw.trim()
-        set({ token, authPromptOpen: !token })
+        set({ token, authPromptOpen: !token, authRequired: !token })
       },
-      clearToken: () => set({ token: "", authPromptOpen: true }),
+      clearToken: () => set({ token: "", authPromptOpen: true, authRequired: true }),
+      requireAuth: () => set({ authPromptOpen: true, authRequired: true }),
       setTheme: (theme) => {
         const resolvedTheme = resolveTheme(theme)
         applyDomTheme(resolvedTheme)
@@ -75,7 +85,10 @@ export const useAppStore = create<AppState>()(
         }
       },
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
-      setAuthPromptOpen: (open) => set({ authPromptOpen: open }),
+      setAuthPromptOpen: (open) =>
+        set((s) => ({
+          authPromptOpen: open || s.authRequired,
+        })),
     }),
     {
       name: "flowgate-web-store",
@@ -85,7 +98,16 @@ export const useAppStore = create<AppState>()(
         sidebarCollapsed: state.sidebarCollapsed,
       }),
       onRehydrateStorage: () => (state) => {
-        if (!state) return
+        if (!state) {
+          applyDomTheme(resolveTheme("auto"))
+          const hashToken = extractHashToken()
+          if (hashToken) {
+            useAppStore.getState().setToken(hashToken)
+          } else {
+            useAppStore.getState().requireAuth()
+          }
+          return
+        }
         const resolved = resolveTheme(state.theme)
         state.resolvedTheme = resolved
         applyDomTheme(resolved)
@@ -93,7 +115,7 @@ export const useAppStore = create<AppState>()(
         if (hashToken) {
           state.setToken(hashToken)
         } else if (!state.token) {
-          state.setAuthPromptOpen(true)
+          state.requireAuth()
         }
       },
     },

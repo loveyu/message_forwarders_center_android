@@ -10,29 +10,20 @@ import {
   Space,
   Switch,
   Tabs,
-  Tag,
   Typography,
 } from "antd"
 import {
   ClearOutlined,
-  CodeOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
 } from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
-import { CodeBlock } from "@/components/CodeBlock"
 import { debugApi } from "@/core/api/endpoints"
 import type { LogItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
 import { LogFilesPanel } from "./logs/LogFilesPanel"
-
-const LEVEL_COLORS: Record<string, string> = {
-  DEBUG: "default",
-  INFO: "blue",
-  WARN: "orange",
-  ERROR: "red",
-}
+import { LogLineRow } from "./logs/LogLineRow"
 
 const MAX_CLIENT_LOGS = 1_500
 
@@ -40,7 +31,7 @@ export default function LogsPage() {
   const { message } = AntdApp.useApp()
   const [searchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
-  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const [items, setItems] = useState<LogItem[]>([])
   const [activeTab, setActiveTab] = useState<string>("live")
@@ -59,7 +50,15 @@ export default function LogsPage() {
 
   const lastIdRef = useRef<number>(0)
   const fetchEpochRef = useRef<number>(0)
+  const inFlightRef = useRef<boolean>(false)
   const listRef = useRef<HTMLDivElement | null>(null)
+
+  const handleToggleExpand = useCallback((id: number) => {
+    setExpandedContextIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }))
+  }, [])
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedTagFilter(tagFilter), 300)
@@ -73,8 +72,10 @@ export default function LogsPage() {
 
   const fetchLogs = useCallback(
     async (reset: boolean) => {
-      if (!token || authPromptOpen) return
+      if (!token || authRequired) return
+      if (!reset && inFlightRef.current) return
       const epoch = reset ? ++fetchEpochRef.current : fetchEpochRef.current
+      inFlightRef.current = true
       if (reset) setLoading(true)
       try {
         const res = await debugApi.getLogs({
@@ -91,7 +92,10 @@ export default function LogsPage() {
           setItems(res.items)
         } else if (res.items.length > 0) {
           setItems((prev) => {
-            const merged = [...prev, ...res.items]
+            const maxId = prev.length > 0 ? prev[prev.length - 1].id : 0
+            const fresh = res.items.filter((item) => item.id > maxId)
+            if (fresh.length === 0) return prev
+            const merged = [...prev, ...fresh]
             return merged.length > MAX_CLIENT_LOGS ? merged.slice(-MAX_CLIENT_LOGS) : merged
           })
         }
@@ -103,10 +107,13 @@ export default function LogsPage() {
           message.error(err instanceof Error ? err.message : "加载日志失败")
         }
       } finally {
-        if (reset && fetchEpochRef.current === epoch) setLoading(false)
+        if (fetchEpochRef.current === epoch) {
+          inFlightRef.current = false
+          if (reset) setLoading(false)
+        }
       }
     },
-    [token, authPromptOpen, minLevel, debouncedTagFilter, debouncedKeyword, message],
+    [token, authRequired, minLevel, debouncedTagFilter, debouncedKeyword, message],
   )
 
   useEffect(() => {
@@ -116,14 +123,14 @@ export default function LogsPage() {
   }, [activeTab, fetchLogs])
 
   useEffect(() => {
-    if (!polling || !token || authPromptOpen || activeTab !== "live") return
+    if (!polling || !token || authRequired || activeTab !== "live") return
     const timer = window.setInterval(() => {
       if (!document.hidden) {
         void fetchLogs(false)
       }
     }, 2_000)
     return () => window.clearInterval(timer)
-  }, [polling, token, authPromptOpen, activeTab, fetchLogs])
+  }, [polling, token, authRequired, activeTab, fetchLogs])
 
   useEffect(() => {
     if (autoScroll && listRef.current) {
@@ -143,7 +150,10 @@ export default function LogsPage() {
   const clearMutation = useMutation({
     mutationFn: () => debugApi.runAction("clearLogs"),
     onSuccess: () => {
+      fetchEpochRef.current += 1
+      inFlightRef.current = false
       setItems([])
+      setTotalBuffered(0)
       lastIdRef.current = 0
       message.success("已清空内存日志")
     },
@@ -251,59 +261,13 @@ export default function LogsPage() {
             <div className="py-12 text-center opacity-50">暂无匹配的日志</div>
           ) : (
             items.map((log) => (
-              <div
+              <LogLineRow
                 key={log.id}
-                className="border-b border-black/5 py-1 last:border-b-0 dark:border-white/5"
-              >
-                <span className="mr-2 opacity-50">#{log.id}</span>
-                <span className="mr-2 opacity-60">{log.timestamp}</span>
-                <Tag
-                  color={LEVEL_COLORS[log.level] || "default"}
-                  className="!mr-1.5 !px-1 !text-[11px] !leading-4"
-                >
-                  {log.level}
-                </Tag>
-                <Tag className="!mr-1.5 !px-1 !text-[11px] !leading-4">{log.tag}</Tag>
-                <span className="break-all whitespace-pre-wrap">{log.message}</span>
-                {log.context && (
-                  <div className="mt-1">
-                    <div className="mb-1 flex items-center justify-end">
-                      <Button
-                        size="small"
-                        type="link"
-                        icon={<CodeOutlined />}
-                        className="!h-4 !px-1 !text-[11px]"
-                        onClick={() =>
-                          setExpandedContextIds((prev) => ({
-                            ...prev,
-                            [log.id]: !prev[log.id],
-                          }))
-                        }
-                      >
-                        {expandedContextIds[log.id] ? "切回精简视图" : "高亮 / 格式化查看"}
-                      </Button>
-                    </div>
-                    {expandedContextIds[log.id] ? (
-                      <CodeBlock
-                        value={log.context}
-                        language="auto"
-                        title="Context"
-                        compact
-                        defaultWrap={wrapContext}
-                        maxHeight="260px"
-                      />
-                    ) : (
-                      <pre
-                        className={`m-0 overflow-x-auto rounded bg-black/5 p-1.5 text-[11px] dark:bg-white/5 ${
-                          wrapContext ? "whitespace-pre-wrap break-all" : "whitespace-pre"
-                        }`}
-                      >
-                        {log.context}
-                      </pre>
-                    )}
-                  </div>
-                )}
-              </div>
+                log={log}
+                expanded={Boolean(expandedContextIds[log.id])}
+                wrapContext={wrapContext}
+                onToggleExpand={handleToggleExpand}
+              />
             ))
           )}
         </div>

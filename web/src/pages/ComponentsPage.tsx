@@ -1,24 +1,8 @@
-import { lazy, Suspense, useCallback, useMemo, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react"
 import { useSearchParams } from "react-router"
-import {
-  Alert,
-  App as AntdApp,
-  Button,
-  Segmented,
-  Space,
-  Spin,
-  Switch,
-  Tooltip,
-  Typography,
-} from "antd"
-import {
-  ApartmentOutlined,
-  AppstoreOutlined,
-  ReloadOutlined,
-  UnorderedListOutlined,
-  WifiOutlined,
-} from "@ant-design/icons"
+import { Alert, App as AntdApp, Button, Spin } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { copyCodeText } from "@/components/codeFormatters"
 import { debugApi } from "@/core/api/endpoints"
 import { useAppStore } from "@/core/store/app"
 import {
@@ -31,43 +15,49 @@ import {
 import { ComponentDetailDrawer } from "./components/ComponentDetailDrawer"
 import { ComponentsCardView } from "./components/ComponentsCardView"
 import { ComponentsFilterBar } from "./components/ComponentsFilterBar"
+import { ComponentsHeaderBar, type ComponentViewMode } from "./components/ComponentsHeaderBar"
 import { ComponentsTableView } from "./components/ComponentsTableView"
 
 const ComponentsFlowView = lazy(() =>
   import("./components/ComponentsFlowView").then((m) => ({ default: m.ComponentsFlowView })),
 )
 
-type ViewMode = "table" | "cards" | "flow"
-
 export default function ComponentsPage() {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const activeTraceId = searchParams.get("traceId")
   const viewParam = searchParams.get("view")
-  const viewMode: ViewMode =
+  const viewMode: ComponentViewMode =
     viewParam === "flow" || activeTraceId ? "flow" : viewParam === "cards" ? "cards" : "table"
 
   const [selectedType, setSelectedType] = useState<string | undefined>(undefined)
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all")
   const [keyword, setKeyword] = useState("")
+  const [debouncedKeyword, setDebouncedKeyword] = useState("")
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [activeKey, setActiveKey] = useState<string | null>(null)
 
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedKeyword(keyword), 180)
+    return () => window.clearTimeout(t)
+  }, [keyword])
+
   const compQ = useQuery({
     queryKey: ["components", "all"],
-    queryFn: () => debugApi.getComponents(),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getComponents(undefined, { signal }),
+    enabled: Boolean(token) && !authRequired,
     retry: false,
-    refetchInterval: autoRefresh ? 5_000 : false,
+    refetchInterval: autoRefresh && !authRequired ? 5_000 : false,
   })
 
   const traceDetailQ = useQuery({
     queryKey: ["trace-detail", activeTraceId],
-    queryFn: () => debugApi.getTraceDetail({ traceId: activeTraceId! }),
-    enabled: Boolean(token && activeTraceId),
+    queryFn: ({ signal }) => debugApi.getTraceDetail({ traceId: activeTraceId! }, { signal }),
+    enabled: Boolean(token && !authRequired && activeTraceId),
     retry: false,
   })
 
@@ -81,7 +71,7 @@ export default function ComponentsPage() {
     onError: (err) => message.error(err instanceof Error ? err.message : "刷新网络失败"),
   })
 
-  const handleChangeViewMode = (next: ViewMode) => {
+  const handleChangeViewMode = (next: ComponentViewMode) => {
     const nextParams = new URLSearchParams(searchParams)
     if (next === "table") nextParams.delete("view")
     else nextParams.set("view", next)
@@ -136,7 +126,7 @@ export default function ComponentsPage() {
   }, [compQ.data])
 
   const filteredItems = useMemo(() => {
-    const kw = keyword.trim().toLowerCase()
+    const kw = debouncedKeyword.trim().toLowerCase()
     return allItems.filter((item) => {
       if (selectedType && item.type !== selectedType) return false
       if (!matchesHealthFilter(item, healthFilter)) return false
@@ -147,75 +137,38 @@ export default function ComponentsPage() {
       }
       return true
     })
-  }, [allItems, selectedType, healthFilter, keyword])
+  }, [allItems, selectedType, healthFilter, debouncedKeyword])
 
   const matchedKeySet = useMemo(
     () => new Set(filteredItems.map((item) => getComponentKey(item))),
     [filteredItems],
   )
-  const hasActiveFilter = Boolean(selectedType || healthFilter !== "all" || keyword.trim())
+  const hasActiveFilter = Boolean(selectedType || healthFilter !== "all" || debouncedKeyword.trim())
 
   const handleCopyLink = useCallback(
-    async (link: string) => {
-      try {
-        await navigator.clipboard.writeText(link)
-        message.success(`已复制：${link}`)
-      } catch {
-        message.error("复制失败，请在详情中手动复制")
-      }
+    (link: string) => {
+      void copyCodeText(link).then((ok) => {
+        if (ok) message.success(`已复制：${link}`)
+        else message.error("复制失败，请在详情中手动复制")
+      })
     },
     [message],
   )
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-baseline gap-2.5">
-          <Typography.Title level={4} className="!mb-0">
-            组件状态
-          </Typography.Title>
-          <Typography.Text type="secondary" className="text-xs">
-            显示 {filteredItems.length} / {stats.total}
-          </Typography.Text>
-        </div>
-
-        <Space wrap size={8}>
-          <Space size={6}>
-            <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
-            <Typography.Text type="secondary" className="text-xs">
-              自动刷新 (5s)
-            </Typography.Text>
-          </Space>
-          <Segmented
-            size="small"
-            value={viewMode}
-            onChange={(v) => handleChangeViewMode(v as ViewMode)}
-            options={[
-              { label: "列表", value: "table", icon: <UnorderedListOutlined /> },
-              { label: "分组卡片", value: "cards", icon: <AppstoreOutlined /> },
-              { label: "流程图", value: "flow", icon: <ApartmentOutlined /> },
-            ]}
-          />
-          <Tooltip title="触发手机端重新评估网络条件 (when / deny)">
-            <Button
-              size="small"
-              icon={<WifiOutlined />}
-              loading={refreshNetworkMutation.isPending}
-              onClick={() => refreshNetworkMutation.mutate()}
-            >
-              刷新网络
-            </Button>
-          </Tooltip>
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={compQ.isFetching}
-            onClick={() => compQ.refetch()}
-          >
-            刷新
-          </Button>
-        </Space>
-      </div>
+      <ComponentsHeaderBar
+        filteredCount={filteredItems.length}
+        totalCount={stats.total}
+        autoRefresh={autoRefresh}
+        viewMode={viewMode}
+        refreshingNetwork={refreshNetworkMutation.isPending}
+        refreshingComponents={compQ.isFetching}
+        onToggleAutoRefresh={setAutoRefresh}
+        onChangeViewMode={handleChangeViewMode}
+        onRefreshNetwork={() => refreshNetworkMutation.mutate()}
+        onRefreshComponents={() => void compQ.refetch()}
+      />
 
       <ComponentsFilterBar
         stats={stats}
@@ -255,14 +208,14 @@ export default function ComponentsPage() {
           loading={compQ.isPending || (compQ.isFetching && allItems.length === 0)}
           activeKey={activeKey}
           onSelect={setActiveKey}
-          onCopyLink={(link) => void handleCopyLink(link)}
+          onCopyLink={handleCopyLink}
         />
       ) : viewMode === "cards" ? (
         <ComponentsCardView
           items={filteredItems}
           loading={compQ.isPending || (compQ.isFetching && allItems.length === 0)}
           onSelect={setActiveKey}
-          onCopyLink={(link) => void handleCopyLink(link)}
+          onCopyLink={handleCopyLink}
         />
       ) : (
         <Suspense
@@ -277,8 +230,10 @@ export default function ComponentsPage() {
             topology={compQ.data?.topology}
             matchedKeys={matchedKeySet}
             hasActiveFilter={hasActiveFilter}
+            autoRefresh={autoRefresh}
             activeTraceId={activeTraceId}
             traceDetail={traceDetailQ.data ?? null}
+            traceError={traceDetailQ.isError ? traceDetailQ.error : null}
             onChangeTraceId={handleChangeTraceId}
             onSelectComponent={setActiveKey}
           />

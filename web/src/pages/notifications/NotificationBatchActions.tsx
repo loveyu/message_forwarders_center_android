@@ -9,6 +9,7 @@ interface NotificationBatchActionsProps {
   selectedCount: number
   deletingSelected: boolean
   clearingFiltered: boolean
+  clearDisabled?: boolean
   refreshing: boolean
   onDeleteSelected: () => void
   onClearFiltered: () => void
@@ -26,11 +27,13 @@ export function NotificationBatchActions({
   selectedCount,
   deletingSelected,
   clearingFiltered,
+  clearDisabled = false,
   refreshing,
   onDeleteSelected,
   onClearFiltered,
   onRefresh,
 }: NotificationBatchActionsProps) {
+  const isClearDisabled = matched === 0 || clearDisabled || deletingSelected || clearingFiltered
   return (
     <Space wrap size={8}>
       <Typography.Text type="secondary" className="text-xs">
@@ -58,13 +61,13 @@ export function NotificationBatchActions({
             : `确认清空全部 ${total} 条${entityLabel}？此操作不可恢复`
         }
         onConfirm={onClearFiltered}
-        disabled={matched === 0}
+        disabled={isClearDisabled}
       >
         <Button
           size="small"
           danger
           icon={<ClearOutlined />}
-          disabled={matched === 0}
+          disabled={isClearDisabled}
           loading={clearingFiltered}
         >
           {hasFilters ? "清空筛选结果" : "清空全部"}

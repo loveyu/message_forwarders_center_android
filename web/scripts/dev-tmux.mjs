@@ -11,25 +11,35 @@
 import { spawnSync } from "node:child_process"
 import { resolve } from "node:path"
 import process from "node:process"
+import { fileURLToPath } from "node:url"
 import { loadEnv } from "vite"
 import { resolveDebugProxyTarget } from "./debug-target.mjs"
 
-const ROOT = process.cwd()
+const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const REPO_ROOT = resolve(ROOT, "..")
 const SESSION = "flowgate-web-dev"
+const VALID_ACTIONS = new Set(["start", "stop", "restart", "status", "logs"])
 
 Object.assign(process.env, loadEnv("development", ROOT, ""))
 
-const args = process.argv.slice(2)
+const args = process.argv.slice(2).filter((arg) => arg !== "--")
 let action = "start"
 let port = Number(process.env.VITE_DEV_PORT) || 17325
 
 for (const arg of args) {
-  if (["start", "stop", "restart", "status", "logs"].includes(arg)) {
+  if (VALID_ACTIONS.has(arg)) {
     action = arg
-  } else if (arg !== "--" && /^\d+$/.test(arg)) {
+  } else if (/^\d+$/.test(arg)) {
     port = Number(arg)
+  } else {
+    console.error(`错误：未知参数 "${arg}"。用法：dev-tmux.mjs [start|stop|restart|status|logs] [端口]`)
+    process.exit(1)
   }
+}
+
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error(`错误：无效端口号 "${port}"（有效范围 1~65535）`)
+  process.exit(1)
 }
 
 if (process.platform === "win32") {
@@ -55,20 +65,12 @@ function sessionExists() {
 
 async function portAlive(targetPort) {
   try {
-    const res = await fetch(`http://127.0.0.1:${targetPort}/`)
+    const res = await fetch(`http://127.0.0.1:${targetPort}/`, {
+      signal: AbortSignal.timeout(1500),
+    })
     return res.status < 500
   } catch {
     return false
-  }
-}
-
-function killPortListener(targetPort) {
-  if (process.platform === "linux") {
-    spawnSync("fuser", ["-k", `${targetPort}/tcp`], { stdio: "ignore" })
-  } else if (process.platform === "darwin") {
-    spawnSync("sh", ["-c", `lsof -ti:${targetPort} -sTCP:LISTEN | xargs kill -9`], {
-      stdio: "ignore",
-    })
   }
 }
 
@@ -84,13 +86,8 @@ async function doStart() {
   }
 
   if (await portAlive(port)) {
-    console.log(`端口 ${port} 已被占用，尝试清理残留进程...`)
-    killPortListener(port)
-    await new Promise((r) => setTimeout(r, 800))
-    if (await portAlive(port)) {
-      console.error(`错误：端口 ${port} 仍被其他进程占用，请改用其他端口或手动释放。`)
-      process.exit(1)
-    }
+    console.error(`错误：端口 ${port} 已被其他进程占用，请改用其他端口或手动释放后重试。`)
+    process.exit(1)
   }
 
   const forwardEnv = {
@@ -100,6 +97,8 @@ async function doStart() {
     FG_DEBUG_URL: process.env.FG_DEBUG_URL ?? "",
     FG_DEBUG_PORT: process.env.FG_DEBUG_PORT ?? "",
     FG_ADB_SERIAL: process.env.FG_ADB_SERIAL ?? "",
+    FG_ADB_CONNECT: process.env.FG_ADB_CONNECT ?? "",
+    FG_ADB_AUTO_CONNECT: process.env.FG_ADB_AUTO_CONNECT ?? "",
     FG_DEBUG_PACKAGE: process.env.FG_DEBUG_PACKAGE ?? "",
     FG_DISABLE_ADB: process.env.FG_DISABLE_ADB ?? "",
   }
@@ -108,7 +107,7 @@ async function doStart() {
     .map(([k, v]) => `${k}=${shellEscape(v)}`)
     .join(" ")
 
-  const viteBin = `${ROOT}/node_modules/vite/bin/vite.js`
+  const viteBin = resolve(ROOT, "node_modules/vite/bin/vite.js")
   const cmd = `${envPrefix} ${shellEscape(process.execPath)} ${shellEscape(viteBin)} --port ${port} --strictPort`
 
   const res = tmux(["new-session", "-d", "-s", SESSION, "-c", ROOT, cmd])
@@ -140,7 +139,8 @@ async function doStart() {
     await new Promise((r) => setTimeout(r, 500))
   }
 
-  console.log(`提示：端口 ${port} 尚未就绪，请查看输出：tmux attach -t ${SESSION}`)
+  console.error(`错误：端口 ${port} 在等待超时后仍未就绪，请查看输出：tmux attach -t ${SESSION}`)
+  process.exit(1)
 }
 
 function doStop() {
@@ -150,7 +150,6 @@ function doStop() {
   } else {
     console.log(`未运行：tmux session「${SESSION}」不存在`)
   }
-  killPortListener(port)
 }
 
 async function doStatus() {

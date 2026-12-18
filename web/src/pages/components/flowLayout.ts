@@ -148,11 +148,19 @@ export function buildFlowGraph({
     visibleIdSet,
     visibleRawEdges,
   )
+  const hasActiveFocus = focusNeighbors.size > 0
 
-  // 6. 分层坐标排序与节点组装
+  // 6. 分层坐标排序与节点组装（预构建入边邻接表，避免 sort 比较器内 O(E) 线性扫边）
   const columns: RawFlowNode[][] = [[], [], [], [], []]
   for (const n of visibleRawNodes) {
     columns[n.col].push(n)
+  }
+
+  const incomingSources = new Map<string, string[]>()
+  for (const e of visibleRawEdges) {
+    const list = incomingSources.get(e.target)
+    if (list) list.push(e.source)
+    else incomingSources.set(e.target, [e.source])
   }
 
   const rowOrder = new Map<string, number>()
@@ -160,9 +168,13 @@ export function buildFlowGraph({
   columns[0].forEach((n, idx) => rowOrder.set(n.nodeId, idx))
 
   for (let col = 1; col < columns.length; col++) {
+    const avgRowCache = new Map<string, number>()
+    for (const n of columns[col]) {
+      avgRowCache.set(n.nodeId, averageParentRow(n.nodeId, incomingSources, rowOrder))
+    }
     columns[col].sort((a, b) => {
-      const avgA = averageParentRow(a.nodeId, visibleRawEdges, rowOrder)
-      const avgB = averageParentRow(b.nodeId, visibleRawEdges, rowOrder)
+      const avgA = avgRowCache.get(a.nodeId) ?? 9999
+      const avgB = avgRowCache.get(b.nodeId) ?? 9999
       if (avgA !== avgB) return avgA - avgB
       const orderDiff = getTypeMeta(a.component.type).order - getTypeMeta(b.component.type).order
       if (orderDiff !== 0) return orderDiff
@@ -184,7 +196,7 @@ export function buildFlowGraph({
       const summary = extractComponentSummary(rn.component)
       const traceOverlay = nodeOverlays.get(rn.nodeId)
       const dimmedByTrace = Boolean(traceDetail && !onlyTraceNodes && !activeNodes.has(rn.nodeId))
-      const dimmedByFocus = Boolean(focusedNodeId && !focusNeighbors.has(rn.nodeId))
+      const dimmedByFocus = hasActiveFocus && !focusNeighbors.has(rn.nodeId)
       const dimmedByFilter = Boolean(hasActiveFilter && !matchedKeys.has(rn.componentKey))
 
       nodes.push({
@@ -199,7 +211,7 @@ export function buildFlowGraph({
           dimmed: dimmedByTrace || dimmedByFocus || dimmedByFilter,
           highlighted:
             Boolean(traceOverlay) ||
-            (Boolean(focusedNodeId) && focusNeighbors.has(rn.nodeId)) ||
+            (hasActiveFocus && focusNeighbors.has(rn.nodeId)) ||
             (hasActiveFilter && matchedKeys.has(rn.componentKey)),
           traceTone: traceOverlay?.tone,
           traceBadge: traceOverlay?.badge,
@@ -222,8 +234,7 @@ export function buildFlowGraph({
           ? "#fa8c16"
           : baseStroke
     const dimmed =
-      (Boolean(traceDetail) && !onlyTraceNodes && !traceEdge) ||
-      (Boolean(focusedNodeId) && !isFocusHit)
+      (Boolean(traceDetail) && !onlyTraceNodes && !traceEdge) || (hasActiveFocus && !isFocusHit)
 
     return {
       id: re.id,
@@ -312,18 +323,18 @@ function collectFocusSubgraph(
 
 function averageParentRow(
   nodeId: string,
-  edges: RawFlowEdge[],
+  incomingSources: Map<string, string[]>,
   rowOrder: Map<string, number>,
 ): number {
+  const parents = incomingSources.get(nodeId)
+  if (!parents || parents.length === 0) return 9999
   let sum = 0
   let count = 0
-  for (const e of edges) {
-    if (e.target === nodeId) {
-      const parentIdx = rowOrder.get(e.source)
-      if (parentIdx !== undefined) {
-        sum += parentIdx
-        count++
-      }
+  for (const src of parents) {
+    const parentIdx = rowOrder.get(src)
+    if (parentIdx !== undefined) {
+      sum += parentIdx
+      count++
     }
   }
   return count > 0 ? sum / count : 9999

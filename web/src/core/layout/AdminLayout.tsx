@@ -37,7 +37,7 @@ const NAV_TITLES: Record<string, string> = {
 
 const AUTO_EXTEND_THRESHOLD_SEC = 10 * 60
 const AUTO_EXTEND_MINUTES = 60
-const AUTO_EXTEND_MAX_IDLE_MS = 60 * 60 * 1000
+const AUTO_EXTEND_MAX_IDLE_MS = 30 * 60 * 1000
 
 function formatRemain(sec: number): string {
   const safe = Math.max(0, Math.floor(sec))
@@ -118,7 +118,7 @@ export function AdminLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const token = useAppStore((s) => s.token)
-  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
+  const authRequired = useAppStore((s) => s.authRequired)
   const themePref = useAppStore((s) => s.theme)
   const resolvedTheme = useAppStore((s) => s.resolvedTheme)
   const collapsed = useAppStore((s) => s.sidebarCollapsed)
@@ -128,8 +128,8 @@ export function AdminLayout() {
 
   const statusQuery = useQuery({
     queryKey: ["status"],
-    queryFn: () => debugApi.getStatus(),
-    enabled: Boolean(token) && !authPromptOpen,
+    queryFn: ({ signal }) => debugApi.getStatus(undefined, { signal }),
+    enabled: Boolean(token) && !authRequired,
     refetchInterval: 5_000,
     retry: false,
   })
@@ -172,7 +172,7 @@ export function AdminLayout() {
   // 复用 statusQuery 的轮询结果触发自动续期；页面隐藏或长时间无操作时暂停续期，保留 1 小时自动关闭安全边界
   const serverRemainingSec = statusQuery.data?.debugApi.remainingSec
   useEffect(() => {
-    if (!token || authPromptOpen || serverRemainingSec == null) return
+    if (!token || authRequired || serverRemainingSec == null) return
     if (document.hidden || Date.now() - lastActivityMsRef.current > AUTO_EXTEND_MAX_IDLE_MS) return
     if (serverRemainingSec <= 0 || serverRemainingSec > AUTO_EXTEND_THRESHOLD_SEC) return
     if (autoExtendBusyRef.current) return
@@ -185,7 +185,7 @@ export function AdminLayout() {
       .finally(() => {
         autoExtendBusyRef.current = false
       })
-  }, [token, authPromptOpen, serverRemainingSec, runExtendAsync])
+  }, [token, authRequired, serverRemainingSec, runExtendAsync])
 
   const cycleTheme = () => {
     const order: ThemePreference[] = ["auto", "light", "dark"]

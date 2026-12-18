@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { App as AntdApp } from "antd"
 import CodeMirror, { EditorView, type Extension } from "@uiw/react-codemirror"
 import { json } from "@codemirror/lang-json"
@@ -6,17 +6,14 @@ import { yaml } from "@codemirror/lang-yaml"
 import { oneDark } from "@codemirror/theme-one-dark"
 import { useAppStore } from "@/core/store/app"
 import { CodeBlockToolbar } from "./CodeBlockToolbar"
+import { analyzeCodeValue, buildViewerTheme, LANGUAGE_LABELS } from "./codeBlockHelpers"
 import {
   copyCodeText,
-  detectCodeLanguage,
+  countTextLines,
   formatStructuredValue,
   formatTextSize,
-  hasExpandableString,
-  tryParseAnyJson,
-  tryParseFormUrlEncoded,
   type CodeFormatMode,
   type CodeLanguage,
-  type ResolvedCodeLanguage,
 } from "./codeFormatters"
 
 export interface CodeBlockProps {
@@ -40,58 +37,6 @@ export interface CodeBlockProps {
   emptyText?: string
   /** 附加外层类名。 */
   className?: string
-}
-
-const LANGUAGE_LABELS: Record<ResolvedCodeLanguage, string> = {
-  json: "JSON",
-  yaml: "YAML",
-  form: "FORM",
-  text: "TEXT",
-}
-
-function buildViewerTheme(compact: boolean, wordWrap: boolean): Extension {
-  return EditorView.theme({
-    "&": {
-      fontSize: compact ? "11.5px" : "12px",
-      backgroundColor: "transparent",
-    },
-    "&.cm-focused": {
-      outline: "none",
-    },
-    ".cm-scroller": {
-      fontFamily:
-        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      lineHeight: compact ? "1.5" : "1.6",
-      overflow: "auto",
-    },
-    ".cm-content": {
-      padding: compact ? "6px 0" : "8px 0",
-    },
-    ".cm-line": {
-      padding: "0 10px",
-      ...(wordWrap
-        ? {
-            overflowWrap: "anywhere",
-            wordBreak: "break-all",
-          }
-        : {}),
-    },
-    ".cm-gutters": {
-      borderRight: "1px solid rgba(128, 128, 128, 0.14)",
-      backgroundColor: "transparent",
-      fontSize: "11px",
-      userSelect: "none",
-    },
-    ".cm-lineNumbers .cm-gutterElement": {
-      minWidth: "28px",
-      padding: "0 6px 0 8px",
-      opacity: 0.55,
-    },
-    ".cm-foldGutter .cm-gutterElement": {
-      padding: "0 4px 0 0",
-      opacity: 0.65,
-    },
-  })
 }
 
 /**
@@ -118,6 +63,15 @@ export function CodeBlock({
   const [userFormatMode, setUserFormatMode] = useState<CodeFormatMode | null>(null)
   const [recursiveDecode, setRecursiveDecode] = useState(false)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   // 切换数据源时重置手动视图模式与递归解码开关，避免复用抽屉实例时跨记录串状态
   if (!Object.is(prevValue, value)) {
@@ -126,69 +80,7 @@ export function CodeBlock({
     setRecursiveDecode(false)
   }
 
-  // 分析原始内容：识别对象/JSON/截断 JSON 与 HTTP x-www-form-urlencoded 表单数据，并缓存一次 pretty 结果供复用
-  const analyzed = useMemo(() => {
-    if (value === null || value === undefined || value === "") {
-      return {
-        isEmpty: true,
-        isStringInput: typeof value === "string",
-        rawText: "",
-        prettyJsonText: "",
-        isValidJson: false,
-        isTruncated: false,
-        isValidForm: false,
-        isStructured: false,
-        parsedData: undefined as unknown,
-        hasExpandable: false,
-        resolvedLang: (language === "auto" ? "text" : language) as ResolvedCodeLanguage,
-      }
-    }
-
-    if (typeof value !== "string") {
-      const pretty = JSON.stringify(value, null, 2) ?? ""
-      return {
-        isEmpty: false,
-        isStringInput: false,
-        rawText: "",
-        prettyJsonText: pretty,
-        isValidJson: true,
-        isTruncated: false,
-        isValidForm: false,
-        isStructured: true,
-        parsedData: value,
-        hasExpandable: hasExpandableString(value),
-        resolvedLang: (language === "auto" ? "json" : language) as ResolvedCodeLanguage,
-      }
-    }
-
-    const parsedJson = tryParseAnyJson(value, language !== "json")
-    const parsedForm =
-      !parsedJson.ok && language === "auto" ? tryParseFormUrlEncoded(value) : { ok: false }
-    const isStructured = parsedJson.ok || parsedForm.ok
-    const parsedData = parsedJson.ok ? parsedJson.value : parsedForm.value
-    const resolvedLang: ResolvedCodeLanguage =
-      language === "auto"
-        ? parsedJson.ok
-          ? "json"
-          : parsedForm.ok
-            ? "form"
-            : detectCodeLanguage(value)
-        : language
-
-    return {
-      isEmpty: false,
-      isStringInput: true,
-      rawText: value,
-      prettyJsonText: parsedJson.ok ? (JSON.stringify(parsedJson.value, null, 2) ?? "") : "",
-      isValidJson: parsedJson.ok,
-      isTruncated: Boolean(parsedJson.truncated || parsedForm.truncated),
-      isValidForm: parsedForm.ok,
-      isStructured,
-      parsedData,
-      hasExpandable: isStructured ? hasExpandableString(parsedData) : false,
-      resolvedLang,
-    }
-  }, [value, language])
+  const analyzed = useMemo(() => analyzeCodeValue(value, language), [value, language])
 
   // 表单编码与截断 JSON 始终允许回看原文；普通 JSON 字符串仅在原文与 pretty 不同时显示原文按钮
   const canShowRaw = useMemo(() => {
@@ -252,11 +144,24 @@ export function CodeBlock({
     activeMode,
   ])
 
-  const lineCount = useMemo(
-    () => (displayText ? displayText.split(/\r?\n/).length : 0),
-    [displayText],
-  )
+  const lineCount = useMemo(() => countTextLines(displayText), [displayText])
   const sizeLabel = useMemo(() => (displayText ? formatTextSize(displayText) : ""), [displayText])
+
+  const basicSetup = useMemo(
+    () => ({
+      lineNumbers: showLineNumbers,
+      foldGutter: showLineNumbers && displayLang !== "text",
+      highlightActiveLine: false,
+      highlightActiveLineGutter: false,
+      bracketMatching: true,
+      autocompletion: false,
+      history: false,
+      allowMultipleSelections: false,
+      searchKeymap: true,
+      tabSize: 2,
+    }),
+    [showLineNumbers, displayLang],
+  )
 
   const extensions = useMemo(() => {
     const exts: Extension[] = [buildViewerTheme(compact, wordWrap)]
@@ -285,7 +190,11 @@ export function CodeBlock({
     if (ok) {
       setCopied(true)
       message.success("已复制到剪贴板")
-      window.setTimeout(() => setCopied(false), 1500)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        setCopied(false)
+      }, 1500)
     } else {
       message.error("复制失败，请手动选中复制")
     }
@@ -328,18 +237,7 @@ export function CodeBlock({
           extensions={extensions}
           editable={false}
           readOnly
-          basicSetup={{
-            lineNumbers: showLineNumbers,
-            foldGutter: showLineNumbers && displayLang !== "text",
-            highlightActiveLine: false,
-            highlightActiveLineGutter: false,
-            bracketMatching: true,
-            autocompletion: false,
-            history: false,
-            allowMultipleSelections: false,
-            searchKeymap: true,
-            tabSize: 2,
-          }}
+          basicSetup={basicSetup}
         />
       )}
     </div>

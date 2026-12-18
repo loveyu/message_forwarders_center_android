@@ -15,8 +15,13 @@ const queryClient = new QueryClient({
       staleTime: 2_000,
       refetchOnWindowFocus: false,
       retry: (failureCount, error) => {
-        // 401 属于认证失效，绝不自动重试以免在设备端产生未授权请求风暴
-        if (error instanceof DebugApiError && error.status === 401) return false
+        if (error instanceof DOMException && error.name === "AbortError") return false
+        if (error instanceof DebugApiError) {
+          // 确定性 4xx 与代理确诊的未开启/过期错误不重试，避免无效往返与错误延迟
+          if (error.status >= 400 && error.status < 500) return false
+          const code = error.details?.code
+          if (code === "ADB_DEBUG_API_DISABLED" || code === "ADB_DEBUG_API_EXPIRED") return false
+        }
         return failureCount < 1
       },
     },

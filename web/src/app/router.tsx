@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react"
 import { createBrowserRouter, Navigate } from "react-router"
 import { Spin } from "antd"
 import { AdminLayout } from "@/core/layout/AdminLayout"
+import { RouteErrorFallback } from "./RouteErrorFallback"
 
 const DashboardPage = lazy(() => import("@/pages/DashboardPage"))
 const ComponentsPage = lazy(() => import("@/pages/ComponentsPage"))
@@ -32,18 +33,24 @@ export const router = createBrowserRouter([
   {
     path: "/",
     element: <AdminLayout />,
+    errorElement: <RouteErrorFallback />,
     children: [
-      { index: true, element: wrapLazy(<DashboardPage />) },
-      { path: "components", element: wrapLazy(<ComponentsPage />) },
-      { path: "plugins", element: wrapLazy(<PluginsPage />) },
-      { path: "notifications", element: wrapLazy(<NotificationsPage />) },
-      { path: "traces", element: wrapLazy(<TracesPage />) },
-      { path: "logs", element: wrapLazy(<LogsPage />) },
-      { path: "config", element: wrapLazy(<ConfigPage />) },
-      { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },
-      { path: "screenshot", element: wrapLazy(<ScreenshotPage />) },
-      { path: "settings", element: wrapLazy(<SettingsPage />) },
-      { path: "*", element: <Navigate to="/" replace /> },
+      {
+        errorElement: <RouteErrorFallback />,
+        children: [
+          { index: true, element: wrapLazy(<DashboardPage />) },
+          { path: "components", element: wrapLazy(<ComponentsPage />) },
+          { path: "plugins", element: wrapLazy(<PluginsPage />) },
+          { path: "notifications", element: wrapLazy(<NotificationsPage />) },
+          { path: "traces", element: wrapLazy(<TracesPage />) },
+          { path: "logs", element: wrapLazy(<LogsPage />) },
+          { path: "config", element: wrapLazy(<ConfigPage />) },
+          { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },
+          { path: "screenshot", element: wrapLazy(<ScreenshotPage />) },
+          { path: "settings", element: wrapLazy(<SettingsPage />) },
+          { path: "*", element: <Navigate to="/" replace /> },
+        ],
+      },
     ],
   },
 ])

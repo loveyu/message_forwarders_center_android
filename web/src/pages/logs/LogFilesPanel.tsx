@@ -1,19 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { App as AntdApp, Button, Card, Col, Popconfirm, Row, Space, Typography } from "antd"
-import {
-  ArrowDownOutlined,
-  ArrowUpOutlined,
-  ClearOutlined,
-  DeleteOutlined,
-  MenuUnfoldOutlined,
-  ReloadOutlined,
-} from "@ant-design/icons"
+import { App as AntdApp, Col, Row } from "antd"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { LogFileItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
 import { LogFileListCard } from "./LogFileListCard"
-import { formatLogBytes } from "./logFormatters"
+import { LogFileViewerCard } from "./LogFileViewerCard"
 
 const CHUNK_LIMIT = 32 * 1024
 const MAX_VIEWER_CHARS = 512 * 1024
@@ -21,6 +13,7 @@ const MAX_VIEWER_CHARS = 512 * 1024
 export function LogFilesPanel() {
   const { message } = AntdApp.useApp()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const [fileFilter, setFileFilter] = useState("")
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -36,12 +29,13 @@ export function LogFilesPanel() {
   const viewerRef = useRef<HTMLDivElement | null>(null)
   const loadingMoreRef = useRef(false)
   const requestEpochRef = useRef(0)
+  const contentLenRef = useRef(0)
   const [contentTrimmed, setContentTrimmed] = useState(false)
 
   const listQuery = useQuery({
     queryKey: ["log-files"],
-    queryFn: () => debugApi.getLogFiles(),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getLogFiles({ signal }),
+    enabled: Boolean(token) && !authRequired,
   })
 
   const filteredFiles = useMemo(() => {
@@ -64,12 +58,20 @@ export function LogFilesPanel() {
   const loadTail = useCallback(
     async (id: string) => {
       const epoch = ++requestEpochRef.current
-      loadingMoreRef.current = false
+      loadingMoreRef.current = true
       setChunkLoading(true)
+      setContent("")
+      contentLenRef.current = 0
       setContentTrimmed(false)
+      setFileSize(0)
+      setStartOffset(0)
+      setEndOffset(0)
+      setHasMoreBefore(false)
+      setHasMoreAfter(false)
       try {
         const res = await debugApi.getLogFileContent({ id, direction: "tail", limit: CHUNK_LIMIT })
         if (requestEpochRef.current !== epoch) return
+        contentLenRef.current = res.content.length
         setContent(res.content)
         setFileSize(res.fileSize)
         setStartOffset(res.startOffset)
@@ -87,6 +89,7 @@ export function LogFilesPanel() {
         }
       } finally {
         if (requestEpochRef.current === epoch) {
+          loadingMoreRef.current = false
           setChunkLoading(false)
         }
       }
@@ -95,8 +98,13 @@ export function LogFilesPanel() {
   )
 
   useEffect(() => {
-    if (!selectedId && filteredFiles.length > 0) setSelectedId(filteredFiles[0].id)
-  }, [selectedId, filteredFiles])
+    const allFiles = listQuery.data?.files
+    if (!allFiles) return
+    const exists = selectedId !== null && allFiles.some((f) => f.id === selectedId)
+    if (!exists) {
+      setSelectedId(filteredFiles[0]?.id ?? null)
+    }
+  }, [listQuery.data, selectedId, filteredFiles])
 
   useEffect(() => {
     if (selectedId) {
@@ -104,6 +112,7 @@ export function LogFilesPanel() {
     } else {
       requestEpochRef.current += 1
       loadingMoreRef.current = false
+      contentLenRef.current = 0
       setContent("")
       setContentTrimmed(false)
       setFileSize(0)
@@ -122,6 +131,7 @@ export function LogFilesPanel() {
     const box = viewerRef.current
     const prevHeight = box?.scrollHeight ?? 0
     const prevTop = box?.scrollTop ?? 0
+    let deferUnlock = false
     try {
       const res = await debugApi.getLogFileContent({
         id: selectedId,
@@ -130,20 +140,25 @@ export function LogFilesPanel() {
         limit: CHUNK_LIMIT,
       })
       if (requestEpochRef.current !== epoch) return
+      const nextLen = contentLenRef.current + res.content.length
+      const trimmed = nextLen > MAX_VIEWER_CHARS
+      contentLenRef.current = Math.min(nextLen, MAX_VIEWER_CHARS)
       setContent((prev) => {
         const merged = res.content + prev
-        if (merged.length > MAX_VIEWER_CHARS) {
-          setContentTrimmed(true)
-          return merged.slice(0, MAX_VIEWER_CHARS)
-        }
-        return merged
+        return merged.length > MAX_VIEWER_CHARS ? merged.slice(0, MAX_VIEWER_CHARS) : merged
       })
+      if (trimmed) setContentTrimmed(true)
       setFileSize(res.fileSize)
       setStartOffset(res.startOffset)
       setHasMoreBefore(res.hasMoreBefore)
+      deferUnlock = true
       window.requestAnimationFrame(() => {
-        if (requestEpochRef.current === epoch && box) {
-          box.scrollTop = box.scrollHeight - prevHeight + prevTop
+        if (requestEpochRef.current === epoch) {
+          if (box) {
+            box.scrollTop = box.scrollHeight - prevHeight + prevTop
+          }
+          loadingMoreRef.current = false
+          setChunkLoading(false)
         }
       })
     } catch (err) {
@@ -151,7 +166,7 @@ export function LogFilesPanel() {
         message.error(err instanceof Error ? err.message : "向前加载失败")
       }
     } finally {
-      if (requestEpochRef.current === epoch) {
+      if (!deferUnlock && requestEpochRef.current === epoch) {
         loadingMoreRef.current = false
         setChunkLoading(false)
       }
@@ -172,14 +187,14 @@ export function LogFilesPanel() {
       })
       if (requestEpochRef.current !== epoch) return
       if (res.content.length > 0) {
+        const nextLen = contentLenRef.current + res.content.length
+        const trimmed = nextLen > MAX_VIEWER_CHARS
+        contentLenRef.current = Math.min(nextLen, MAX_VIEWER_CHARS)
         setContent((prev) => {
           const merged = prev + res.content
-          if (merged.length > MAX_VIEWER_CHARS) {
-            setContentTrimmed(true)
-            return merged.slice(-MAX_VIEWER_CHARS)
-          }
-          return merged
+          return merged.length > MAX_VIEWER_CHARS ? merged.slice(-MAX_VIEWER_CHARS) : merged
         })
+        if (trimmed) setContentTrimmed(true)
       }
       setFileSize(res.fileSize)
       setEndOffset(res.endOffset)
@@ -215,14 +230,14 @@ export function LogFilesPanel() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => debugApi.deleteLogFile(id),
-    onSuccess: async (res, id) => {
+    onSuccess: async (res) => {
       if (res.deletedCount > 0 && res.failed.length === 0) {
         message.success("日志文件已删除")
-        if (id === selectedId) setSelectedId(null)
       } else {
         const errText = res.failed[0]?.error || "删除日志文件失败"
         message.error(errText)
       }
+      // 先刷新文件列表，再由统一的选中校验 effect 切换到新首项或清空，避免立刻重选已删除文件触发 404
       await listQuery.refetch()
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "删除失败"),
@@ -230,7 +245,7 @@ export function LogFilesPanel() {
 
   const handleScroll = () => {
     const box = viewerRef.current
-    if (box && box.scrollTop <= 36 && hasMoreBefore && !loadingMoreRef.current) {
+    if (box && box.scrollTop <= 36 && hasMoreBefore && !loadingMoreRef.current && !contentTrimmed) {
       void loadEarlier()
     }
   }
@@ -252,114 +267,29 @@ export function LogFilesPanel() {
       </Col>
 
       <Col xs={24} md={16}>
-        <Card
-          size="small"
-          title={
-            selectedFile ? (
-              <Space size={6} wrap>
-                <span>{selectedFile.name}</span>
-                <Typography.Text type="secondary" className="text-xs font-normal">
-                  {formatLogBytes(startOffset)} ~ {formatLogBytes(endOffset)} / {formatLogBytes(fileSize)}
-                </Typography.Text>
-              </Space>
-            ) : (
-              "请选择左侧日志文件"
-            )
-          }
-          extra={
-            selectedId && (
-              <Space wrap size="small">
-                <Button
-                  size="small"
-                  type={wordWrap ? "primary" : "default"}
-                  ghost={wordWrap}
-                  icon={<MenuUnfoldOutlined />}
-                  onClick={() => setWordWrap((w) => !w)}
-                >
-                  强制换行
-                </Button>
-                <Button
-                  size="small"
-                  icon={<ArrowUpOutlined />}
-                  disabled={!hasMoreBefore}
-                  loading={chunkLoading}
-                  onClick={() => void loadEarlier()}
-                >
-                  更早
-                </Button>
-                <Button
-                  size="small"
-                  icon={<ArrowDownOutlined />}
-                  loading={chunkLoading}
-                  onClick={() => void loadNewer()}
-                >
-                  {hasMoreAfter ? "加载更多" : "追尾刷新"}
-                </Button>
-                <Button
-                  size="small"
-                  icon={<ReloadOutlined />}
-                  loading={chunkLoading}
-                  onClick={() => void loadTail(selectedId)}
-                >
-                  重载末尾
-                </Button>
-                <Popconfirm
-                  title="确认清空此日志文件内容？"
-                  onConfirm={() => clearMutation.mutate(selectedId)}
-                >
-                  <Button size="small" icon={<ClearOutlined />} loading={clearMutation.isPending}>
-                    清空
-                  </Button>
-                </Popconfirm>
-                <Popconfirm
-                  title="确认删除此日志文件？不可恢复"
-                  onConfirm={() => deleteMutation.mutate(selectedId)}
-                >
-                  <Button
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    loading={deleteMutation.isPending}
-                  >
-                    删除
-                  </Button>
-                </Popconfirm>
-              </Space>
-            )
-          }
-        >
-          <div
-            ref={viewerRef}
-            onScroll={handleScroll}
-            className="mono h-[55vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2.5 text-xs leading-5 md:h-[calc(100vh-300px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
-          >
-            {!selectedId ? (
-              <div className="py-12 text-center opacity-50">请从左侧选择要查看的日志文件</div>
-            ) : content.length === 0 ? (
-              <div className="py-12 text-center opacity-50">
-                {chunkLoading ? "正在读取..." : "文件内容为空"}
-              </div>
-            ) : (
-              <>
-                {hasMoreBefore && (
-                  <div className="mb-2 text-center">
-                    <Button size="small" type="link" onClick={() => void loadEarlier()}>
-                      滚动到顶部或点击加载更早日志...
-                    </Button>
-                  </div>
-                )}
-                {contentTrimmed && (
-                  <div className="mb-2 text-center text-[11px] opacity-60">
-                    已达到单页显示上限 (512 KB)，超出部分已自动裁剪，可点击「重载末尾」恢复最新内容
-                  </div>
-                )}
-                <pre className={`m-0 ${wordWrap ? "break-all whitespace-pre-wrap" : "whitespace-pre"}`}>
-                  {content}
-                </pre>
-              </>
-            )}
-          </div>
-        </Card>
+        <LogFileViewerCard
+          selectedFile={selectedFile}
+          selectedId={selectedId}
+          content={content}
+          contentTrimmed={contentTrimmed}
+          fileSize={fileSize}
+          startOffset={startOffset}
+          endOffset={endOffset}
+          hasMoreBefore={hasMoreBefore}
+          hasMoreAfter={hasMoreAfter}
+          chunkLoading={chunkLoading}
+          clearing={clearMutation.isPending}
+          deleting={deleteMutation.isPending}
+          wordWrap={wordWrap}
+          viewerRef={viewerRef}
+          onToggleWordWrap={() => setWordWrap((w) => !w)}
+          onLoadEarlier={() => void loadEarlier()}
+          onLoadNewer={() => void loadNewer()}
+          onReloadTail={(id) => void loadTail(id)}
+          onClearFile={(id) => clearMutation.mutate(id)}
+          onDeleteFile={(id) => deleteMutation.mutate(id)}
+          onScroll={handleScroll}
+        />
       </Col>
     </Row>
   )

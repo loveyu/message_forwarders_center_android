@@ -55,11 +55,26 @@ export default function RuleLabPage() {
   const [denyCond, setDenyCond] = useState("")
   const [netEvalResult, setNetEvalResult] = useState<NetworkData | null>(null)
 
+  const hasTempYaml = useTempYaml && Boolean(tempYaml.trim())
+
   const injectMutation = useMutation({
     mutationFn: () => {
+      if (useTempYaml && !tempYaml.trim()) {
+        throw new Error("已开启离线临时 YAML，请先粘贴 YAML 配置")
+      }
       let headers: Record<string, string> | undefined
-      if (headersText.trim() && headersText.trim() !== "{}") {
-        headers = JSON.parse(headersText) as Record<string, string>
+      const trimmedHeaders = headersText.trim()
+      if (trimmedHeaders && trimmedHeaders !== "{}") {
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(trimmedHeaders)
+        } catch {
+          throw new Error("Headers 必须是合法的 JSON 对象")
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Headers 必须是 JSON 对象（键值对）")
+        }
+        headers = parsed as Record<string, string>
       }
       return debugApi.inject({
         source: source.trim() || undefined,
@@ -68,7 +83,7 @@ export default function RuleLabPage() {
         headers,
         dryRun,
         executeCalls,
-        yaml: useTempYaml && tempYaml.trim() ? tempYaml : undefined,
+        yaml: hasTempYaml ? tempYaml : undefined,
       })
     },
     onSuccess: (res) => {
@@ -83,12 +98,18 @@ export default function RuleLabPage() {
   })
 
   const netEvalMutation = useMutation({
-    mutationFn: () =>
-      debugApi.getNetwork({
+    mutationFn: () => {
+      const when = whenCond.trim() || undefined
+      const deny = denyCond.trim() || undefined
+      if (!when && !deny) {
+        throw new Error("请至少输入 when 或 deny 条件")
+      }
+      return debugApi.getNetwork({
         refresh: true,
-        when: whenCond.trim() || undefined,
-        deny: denyCond.trim() || undefined,
-      }),
+        when,
+        deny,
+      })
+    },
     onSuccess: (res) => setNetEvalResult(res),
     onError: (err) => message.error(err instanceof Error ? err.message : "网络条件检测失败"),
   })
@@ -170,7 +191,7 @@ export default function RuleLabPage() {
                 />
               )}
 
-              {!dryRun && !useTempYaml ? (
+              {!dryRun && !hasTempYaml ? (
                 <Popconfirm
                   title="当前已关闭 Dry-Run，将向目标 Output 真实发送消息，确认执行？"
                   onConfirm={() => injectMutation.mutate()}
@@ -254,7 +275,7 @@ export default function RuleLabPage() {
           <Alert
             type={netEvalResult.evaluation.enabled ? "success" : "warning"}
             showIcon
-            message={`求值结果：${netEvalResult.evaluation.enabled ? "允许启用 (true)" : "不满足条件 (false)"}`}
+            title={`求值结果：${netEvalResult.evaluation.enabled ? "允许启用 (true)" : "不满足条件 (false)"}`}
             description={
               <div className="mono text-xs">
                 <div>当前网络: {netEvalResult.networkType ?? "无"} / SSID: {netEvalResult.ssid ?? "-"}</div>

@@ -23,13 +23,25 @@ import { probeDebugTargetHealth } from "./debug-proxy-http.mjs"
 const DEFAULT_DEBUG_PACKAGE = "info.loveyu.mfca.debug"
 const DEFAULT_DEBUG_PORT = 27345
 const ADB_TIMEOUT_MS = 3000
+const ANDROID_PACKAGE_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/
+
+export function sanitizeDebugPackage(raw) {
+  const trimmed = String(raw || "").trim()
+  return ANDROID_PACKAGE_PATTERN.test(trimmed) ? trimmed : DEFAULT_DEBUG_PACKAGE
+}
 
 /** 从仓库根目录 `.fg-debug.env` 解析本地调试配置（与 scripts/fg-debug.py 共享）。 */
 export function loadRepoDebugEnv(repoRoot) {
   const envFile = resolve(repoRoot, ".fg-debug.env")
   if (!existsSync(envFile)) return {}
+  let content = ""
+  try {
+    content = readFileSync(envFile, "utf-8")
+  } catch {
+    return {}
+  }
   const result = {}
-  const lines = readFileSync(envFile, "utf-8").split(/\r?\n/)
+  const lines = content.split(/\r?\n/)
   for (const raw of lines) {
     const line = raw.trim()
     if (!line || line.startsWith("#")) continue
@@ -227,13 +239,14 @@ export function resolveDebugProxyTarget({ env = {}, repoRoot, setupForward = tru
 
   if (isAdbEnabled(env, repoDebugEnv)) {
     const preferredSerial = (env.FG_ADB_SERIAL || repoDebugEnv.FG_ADB_SERIAL || "").trim()
+    const { adbTargets } = resolveInitialAdbReconnectConfig(env, repoDebugEnv)
     const devRes = runAdbSync(["devices"])
     const serial =
-      !devRes.error && devRes.status === 0 ? pickOnlineSerial(devRes.stdout, preferredSerial) : null
+      !devRes.error && devRes.status === 0
+        ? pickOnlineSerial(devRes.stdout, preferredSerial, adbTargets)
+        : null
     if (serial) {
-      const pkg =
-        (env.FG_DEBUG_PACKAGE || repoDebugEnv.FG_DEBUG_PACKAGE || "").trim() ||
-        DEFAULT_DEBUG_PACKAGE
+      const pkg = sanitizeDebugPackage(env.FG_DEBUG_PACKAGE || repoDebugEnv.FG_DEBUG_PACKAGE)
       const envPort = parsePort(env.FG_DEBUG_PORT || repoDebugEnv.FG_DEBUG_PORT)
       const prefRes = runAdbSync([
         "-s",
@@ -307,8 +320,7 @@ export function resolveDebugProxyTarget({ env = {}, repoRoot, setupForward = tru
 }
 
 async function resolveAdbSerialCandidate(serial, env, repoDebugEnv) {
-  const pkg =
-    (env.FG_DEBUG_PACKAGE || repoDebugEnv.FG_DEBUG_PACKAGE || "").trim() || DEFAULT_DEBUG_PACKAGE
+  const pkg = sanitizeDebugPackage(env.FG_DEBUG_PACKAGE || repoDebugEnv.FG_DEBUG_PACKAGE)
   const envPort = parsePort(env.FG_DEBUG_PORT || repoDebugEnv.FG_DEBUG_PORT)
   const prefRes = await runAdbAsync([
     "-s",

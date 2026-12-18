@@ -10,9 +10,10 @@ import { execFile } from "node:child_process"
 import net from "node:net"
 
 export const DEFAULT_ADB_CONNECT_TARGET = "127.0.0.1:15553"
+export const MAX_ADB_TARGETS = 10
 const ADB_CMD_TIMEOUT_MS = 4000
 const TCP_PROBE_TIMEOUT_MS = 500
-const HOST_PORT_PATTERN = /^[a-zA-Z0-9._-]+:\d{1,5}$/
+const HOST_PORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*:\d{1,5}$/
 
 export function runAdbAsync(args, timeoutMs = ADB_CMD_TIMEOUT_MS) {
   return new Promise((resolveResult) => {
@@ -60,8 +61,8 @@ export function normalizeAdbTarget(raw) {
   return `${host}:${port}`
 }
 
-/** 解析逗号/空格/换行分隔的 ADB 目标列表并去重。 */
-export function parseAdbTargetList(input) {
+/** 解析逗号/空格/换行分隔的 ADB 目标列表并去重（支持最大数量上限）。 */
+export function parseAdbTargetList(input, maxTargets = MAX_ADB_TARGETS) {
   const parts = Array.isArray(input)
     ? input
     : String(input || "")
@@ -74,6 +75,7 @@ export function parseAdbTargetList(input) {
     if (normalized && !seen.has(normalized)) {
       seen.add(normalized)
       result.push(normalized)
+      if (maxTargets > 0 && result.length >= maxTargets) break
     }
   }
   return result
@@ -141,7 +143,7 @@ export function probeTcpReachable(hostPort, timeoutMs = TCP_PROBE_TIMEOUT_MS) {
     }
     const host = hostPort.slice(0, idx)
     const port = Number(hostPort.slice(idx + 1))
-    if (!host || !Number.isInteger(port) || port <= 0) {
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
       resolveReachable(false)
       return
     }

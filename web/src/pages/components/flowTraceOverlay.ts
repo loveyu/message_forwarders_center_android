@@ -133,7 +133,7 @@ export function computeTraceOverlays(
     }
   }
 
-  for (const rule of traceDetail.detail.rules) {
+  for (const rule of traceDetail.detail?.rules ?? []) {
     const ruleNodeId = `RULE:${rule.ruleName}`
     const outputs: OutputTraceItem[] = rule.steps.flatMap((s) => s.outputs)
     let ruleTone: FlowTraceTone = rule.error ? "error" : "success"

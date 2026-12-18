@@ -12,9 +12,10 @@ interface ComponentTraceSectionProps {
 /** 在组件详情抽屉顶部展示当前组件在已叠加 Trace 中的实际执行情况。 */
 export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSectionProps) {
   const detail = traceDetail.detail
+  const rules = detail?.rules ?? []
 
   if (item.type === "RULE") {
-    const matchedRules = detail.rules.filter((r) => r.ruleName === item.id || r.ruleName === item.name)
+    const matchedRules = rules.filter((r) => r.ruleName === item.id || r.ruleName === item.name)
     if (matchedRules.length === 0) return null
     return (
       <Card
@@ -34,7 +35,7 @@ export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSecti
   }
 
   if (item.type === "OUTPUT") {
-    const outputRecords = detail.rules.flatMap((rule) =>
+    const outputRecords = rules.flatMap((rule) =>
       rule.steps.flatMap((step) =>
         step.outputs
           .filter((o) => o.name === item.id || o.name === item.name)
@@ -100,7 +101,9 @@ export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSecti
     )
   }
 
-  // Input 节点：匹配 source 展示本次输入内容
+  // 仅对 Input 类节点匹配 source 展示本次输入内容，避免同名 LINK / QUEUE 误展示
+  if (item.type === "LINK" || item.type === "QUEUE") return null
+
   const isSourceMatch =
     item.name === traceDetail.source ||
     item.id === traceDetail.source ||

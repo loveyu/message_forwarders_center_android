@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router"
-import { Alert, App as AntdApp, Button, Card, Input, Select } from "antd"
-import { SearchOutlined } from "@ant-design/icons"
+import { Alert, App as AntdApp, Button } from "antd"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type {
@@ -11,16 +10,13 @@ import type {
 } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
 import { CapturedNotificationDetailDrawer } from "./CapturedNotificationDetailDrawer"
+import { CapturedNotificationsFilterBar } from "./CapturedNotificationsFilterBar"
 import { CapturedNotificationsTable } from "./CapturedNotificationsTable"
 import { CapturedStatusSummary } from "./CapturedStatusSummary"
-import { NotificationBatchActions } from "./NotificationBatchActions"
 import {
   buildCapturedPlainText,
   buildCapturedRecordJson,
-  CAPTURED_STATUS_META,
-  CAPTURED_STATUS_ORDER,
   copyToClipboard,
-  TIME_RANGE_OPTIONS,
 } from "./notificationHelpers"
 
 interface CapturedNotificationsPanelProps {
@@ -36,6 +32,7 @@ export function CapturedNotificationsPanel({
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const [keywordInput, setKeywordInput] = useState("")
   const [keyword, setKeyword] = useState("")
@@ -71,10 +68,10 @@ export function CapturedNotificationsPanel({
 
   const listQ = useQuery({
     queryKey: ["notifications", "captured", queryParams],
-    queryFn: () => debugApi.getCapturedNotifications(queryParams),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getCapturedNotifications(queryParams, { signal }),
+    enabled: Boolean(token) && !authRequired,
     placeholderData: keepPreviousData,
-    refetchInterval: autoRefresh ? 5_000 : false,
+    refetchInterval: autoRefresh && !authRequired ? 5_000 : false,
     retry: false,
   })
 
@@ -84,12 +81,40 @@ export function CapturedNotificationsPanel({
     }
   }, [listQ.data?.total, onTotalChange])
 
+  // 切换筛选或刷新导致当前页记录变化时，自动裁剪已选 ID，避免误删不可见记录
+  const currentItems = listQ.data?.items
+  useEffect(() => {
+    if (!currentItems) return
+    const visibleIds = new Set(currentItems.map((item) => item.id))
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev
+      const next = prev.filter((id) => visibleIds.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [currentItems])
+
+  // 末页删空或总条数缩小时自动回退页码，避免滞留空页
+  const matched = listQ.data?.matched ?? 0
+  const total = listQ.data?.total ?? 0
+  useEffect(() => {
+    if (listQ.isPlaceholderData || listQ.isFetching || !listQ.data) return
+    if (page > 1 && (page - 1) * pageSize >= matched) {
+      setPage(Math.max(1, Math.ceil(matched / pageSize)))
+    }
+  }, [listQ.isPlaceholderData, listQ.isFetching, listQ.data, page, pageSize, matched])
+
   const hasFilters = Boolean(keyword || statusFilter || packageName || timeRange !== "all")
 
   const deleteIdsMutation = useMutation({
     mutationFn: (ids: number[]) => debugApi.deleteCapturedNotifications({ ids }),
     onSuccess: (res, ids) => {
-      message.success(`已删除 ${res.deletedCount} 条捕获通知`)
+      if (res.deletedCount === 0) {
+        message.info("未找到可删除的捕获通知（可能已被清理）")
+      } else if (res.deletedCount < ids.length) {
+        message.warning(`已删除 ${res.deletedCount} / ${ids.length} 条捕获通知`)
+      } else {
+        message.success(`已删除 ${res.deletedCount} 条捕获通知`)
+      }
       setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)))
       if (activeRecord && ids.includes(activeRecord.id)) {
         setActiveRecord(null)
@@ -109,7 +134,11 @@ export function CapturedNotificationsPanel({
         timeRange,
       }),
     onSuccess: (res) => {
-      message.success(`已清理 ${res.deletedCount} 条捕获通知`)
+      if (res.deletedCount === 0) {
+        message.info("没有可清理的捕获通知")
+      } else {
+        message.success(`已清理 ${res.deletedCount} 条捕获通知`)
+      }
       setSelectedIds([])
       setActiveRecord(null)
       setPage(1)
@@ -143,8 +172,7 @@ export function CapturedNotificationsPanel({
     setSelectedIds([])
   }
 
-  const matched = listQ.data?.matched ?? 0
-  const total = listQ.data?.total ?? 0
+  const clearPending = listQ.isPlaceholderData || keywordInput.trim() !== keyword
 
   return (
     <div className="space-y-3">
@@ -160,81 +188,38 @@ export function CapturedNotificationsPanel({
         }}
       />
 
-      <Card size="small">
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索应用 / 包名 / 标题 / 内容"
-              value={keywordInput}
-              onChange={(e) => setKeywordInput(e.target.value)}
-              className="w-full sm:w-[250px]"
-            />
-            <Select<NotificationTimeRange>
-              value={timeRange}
-              onChange={(v) => {
-                setTimeRange(v)
-                setPage(1)
-              }}
-              className="min-w-[120px] flex-1 sm:w-[120px] sm:flex-none"
-              options={TIME_RANGE_OPTIONS}
-            />
-            <Select<CapturedNotificationStatus>
-              allowClear
-              placeholder="处理状态"
-              value={statusFilter}
-              onChange={(v) => {
-                setStatusFilter(v)
-                setPage(1)
-              }}
-              className="min-w-[125px] flex-1 sm:w-[125px] sm:flex-none"
-              options={CAPTURED_STATUS_ORDER.map((k) => ({
-                label: CAPTURED_STATUS_META[k].label,
-                value: k,
-              }))}
-            />
-            <Select
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              placeholder="来源应用"
-              value={packageName}
-              onChange={(v) => {
-                setPackageName(v)
-                setPage(1)
-              }}
-              className="w-full sm:w-[220px]"
-              options={(listQ.data?.filters.apps ?? []).map((app) => ({
-                label:
-                  app.appName && app.appName !== app.packageName
-                    ? `${app.appName} (${app.packageName})`
-                    : app.packageName,
-                value: app.packageName,
-              }))}
-            />
-            {hasFilters && (
-              <Button size="small" type="link" onClick={resetFilters}>
-                重置筛选
-              </Button>
-            )}
-          </div>
-
-          <NotificationBatchActions
-            entityLabel="捕获通知"
-            matched={matched}
-            total={total}
-            hasFilters={hasFilters}
-            selectedCount={selectedIds.length}
-            deletingSelected={deleteIdsMutation.isPending}
-            clearingFiltered={clearFilteredMutation.isPending}
-            refreshing={listQ.isFetching}
-            onDeleteSelected={() => deleteIdsMutation.mutate(selectedIds)}
-            onClearFiltered={() => clearFilteredMutation.mutate()}
-            onRefresh={() => void listQ.refetch()}
-          />
-        </div>
-      </Card>
+      <CapturedNotificationsFilterBar
+        keywordInput={keywordInput}
+        timeRange={timeRange}
+        statusFilter={statusFilter}
+        packageName={packageName}
+        apps={listQ.data?.filters.apps ?? []}
+        hasFilters={hasFilters}
+        matched={matched}
+        total={total}
+        selectedCount={selectedIds.length}
+        deletingSelected={deleteIdsMutation.isPending}
+        clearingFiltered={clearFilteredMutation.isPending}
+        clearDisabled={clearPending}
+        refreshing={listQ.isFetching}
+        onKeywordInputChange={setKeywordInput}
+        onTimeRangeChange={(v) => {
+          setTimeRange(v)
+          setPage(1)
+        }}
+        onStatusChange={(v) => {
+          setStatusFilter(v)
+          setPage(1)
+        }}
+        onPackageNameChange={(v) => {
+          setPackageName(v)
+          setPage(1)
+        }}
+        onResetFilters={resetFilters}
+        onDeleteSelected={() => deleteIdsMutation.mutate(selectedIds)}
+        onClearFiltered={() => clearFilteredMutation.mutate()}
+        onRefresh={() => void listQ.refetch()}
+      />
 
       {listQ.isError && (
         <Alert
@@ -252,7 +237,7 @@ export function CapturedNotificationsPanel({
 
       <CapturedNotificationsTable
         items={listQ.data?.items ?? []}
-        loading={listQ.isPending}
+        loading={listQ.isPending || listQ.isPlaceholderData}
         hasFilters={hasFilters}
         page={page}
         pageSize={pageSize}

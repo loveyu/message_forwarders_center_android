@@ -1,25 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
-import {
-  Alert,
-  App as AntdApp,
-  Button,
-  Card,
-  Input,
-  Popconfirm,
-  Select,
-  Space,
-  Switch,
-  Tag,
-  Typography,
-} from "antd"
-import { DeleteOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons"
+import { Alert, App as AntdApp, Button, Popconfirm, Space, Switch, Tag, Typography } from "antd"
+import { DeleteOutlined, ReloadOutlined } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { NotificationTimeRange } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
 import { TraceDetailDrawer } from "./traces/TraceDetailDrawer"
-import { TRACE_STATUS_META } from "./traces/traceHelpers"
+import { TracesFilterCard } from "./traces/TracesFilterCard"
 import { TracesTable } from "./traces/TracesTable"
 
 const PAGE_SIZE = 50
@@ -30,7 +18,7 @@ export default function TracesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
-  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const [keyword, setKeyword] = useState("")
   const [debouncedKeyword, setDebouncedKeyword] = useState("")
@@ -83,10 +71,31 @@ export default function TracesPage() {
 
   const tracesQ = useQuery({
     queryKey: ["traces", queryParams],
-    queryFn: () => debugApi.getTraces(queryParams),
-    enabled: Boolean(token) && !authPromptOpen,
-    refetchInterval: autoRefresh && !authPromptOpen ? 3_000 : false,
+    queryFn: ({ signal }) => debugApi.getTraces(queryParams, { signal }),
+    enabled: Boolean(token) && !authRequired,
+    refetchInterval: autoRefresh && !authRequired ? 3_000 : false,
+    retry: false,
   })
+
+  // 切筛选、翻页或轮询淘汰旧记录时裁剪勾选集合，避免误删不可见记录
+  const currentItems = tracesQ.data?.items
+  useEffect(() => {
+    if (!currentItems) return
+    const visibleIds = new Set<React.Key>(currentItems.map((item) => item.id))
+    setSelectedRowKeys((prev) => {
+      if (prev.length === 0) return prev
+      const next = prev.filter((k) => visibleIds.has(k))
+      return next.length === prev.length ? prev : next
+    })
+  }, [currentItems])
+
+  // 末页删空或总条数缩小时自动回退页码
+  useEffect(() => {
+    if (tracesQ.isFetching || !tracesQ.data) return
+    if (page > 1 && (page - 1) * PAGE_SIZE >= tracesQ.data.matched) {
+      setPage(Math.max(1, Math.ceil(tracesQ.data.matched / PAGE_SIZE)))
+    }
+  }, [tracesQ.isFetching, tracesQ.data, page])
 
   const toggleCaptureMutation = useMutation({
     mutationFn: (enabled: boolean) => debugApi.updateSettings({ debugTraceEnabled: enabled }),
@@ -107,6 +116,7 @@ export default function TracesPage() {
       message.success(`已删除 ${res.deletedCount} 条调用链记录`)
       setSelectedRowKeys([])
       if (payload.mode === "all") {
+        setPage(1)
         setActiveTraceId(null)
         queryClient.removeQueries({ queryKey: ["trace-detail"] })
       } else {
@@ -123,8 +133,9 @@ export default function TracesPage() {
   })
 
   const data = tracesQ.data
-  const statusEntries = Object.entries(TRACE_STATUS_META).filter(
-    ([key]) => (data?.statusCounts[key] ?? 0) > 0 || statusFilter === key,
+  const allStatusCount = useMemo(
+    () => Object.values(data?.statusCounts ?? {}).reduce((sum, n) => sum + n, 0),
+    [data?.statusCounts],
   )
 
   return (
@@ -190,13 +201,15 @@ export default function TracesPage() {
           )}
           <Popconfirm
             title="确认清空全部调用链 SQLite 记录？"
+            disabled={(data?.total ?? 0) === 0 || deleteMutation.isPending}
             onConfirm={() => deleteMutation.mutate({ mode: "all" })}
           >
             <Button
               size="small"
               danger
               icon={<DeleteOutlined />}
-              disabled={(data?.total ?? 0) === 0}
+              disabled={(data?.total ?? 0) === 0 || deleteMutation.isPending}
+              loading={deleteMutation.isPending && deleteMutation.variables?.mode === "all"}
             >
               清空
             </Button>
@@ -204,96 +217,40 @@ export default function TracesPage() {
         </Space>
       </div>
 
-      <Card size="small">
-        <div className="space-y-2.5">
-          {statusEntries.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Tag.CheckableTag
-                checked={!statusFilter}
-                onChange={() => {
-                  setStatusFilter(undefined)
-                  setPage(1)
-                }}
-              >
-                全部 ({data?.matched ?? 0})
-              </Tag.CheckableTag>
-              {statusEntries.map(([key, meta]) => (
-                <Tag.CheckableTag
-                  key={key}
-                  checked={statusFilter === key}
-                  onChange={(checked) => {
-                    setStatusFilter(checked ? key : undefined)
-                    setPage(1)
-                  }}
-                >
-                  {meta.label} ({data?.statusCounts[key] ?? 0})
-                </Tag.CheckableTag>
-              ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索摘要 / 输入内容 / Trace ID"
-              value={keyword}
-              onChange={(e) => {
-                setKeyword(e.target.value)
-                setPage(1)
-              }}
-              className="w-full sm:w-[240px]"
-            />
-            <Select
-              allowClear
-              placeholder="筛选 Input 源"
-              value={sourceFilter}
-              onChange={(v) => {
-                setSourceFilter(v)
-                setPage(1)
-              }}
-              className="min-w-[140px] flex-1 sm:w-[160px] sm:flex-none"
-              options={(data?.filters.sources ?? []).map((s) => ({ label: s, value: s }))}
-            />
-            <Select
-              allowClear
-              placeholder="筛选规则"
-              value={ruleFilter}
-              onChange={(v) => {
-                setRuleFilter(v)
-                setPage(1)
-              }}
-              className="min-w-[140px] flex-1 sm:w-[170px] sm:flex-none"
-              options={(data?.filters.rules ?? []).map((r) => ({ label: r, value: r }))}
-            />
-            <Select
-              allowClear
-              placeholder="筛选输出"
-              value={outputFilter}
-              onChange={(v) => {
-                setOutputFilter(v)
-                setPage(1)
-              }}
-              className="min-w-[140px] flex-1 sm:w-[170px] sm:flex-none"
-              options={(data?.filters.outputs ?? []).map((o) => ({ label: o, value: o }))}
-            />
-            <Select<NotificationTimeRange>
-              value={timeRange}
-              onChange={(v) => {
-                setTimeRange(v)
-                setPage(1)
-              }}
-              className="min-w-[110px] flex-1 sm:w-[110px] sm:flex-none"
-              options={[
-                { label: "全部时间", value: "all" },
-                { label: "今天", value: "today" },
-                { label: "近 7 天", value: "week" },
-                { label: "近 30 天", value: "month" },
-              ]}
-            />
-          </div>
-        </div>
-      </Card>
+      <TracesFilterCard
+        data={data}
+        allStatusCount={allStatusCount}
+        statusFilter={statusFilter}
+        keyword={keyword}
+        sourceFilter={sourceFilter}
+        ruleFilter={ruleFilter}
+        outputFilter={outputFilter}
+        timeRange={timeRange}
+        onStatusChange={(v) => {
+          setStatusFilter(v)
+          setPage(1)
+        }}
+        onKeywordChange={(v) => {
+          setKeyword(v)
+          setPage(1)
+        }}
+        onSourceChange={(v) => {
+          setSourceFilter(v)
+          setPage(1)
+        }}
+        onRuleChange={(v) => {
+          setRuleFilter(v)
+          setPage(1)
+        }}
+        onOutputChange={(v) => {
+          setOutputFilter(v)
+          setPage(1)
+        }}
+        onTimeRangeChange={(v) => {
+          setTimeRange(v)
+          setPage(1)
+        }}
+      />
 
       {tracesQ.isError && (
         <Alert

@@ -23,14 +23,30 @@ const ALL_PLUGIN_TAGS = [
 export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
   const { message } = AntdApp.useApp()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const [selectedTag, setSelectedTag] = useState<string>("ALL")
   const [keyword, setKeyword] = useState("")
+  const [debouncedKeyword, setDebouncedKeyword] = useState("")
   const [polling, setPolling] = useState(true)
   const [logs, setLogs] = useState<LogItem[]>([])
   const [logsLoading, setLogsLoading] = useState(false)
   const lastLogIdRef = useRef<number>(0)
+  const fetchEpochRef = useRef<number>(0)
+  const inFlightRef = useRef<boolean>(false)
   const logBoxRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedKeyword(keyword), 300)
+    return () => window.clearTimeout(timer)
+  }, [keyword])
+
+  useEffect(() => {
+    return () => {
+      fetchEpochRef.current += 1
+      inFlightRef.current = false
+    }
+  }, [])
 
   const tagOptions = useMemo(() => {
     const opts = [
@@ -49,30 +65,44 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
 
   const fetchPluginLogs = useCallback(
     async (reset: boolean) => {
-      if (!token) return
+      if (!token || authRequired) return
+      if (!reset && inFlightRef.current) return
+      const epoch = reset ? ++fetchEpochRef.current : fetchEpochRef.current
+      inFlightRef.current = true
       if (reset) setLogsLoading(true)
       try {
         const res = await debugApi.getLogs({
           sinceId: reset ? 0 : lastLogIdRef.current,
           tag: selectedTag === "ALL" ? ALL_PLUGIN_TAGS : selectedTag,
-          q: keyword.trim() || undefined,
+          q: debouncedKeyword.trim() || undefined,
           limit: reset ? 200 : 150,
         })
+        if (fetchEpochRef.current !== epoch) return
         if (reset) {
           setLogs(res.items)
         } else if (res.items.length > 0) {
-          setLogs((prev) => [...prev, ...res.items].slice(-800))
+          setLogs((prev) => {
+            const maxId = prev.length > 0 ? prev[prev.length - 1].id : 0
+            const fresh = res.items.filter((item) => item.id > maxId)
+            if (fresh.length === 0) return prev
+            return [...prev, ...fresh].slice(-800)
+          })
         }
         if (res.lastLogId > lastLogIdRef.current || reset) {
           lastLogIdRef.current = res.lastLogId
         }
       } catch (err) {
-        if (reset) message.error(err instanceof Error ? err.message : "拉取插件日志失败")
+        if (reset && fetchEpochRef.current === epoch) {
+          message.error(err instanceof Error ? err.message : "拉取插件日志失败")
+        }
       } finally {
-        if (reset) setLogsLoading(false)
+        if (fetchEpochRef.current === epoch) {
+          inFlightRef.current = false
+          if (reset) setLogsLoading(false)
+        }
       }
     },
-    [token, selectedTag, keyword, message],
+    [token, authRequired, selectedTag, debouncedKeyword, message],
   )
 
   useEffect(() => {
@@ -81,12 +111,12 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
   }, [fetchPluginLogs])
 
   useEffect(() => {
-    if (!polling || !token) return
+    if (!polling || !token || authRequired) return
     const timer = window.setInterval(() => {
       if (!document.hidden) void fetchPluginLogs(false)
     }, 2_000)
     return () => window.clearInterval(timer)
-  }, [polling, token, fetchPluginLogs])
+  }, [polling, token, authRequired, fetchPluginLogs])
 
   useEffect(() => {
     if (logBoxRef.current) {

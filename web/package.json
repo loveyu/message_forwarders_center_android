@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
+    "test": "node --test scripts/*.test.mjs",
     "format": "prettier --write ."
   },
   "dependencies": {

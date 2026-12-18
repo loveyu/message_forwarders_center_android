@@ -17,13 +17,14 @@ function formatBytes(bytes: number): string {
 
 export default function PluginsPage() {
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const pluginsQuery = useQuery({
     queryKey: ["plugins"],
-    queryFn: () => debugApi.getPlugins(),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getPlugins({ signal }),
+    enabled: Boolean(token) && !authRequired,
     retry: false,
-    refetchInterval: 3_000,
+    refetchInterval: !authRequired ? 3_000 : false,
   })
 
   const allSlots = useMemo<PluginSlotItem[]>(() => {

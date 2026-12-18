@@ -1,45 +1,26 @@
 import { useEffect, useRef, useState } from "react"
-import {
-  Alert,
-  App as AntdApp,
-  Button,
-  Card,
-  Checkbox,
-  Col,
-  Input,
-  Popconfirm,
-  Row,
-  Space,
-  Table,
-  Typography,
-} from "antd"
-import {
-  CheckCircleOutlined,
-  CloudDownloadOutlined,
-  HistoryOutlined,
-  ReloadOutlined,
-  SaveOutlined,
-} from "@ant-design/icons"
+import { Alert, App as AntdApp, Card, Col, Row } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CodeBlock } from "@/components/CodeBlock"
 import { CodeEditor } from "@/components/CodeEditor"
+import { DebugApiError } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
-import type { BackupItem, ConfigValidationData } from "@/core/api/types"
+import type { ConfigValidationData } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore } from "@/core/store/app"
-
-function formatTime(ms: number): string {
-  return new Date(ms).toLocaleString()
-}
+import { ConfigHeaderBar } from "./config/ConfigHeaderBar"
+import { ConfigSidebarCards } from "./config/ConfigSidebarCards"
+import { ConfigValidationAlert } from "./config/ConfigValidationAlert"
 
 export default function ConfigPage() {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
+  const canQuery = Boolean(token) && !authRequired
   const isMobile = useIsMobile()
-  const btnSize = isMobile ? "small" : "middle"
 
   const [yamlText, setYamlText] = useState("")
+  const [isDirty, setIsDirty] = useState(false)
   const [persist, setPersist] = useState(true)
   const [downloadUrl, setDownloadUrl] = useState("")
   const [downloadInsecure, setDownloadInsecure] = useState(false)
@@ -47,17 +28,37 @@ export default function ConfigPage() {
   const [lastApplyMsg, setLastApplyMsg] = useState<string | null>(null)
 
   const yamlDirtyRef = useRef(false)
+  const yamlTextRef = useRef(yamlText)
+  yamlTextRef.current = yamlText
   const urlInitializedRef = useRef(false)
+
+  const markDirty = (dirty: boolean) => {
+    yamlDirtyRef.current = dirty
+    setIsDirty(dirty)
+  }
+
+  const showConfigError = (err: unknown, fallback: string) => {
+    if (err instanceof DebugApiError && Array.isArray(err.details?.errors)) {
+      const details = err.details as unknown as ConfigValidationData
+      setValidation({
+        valid: Boolean(details.valid),
+        errors: details.errors,
+        warnings: Array.isArray(details.warnings) ? details.warnings : [],
+        summary: details.summary,
+      })
+    }
+    message.error(err instanceof Error ? err.message : fallback)
+  }
 
   const configQ = useQuery({
     queryKey: ["config"],
-    queryFn: () => debugApi.getConfig(),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getConfig({ signal }),
+    enabled: canQuery,
   })
   const backupsQ = useQuery({
     queryKey: ["backups"],
-    queryFn: () => debugApi.getBackups(),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getBackups({ signal }),
+    enabled: canQuery,
   })
 
   useEffect(() => {
@@ -69,11 +70,12 @@ export default function ConfigPage() {
       urlInitializedRef.current = true
       setDownloadUrl(configQ.data.configUrl)
     }
-  }, [configQ.data])
+  }, [configQ.data, configQ.dataUpdatedAt])
 
   const validateMutation = useMutation({
-    mutationFn: () => debugApi.validateConfig(yamlText),
-    onSuccess: (res) => {
+    mutationFn: (snapshotYaml: string) => debugApi.validateConfig(snapshotYaml),
+    onSuccess: (res, snapshotYaml) => {
+      if (yamlTextRef.current !== snapshotYaml) return
       setValidation(res)
       if (res.valid) {
         message.success("YAML 校验通过")
@@ -85,23 +87,23 @@ export default function ConfigPage() {
   })
 
   const applyMutation = useMutation({
-    mutationFn: () =>
-      debugApi.applyConfig({
-        yaml: yamlText,
-        persist,
-        configUrl: downloadUrl.trim() || undefined,
-      }),
-    onSuccess: (res) => {
-      yamlDirtyRef.current = false
+    mutationFn: (vars: { yaml: string; persist: boolean; configUrl?: string }) =>
+      debugApi.applyConfig(vars),
+    onSuccess: (res, vars) => {
+      if (vars.persist && yamlTextRef.current === vars.yaml) {
+        markDirty(false)
+      }
       setValidation(null)
       const summary = `热加载成功 (${res.elapsedMs}ms) · 运行组件 ${res.componentRunning}/${res.componentTotal} · 错误 ${res.componentErrors.length}`
       setLastApplyMsg(summary)
       message.success(summary)
       void queryClient.invalidateQueries({ queryKey: ["status"] })
       void queryClient.invalidateQueries({ queryKey: ["components"] })
-      void queryClient.invalidateQueries({ queryKey: ["config"] })
+      if (vars.persist) {
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+      }
     },
-    onError: (err) => message.error(err instanceof Error ? err.message : "应用失败"),
+    onError: (err) => showConfigError(err, "应用失败"),
   })
 
   const downloadMutation = useMutation({
@@ -114,130 +116,90 @@ export default function ConfigPage() {
         backup: true,
       }),
     onSuccess: (res) => {
-      yamlDirtyRef.current = false
+      markDirty(false)
+      setValidation(null)
       message.success(`远程配置拉取并应用成功 (${res.elapsedMs ?? 0}ms)`)
-      void queryClient.invalidateQueries({ queryKey: ["config"] })
+      void configQ.refetch().then((r) => {
+        if (r.data && !yamlDirtyRef.current) {
+          setYamlText(r.data.yaml)
+        }
+      })
       void queryClient.invalidateQueries({ queryKey: ["backups"] })
       void queryClient.invalidateQueries({ queryKey: ["status"] })
       void queryClient.invalidateQueries({ queryKey: ["components"] })
     },
-    onError: (err) => message.error(err instanceof Error ? err.message : "远程下载失败"),
+    onError: (err) => showConfigError(err, "远程下载失败"),
   })
 
   const restoreMutation = useMutation({
     mutationFn: (fileName: string) =>
       debugApi.restoreBackup({ fileName, apply: true, persist: true }),
     onSuccess: (_, fileName) => {
-      yamlDirtyRef.current = false
+      markDirty(false)
+      setValidation(null)
       message.success(`已恢复备份 ${fileName} 并热加载`)
-      void queryClient.invalidateQueries({ queryKey: ["config"] })
+      void configQ.refetch().then((r) => {
+        if (r.data && !yamlDirtyRef.current) {
+          setYamlText(r.data.yaml)
+        }
+      })
       void queryClient.invalidateQueries({ queryKey: ["status"] })
       void queryClient.invalidateQueries({ queryKey: ["components"] })
     },
-    onError: (err) => message.error(err instanceof Error ? err.message : "恢复备份失败"),
+    onError: (err) => showConfigError(err, "恢复备份失败"),
   })
+
+  const isConfigBusy =
+    applyMutation.isPending || downloadMutation.isPending || restoreMutation.isPending
+
+  const handleReloadConfig = () => {
+    void configQ.refetch().then((r) => {
+      if (r.error) {
+        message.error(r.error instanceof Error ? r.error.message : "重新读取设备配置失败")
+        return
+      }
+      if (r.data) {
+        markDirty(false)
+        setValidation(null)
+        setYamlText(r.data.yaml)
+      }
+    })
+  }
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Typography.Title level={4} className="!mb-0">
-          配置编辑与备份
-        </Typography.Title>
-        <Space wrap size={isMobile ? 6 : 8}>
-          <Checkbox checked={persist} onChange={(e) => setPersist(e.target.checked)}>
-            保存持久化到设备
-          </Checkbox>
-          <Button
-            size={btnSize}
-            icon={<ReloadOutlined />}
-            loading={configQ.isFetching}
-            onClick={() =>
-              configQ.refetch().then((r) => {
-                if (r.data) {
-                  yamlDirtyRef.current = false
-                  setYamlText(r.data.yaml)
-                }
-              })
-            }
-          >
-            重新读取设备配置
-          </Button>
-          <Button
-            size={btnSize}
-            icon={<CheckCircleOutlined />}
-            loading={validateMutation.isPending}
-            onClick={() => validateMutation.mutate()}
-          >
-            仅校验
-          </Button>
-          <Popconfirm
-            title={
-              persist
-                ? "确认校验、热加载并持久化覆盖设备配置？"
-                : "确认校验并临时热加载配置（不持久化）？"
-            }
-            onConfirm={() => applyMutation.mutate()}
-          >
-            <Button
-              size={btnSize}
-              type="primary"
-              icon={<SaveOutlined />}
-              loading={applyMutation.isPending}
-            >
-              校验并热加载
-            </Button>
-          </Popconfirm>
-        </Space>
-      </div>
+      <ConfigHeaderBar
+        isMobile={isMobile}
+        persist={persist}
+        isDirty={isDirty}
+        isConfigBusy={isConfigBusy}
+        reloading={configQ.isFetching}
+        validating={validateMutation.isPending}
+        applying={applyMutation.isPending}
+        onPersistChange={setPersist}
+        onReload={handleReloadConfig}
+        onValidate={() => validateMutation.mutate(yamlText)}
+        onApply={() =>
+          applyMutation.mutate({
+            yaml: yamlText,
+            persist,
+            configUrl: downloadUrl.trim() || undefined,
+          })
+        }
+      />
 
       {lastApplyMsg && (
         <Alert
           type="success"
           showIcon
           closable
-          message={lastApplyMsg}
+          title={lastApplyMsg}
           onClose={() => setLastApplyMsg(null)}
         />
       )}
 
       {validation && (
-        <Alert
-          type={validation.valid ? "success" : "error"}
-          showIcon
-          closable
-          onClose={() => setValidation(null)}
-          message={
-            validation.valid
-              ? `配置校验通过${validation.warnings.length ? `（${validation.warnings.length} 条警告）` : ""}`
-              : `配置校验失败（${validation.errors.length} 条错误）`
-          }
-          description={
-            <div className="space-y-1 text-xs">
-              {validation.errors.map((e, i) => (
-                <div key={`e-${i}`} className="text-red-500">
-                  [ERROR] {e}
-                </div>
-              ))}
-              {validation.warnings.map((w, i) => (
-                <div key={`w-${i}`} className="text-amber-500">
-                  [WARN] {w}
-                </div>
-              ))}
-              {validation.summary && (
-                <div className="pt-1">
-                  <CodeBlock
-                    value={validation.summary}
-                    language="json"
-                    title="校验摘要"
-                    compact
-                    showLineNumbers={false}
-                    maxHeight="180px"
-                  />
-                </div>
-              )}
-            </div>
-          }
-        />
+        <ConfigValidationAlert validation={validation} onClose={() => setValidation(null)} />
       )}
 
       <Row gutter={[12, 12]}>
@@ -246,7 +208,8 @@ export default function ConfigPage() {
             <CodeEditor
               value={yamlText}
               onChange={(val) => {
-                yamlDirtyRef.current = true
+                markDirty(true)
+                setValidation(null)
                 setYamlText(val)
               }}
               language="yaml"
@@ -257,93 +220,22 @@ export default function ConfigPage() {
           </Card>
         </Col>
 
-        <Col xs={24} xl={8} className="space-y-4">
-          <Card size="small" title="从 URL 拉取配置">
-            <div className="space-y-2">
-              <Input
-                value={downloadUrl}
-                onChange={(e) => setDownloadUrl(e.target.value)}
-                placeholder="https://example.com/config.yaml"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Checkbox
-                  checked={downloadInsecure}
-                  onChange={(e) => setDownloadInsecure(e.target.checked)}
-                >
-                  忽略 HTTPS 证书
-                </Checkbox>
-                <Popconfirm
-                  title="确认从 URL 下载并热加载覆盖当前设备配置？（将自动备份当前配置）"
-                  onConfirm={() => downloadMutation.mutate()}
-                >
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<CloudDownloadOutlined />}
-                    loading={downloadMutation.isPending}
-                  >
-                    下载并应用
-                  </Button>
-                </Popconfirm>
-              </div>
-            </div>
-          </Card>
-
-          <Card
-            size="small"
-            title={
-              <Space size={6}>
-                <HistoryOutlined />
-                配置历史备份 ({backupsQ.data?.count ?? 0})
-              </Space>
-            }
-            extra={
-              <Button
-                size="small"
-                type="text"
-                icon={<ReloadOutlined />}
-                onClick={() => backupsQ.refetch()}
-              />
-            }
-          >
-            <Table<BackupItem>
-              size="small"
-              rowKey="fileName"
-              loading={backupsQ.isLoading}
-              dataSource={backupsQ.data?.items ?? []}
-              pagination={{ pageSize: 8 }}
-              scroll={{ x: 280 }}
-              locale={{ emptyText: "暂无备份" }}
-              columns={[
-                {
-                  title: "备份文件",
-                  dataIndex: "displayName",
-                  render: (v: string, r) => (
-                    <div className="text-xs">
-                      <div className="break-all font-medium">{v}</div>
-                      <Typography.Text type="secondary" className="text-[11px]">
-                        {formatTime(r.timestampMs)} · {(r.sizeBytes / 1024).toFixed(1)} KB
-                      </Typography.Text>
-                    </div>
-                  ),
-                },
-                {
-                  title: "操作",
-                  width: 72,
-                  render: (_, r) => (
-                    <Popconfirm
-                      title={`恢复并热加载 ${r.displayName}？`}
-                      onConfirm={() => restoreMutation.mutate(r.fileName)}
-                    >
-                      <Button size="small" type="link" loading={restoreMutation.isPending}>
-                        恢复
-                      </Button>
-                    </Popconfirm>
-                  ),
-                },
-              ]}
-            />
-          </Card>
+        <Col xs={24} xl={8}>
+          <ConfigSidebarCards
+            downloadUrl={downloadUrl}
+            downloadInsecure={downloadInsecure}
+            isConfigBusy={isConfigBusy}
+            downloading={downloadMutation.isPending}
+            restoringFileName={restoreMutation.isPending ? restoreMutation.variables : undefined}
+            backups={backupsQ.data?.items ?? []}
+            backupCount={backupsQ.data?.count ?? 0}
+            backupsLoading={backupsQ.isLoading}
+            onDownloadUrlChange={setDownloadUrl}
+            onDownloadInsecureChange={setDownloadInsecure}
+            onDownloadApply={() => downloadMutation.mutate()}
+            onRefreshBackups={() => void backupsQ.refetch()}
+            onRestoreBackup={(fileName) => restoreMutation.mutate(fileName)}
+          />
         </Col>
       </Row>
     </div>

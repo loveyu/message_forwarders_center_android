@@ -20,7 +20,7 @@ export function ProblemComponentsCard({ items, onViewAll }: ProblemComponentsCar
     >
       <Table<ComponentItem>
         size="small"
-        rowKey="id"
+        rowKey={(r) => `${r.type}:${r.id}`}
         pagination={false}
         scroll={{ x: 640 }}
         dataSource={items}

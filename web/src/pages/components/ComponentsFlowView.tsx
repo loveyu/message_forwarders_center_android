@@ -1,14 +1,7 @@
-import { useEffect, useMemo, useState } from "react"
-import {
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-} from "@xyflow/react"
+import { useState } from "react"
+import { ReactFlowProvider } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { Alert, Button, Card, Empty, Select, Space, Switch, Tag, Tooltip, Typography } from "antd"
+import { Alert, Button, Card, Select, Space, Switch, Tag, Tooltip, Typography } from "antd"
 import {
   AimOutlined,
   CloseCircleOutlined,
@@ -22,108 +15,19 @@ import type { ComponentItem, ComponentTopology, RuleTraceDetail } from "@/core/a
 import { useAppStore } from "@/core/store/app"
 import { formatTraceTime, getTraceStatusMeta } from "@/pages/traces/traceHelpers"
 import { TraceDetailDrawer } from "@/pages/traces/TraceDetailDrawer"
-import { FlowComponentNode } from "./FlowComponentNode"
-import { buildFlowGraph } from "./flowLayout"
-
-const NODE_TYPES = { componentNode: FlowComponentNode }
-const LANE_TITLES = ["入站 Link", "Input 输入", "Rule 规则", "Output 输出", "Queue / 出站 Link"]
+import { FlowCanvasInner } from "./FlowCanvasInner"
 
 interface ComponentsFlowViewProps {
   allItems: ComponentItem[]
   topology?: ComponentTopology
   matchedKeys: Set<string>
   hasActiveFilter: boolean
+  autoRefresh: boolean
   activeTraceId: string | null
   traceDetail: RuleTraceDetail | null
+  traceError?: unknown
   onChangeTraceId: (traceId: string | null) => void
   onSelectComponent: (componentKey: string) => void
-}
-
-function FlowCanvasInner({
-  allItems,
-  topology,
-  matchedKeys,
-  hasActiveFilter,
-  traceDetail,
-  onlyTraceNodes,
-  onSelectComponent,
-}: {
-  allItems: ComponentItem[]
-  topology?: ComponentTopology
-  matchedKeys: Set<string>
-  hasActiveFilter: boolean
-  traceDetail: RuleTraceDetail | null
-  onlyTraceNodes: boolean
-  onSelectComponent: (componentKey: string) => void
-}) {
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme)
-  const isDark = resolvedTheme === "dark"
-  const { fitView } = useReactFlow()
-  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null)
-
-  const graph = useMemo(
-    () =>
-      buildFlowGraph({
-        allItems,
-        topology,
-        matchedKeys,
-        hasActiveFilter,
-        traceDetail,
-        onlyTraceNodes,
-        focusedNodeId,
-        isDark,
-      }),
-    [allItems, topology, matchedKeys, hasActiveFilter, traceDetail, onlyTraceNodes, focusedNodeId, isDark],
-  )
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void fitView({ padding: 0.16, duration: 240 })
-    }, 30)
-    return () => window.clearTimeout(timer)
-  }, [fitView, traceDetail?.traceId, onlyTraceNodes, graph.nodes.length])
-
-  if (graph.nodes.length === 0) {
-    return (
-      <div className="flex h-[360px] items-center justify-center md:h-[540px]">
-        <Empty description="暂无可展示的组件拓扑（请先启动服务或加载配置）" />
-      </div>
-    )
-  }
-
-  return (
-    <div className="relative h-[62vh] min-h-[380px] w-full overflow-hidden rounded-lg border border-black/10 md:h-[calc(100vh-300px)] md:min-h-[560px] dark:border-white/10">
-      <div className="pointer-events-none absolute top-2 right-2 left-2 z-10 flex flex-wrap gap-1 sm:gap-1.5">
-        {LANE_TITLES.map((title, idx) => (
-          <Tag key={title} className="!m-0 bg-white/85 !px-1.5 text-[10px] sm:text-[11px] dark:bg-black/65">
-            {title}: {graph.columnCounts[idx]}
-          </Tag>
-        ))}
-      </div>
-
-      <ReactFlow
-        nodes={graph.nodes}
-        edges={graph.edges}
-        nodeTypes={NODE_TYPES}
-        style={{ colorScheme: isDark ? "dark" : "light" }}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        fitView
-        minZoom={0.25}
-        maxZoom={1.8}
-        onNodeClick={(_, node) => {
-          setFocusedNodeId(node.id)
-          onSelectComponent(node.data.componentKey)
-        }}
-        onPaneClick={() => setFocusedNodeId(null)}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background gap={20} size={1} />
-        <Controls showInteractive={false} />
-        <MiniMap zoomable pannable className="!hidden !h-24 !w-40 sm:!block" />
-      </ReactFlow>
-    </div>
-  )
 }
 
 export function ComponentsFlowView({
@@ -131,20 +35,24 @@ export function ComponentsFlowView({
   topology,
   matchedKeys,
   hasActiveFilter,
+  autoRefresh,
   activeTraceId,
   traceDetail,
+  traceError,
   onChangeTraceId,
   onSelectComponent,
 }: ComponentsFlowViewProps) {
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [onlyTraceNodes, setOnlyTraceNodes] = useState(true)
   const [drawerTraceId, setDrawerTraceId] = useState<string | null>(null)
 
   const recentTracesQ = useQuery({
     queryKey: ["traces", "flow-picker"],
-    queryFn: () => debugApi.getTraces({ limit: 30 }),
-    enabled: Boolean(token),
-    refetchInterval: 5_000,
+    queryFn: ({ signal }) => debugApi.getTraces({ limit: 30 }, { signal }),
+    enabled: Boolean(token) && !authRequired,
+    refetchInterval: autoRefresh && !authRequired ? 5_000 : false,
+    retry: false,
   })
 
   const recentItems = recentTracesQ.data?.items ?? []
@@ -235,6 +143,21 @@ export function ComponentsFlowView({
             )}
           </Space>
         </div>
+
+        {activeTraceId && Boolean(traceError) && (
+          <Alert
+            className="!mt-2.5"
+            type="warning"
+            showIcon
+            title={`调用链 #${activeTraceId} 加载失败（可能已被清理或不存在）`}
+            description={traceError instanceof Error ? traceError.message : "无法获取调用链详情"}
+            action={
+              <Button size="small" onClick={() => onChangeTraceId(null)}>
+                退出叠加
+              </Button>
+            }
+          />
+        )}
 
         {traceDetail && traceMeta && (
           <Alert

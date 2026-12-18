@@ -130,6 +130,8 @@ export function probeDebugTargetHealth(targetUrl, timeoutMs = HEALTH_PROBE_TIMEO
       parsed,
       { method: "GET", timeout: timeoutMs, headers: probeHeaders },
       (res) => {
+        res.on("error", () => finish(false))
+        res.on("aborted", () => finish(false))
         res.resume()
         finish((res.statusCode ?? 500) < 500)
       },
@@ -147,7 +149,7 @@ export function probeDebugTargetHealth(targetUrl, timeoutMs = HEALTH_PROBE_TIMEO
 export function requestDebugJson(
   targetUrl,
   path,
-  { method = "GET", token = "", body, timeoutMs = 4000 } = {},
+  { method = "GET", token = "", body, timeoutMs = 4000, maxBytes = 1024 * 1024 } = {},
 ) {
   return new Promise((resolveResult) => {
     let parsed
@@ -179,8 +181,15 @@ export function requestDebugJson(
 
     const req = client.request(parsed, { method, timeout: timeoutMs, headers }, (res) => {
       let raw = ""
+      let receivedBytes = 0
       res.setEncoding("utf-8")
       res.on("data", (chunk) => {
+        receivedBytes += Buffer.byteLength(chunk)
+        if (receivedBytes > maxBytes) {
+          req.destroy()
+          finish({ ok: false, statusCode: 0, data: null })
+          return
+        }
         raw += chunk
       })
       res.on("end", () => {
@@ -193,6 +202,9 @@ export function requestDebugJson(
         }
         finish({ ok: statusCode >= 200 && statusCode < 300, statusCode, data })
       })
+      res.on("error", () => finish({ ok: false, statusCode: 0, data: null }))
+      res.on("aborted", () => finish({ ok: false, statusCode: 0, data: null }))
+      res.on("close", () => finish({ ok: false, statusCode: 0, data: null }))
     })
     req.on("timeout", () => {
       req.destroy()
@@ -212,31 +224,107 @@ export function extractBearerToken(headers) {
   return match ? match[1].trim() : ""
 }
 
+/** 先执行 URL 路径归一化再判断是否命中 `/api/debug` 前缀，拦截 `/api/debug/../...` 绕过。 */
+export function isProxyRequestPath(reqUrl) {
+  try {
+    const pathname = new URL(String(reqUrl || ""), "http://localhost").pathname
+    return pathname === PROXY_PREFIX || pathname.startsWith(`${PROXY_PREFIX}/`)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 校验 `/__fg_proxy/config` 管理端点来源安全边界：
+ * - 仅允许本机 loopback IP 访问，防止局域网未授权修改 ADB 目标
+ * - 拒绝跨站 `Sec-Fetch-Site: cross-site` 或非同源 `Origin`
+ * - POST 强制 `Content-Type: application/json`，阻断简单请求 CSRF
+ */
+export function validateProxyAdminRequest(req) {
+  const remoteIp = normalizeIp(req.socket?.remoteAddress)
+  if (!remoteIp || !isLoopbackIp(remoteIp)) {
+    return { ok: false, statusCode: 403, error: "仅允许本机访问开发代理配置接口" }
+  }
+
+  const secFetchSite = String(req.headers?.["sec-fetch-site"] || "").toLowerCase()
+  if (secFetchSite === "cross-site") {
+    return { ok: false, statusCode: 403, error: "拒绝跨站访问开发代理配置接口" }
+  }
+
+  const origin = String(req.headers?.origin || "").trim()
+  const host = String(req.headers?.host || "").trim().toLowerCase()
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase()
+      if (!host || originHost !== host) {
+        return { ok: false, statusCode: 403, error: "拒绝非同源 Origin 访问开发代理配置接口" }
+      }
+    } catch {
+      return { ok: false, statusCode: 403, error: "无效的 Origin 请求头" }
+    }
+  }
+
+  if (req.method === "POST") {
+    const contentType = String(req.headers?.["content-type"] || "").toLowerCase()
+    if (!contentType.startsWith("application/json")) {
+      return { ok: false, statusCode: 415, error: "Content-Type 必须为 application/json" }
+    }
+  }
+
+  return { ok: true, statusCode: 200, error: "" }
+}
+
 export function readJsonBody(req, maxBytes = 16 * 1024) {
   return new Promise((resolveBody, rejectBody) => {
     let raw = ""
     let size = 0
+    let tooLarge = false
+    let settled = false
+    const finishResolve = (value) => {
+      if (!settled) {
+        settled = true
+        resolveBody(value)
+      }
+    }
+    const finishReject = (err) => {
+      if (!settled) {
+        settled = true
+        rejectBody(err)
+      }
+    }
+
     req.setEncoding("utf-8")
     req.on("data", (chunk) => {
       size += Buffer.byteLength(chunk)
       if (size > maxBytes) {
-        rejectBody(new Error("请求体过大"))
-        req.destroy()
+        tooLarge = true
+        raw = ""
         return
       }
-      raw += chunk
+      if (!tooLarge) {
+        raw += chunk
+      }
     })
     req.on("end", () => {
+      if (tooLarge) {
+        const err = new Error("请求体过大")
+        err.statusCode = 413
+        finishReject(err)
+        return
+      }
       if (!raw.trim()) {
-        resolveBody({})
+        finishResolve({})
         return
       }
       try {
-        resolveBody(JSON.parse(raw))
+        finishResolve(JSON.parse(raw))
       } catch {
-        rejectBody(new Error("JSON 格式无效"))
+        const err = new Error("JSON 格式无效")
+        err.statusCode = 400
+        finishReject(err)
       }
     })
-    req.on("error", rejectBody)
+    req.on("aborted", () => finishReject(new Error("请求已中止")))
+    req.on("error", finishReject)
   })
 }

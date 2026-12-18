@@ -23,15 +23,18 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const detailQ = useQuery({
     queryKey: ["trace-detail", traceId],
-    queryFn: () => debugApi.getTraceDetail({ traceId: traceId! }),
-    enabled: Boolean(traceId && token),
+    queryFn: ({ signal }) => debugApi.getTraceDetail({ traceId: traceId! }, { signal }),
+    enabled: Boolean(traceId && token && !authRequired),
   })
 
   const data = detailQ.data
   const detail = data?.detail
+  const rules = detail?.rules ?? []
+  const events = detail?.events ?? []
   const statusMeta = data ? getTraceStatusMeta(data.status) : null
 
   const jumpToRuleLab = () => {
@@ -148,30 +151,43 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
             </Descriptions.Item>
           </Descriptions>
 
+          {detail.truncated && (
+            <Alert
+              type="warning"
+              showIcon
+              title="调用链详情已截断"
+              description={`原始详情长度 ${formatBytes(detail.originalDetailLength ?? 0)} 超出落盘 256 KB 上限，后端仅保留摘要信息，未保存完整 Pipeline 步骤。`}
+            />
+          )}
+
           <Tabs
             size="small"
             items={[
               {
                 key: "pipeline",
-                label: `Pipeline 链路 (${detail.rules.length})`,
+                label: `Pipeline 链路 (${rules.length})`,
                 children: (
                   <RuleTraceViewer
-                    rules={detail.rules}
-                    emptyText={data.summary || "未进入规则管道"}
+                    rules={rules}
+                    emptyText={
+                      detail.truncated
+                        ? "详情超过 256 KB 已被截断，未保留 Pipeline 步骤"
+                        : data.summary || "未进入规则管道"
+                    }
                   />
                 ),
               },
               {
                 key: "events",
-                label: `时间线事件 (${detail.events.length})`,
+                label: `时间线事件 (${events.length})`,
                 children:
-                  detail.events.length === 0 ? (
+                  events.length === 0 ? (
                     <Typography.Text type="secondary" className="text-xs">
                       暂无时间线事件
                     </Typography.Text>
                   ) : (
                     <div className="space-y-1.5">
-                      {detail.events.map((ev, idx) => (
+                      {events.map((ev, idx) => (
                         <div
                           key={`${ev.atMs}-${idx}`}
                           className="flex flex-wrap items-start gap-2 rounded border border-black/10 px-2.5 py-1.5 text-xs dark:border-white/10"

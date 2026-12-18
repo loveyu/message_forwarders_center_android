@@ -19,6 +19,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
 
   const [keywordInput, setKeywordInput] = useState("")
   const [keyword, setKeyword] = useState("")
@@ -52,10 +53,10 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
 
   const listQ = useQuery({
     queryKey: ["notifications", "history", queryParams],
-    queryFn: () => debugApi.getNotifyHistory(queryParams),
-    enabled: Boolean(token),
+    queryFn: ({ signal }) => debugApi.getNotifyHistory(queryParams, { signal }),
+    enabled: Boolean(token) && !authRequired,
     placeholderData: keepPreviousData,
-    refetchInterval: autoRefresh ? 5_000 : false,
+    refetchInterval: autoRefresh && !authRequired ? 5_000 : false,
     retry: false,
   })
 
@@ -65,12 +66,40 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
     }
   }, [listQ.data?.total, onTotalChange])
 
+  // 切换筛选或刷新导致当前页记录变化时，自动裁剪已选 ID，避免误删不可见记录
+  const currentItems = listQ.data?.items
+  useEffect(() => {
+    if (!currentItems) return
+    const visibleIds = new Set(currentItems.map((item) => item.id))
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev
+      const next = prev.filter((id) => visibleIds.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [currentItems])
+
+  // 末页删空或总条数缩小时自动回退页码，避免滞留空页
+  const matched = listQ.data?.matched ?? 0
+  const total = listQ.data?.total ?? 0
+  useEffect(() => {
+    if (listQ.isPlaceholderData || listQ.isFetching || !listQ.data) return
+    if (page > 1 && (page - 1) * pageSize >= matched) {
+      setPage(Math.max(1, Math.ceil(matched / pageSize)))
+    }
+  }, [listQ.isPlaceholderData, listQ.isFetching, listQ.data, page, pageSize, matched])
+
   const hasFilters = Boolean(keyword || sourceRule || outputName || timeRange !== "all")
 
   const deleteIdsMutation = useMutation({
     mutationFn: (ids: number[]) => debugApi.deleteNotifyHistory({ ids }),
     onSuccess: (res, ids) => {
-      message.success(`已删除 ${res.deletedCount} 条推送通知记录`)
+      if (res.deletedCount === 0) {
+        message.info("未找到可删除的推送通知记录（可能已被清理）")
+      } else if (res.deletedCount < ids.length) {
+        message.warning(`已删除 ${res.deletedCount} / ${ids.length} 条推送通知记录`)
+      } else {
+        message.success(`已删除 ${res.deletedCount} 条推送通知记录`)
+      }
       setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)))
       if (activeRecord && ids.includes(activeRecord.id)) {
         setActiveRecord(null)
@@ -90,7 +119,11 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
         timeRange,
       }),
     onSuccess: (res) => {
-      message.success(`已清理 ${res.deletedCount} 条推送通知记录`)
+      if (res.deletedCount === 0) {
+        message.info("没有可清理的推送通知记录")
+      } else {
+        message.success(`已清理 ${res.deletedCount} 条推送通知记录`)
+      }
       setSelectedIds([])
       setActiveRecord(null)
       setPage(1)
@@ -115,8 +148,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
     setSelectedIds([])
   }
 
-  const matched = listQ.data?.matched ?? 0
-  const total = listQ.data?.total ?? 0
+  const clearPending = listQ.isPlaceholderData || keywordInput.trim() !== keyword
 
   return (
     <div className="space-y-3">
@@ -179,6 +211,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
             selectedCount={selectedIds.length}
             deletingSelected={deleteIdsMutation.isPending}
             clearingFiltered={clearFilteredMutation.isPending}
+            clearDisabled={clearPending}
             refreshing={listQ.isFetching}
             onDeleteSelected={() => deleteIdsMutation.mutate(selectedIds)}
             onClearFiltered={() => clearFilteredMutation.mutate()}
@@ -203,7 +236,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
 
       <NotifyHistoryTable
         items={listQ.data?.items ?? []}
-        loading={listQ.isPending}
+        loading={listQ.isPending || listQ.isPlaceholderData}
         hasFilters={hasFilters}
         page={page}
         pageSize={pageSize}

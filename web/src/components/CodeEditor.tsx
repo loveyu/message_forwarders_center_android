@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { App as AntdApp, Button, Tooltip } from "antd"
 import {
   AlignLeftOutlined,
@@ -59,6 +59,31 @@ export function CodeEditor({
   const resolvedTheme = useAppStore((s) => s.resolvedTheme)
   const [wordWrap, setWordWrap] = useState(defaultWrap)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  const basicSetup = useMemo(
+    () => ({
+      lineNumbers: true,
+      foldGutter: true,
+      highlightActiveLine: !readOnly,
+      tabSize: 2,
+    }),
+    [readOnly],
+  )
+
+  const handleEditorChange = useCallback((val: string) => {
+    onChangeRef.current?.(val)
+  }, [])
 
   const extensions = useMemo(() => {
     const exts: Extension[] = [
@@ -87,7 +112,11 @@ export function CodeEditor({
     if (ok) {
       setCopied(true)
       message.success("已复制到剪贴板")
-      window.setTimeout(() => setCopied(false), 1500)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        setCopied(false)
+      }, 1500)
     } else {
       message.error("复制失败，请手动选中复制")
     }
@@ -164,13 +193,8 @@ export function CodeEditor({
         editable={!readOnly}
         readOnly={readOnly}
         placeholder={placeholder}
-        basicSetup={{
-          lineNumbers: true,
-          foldGutter: true,
-          highlightActiveLine: !readOnly,
-          tabSize: 2,
-        }}
-        onChange={(val) => onChange?.(val)}
+        basicSetup={basicSetup}
+        onChange={handleEditorChange}
       />
     </div>
   )

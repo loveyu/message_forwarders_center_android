@@ -5,26 +5,26 @@
  * - 目标解析、ADB 状态诊断与错误响应位于 `debug-target-resolver.mjs`
  * - 本文件提供 `createDebugProxyPlugin` 并统一 re-export 对外公开 API，保持调用方兼容
  */
-import http from "node:http"
-import https from "node:https"
 import {
   DEFAULT_ADB_CONNECT_TARGET,
   parseAdbDevices,
-  parseAdbTargetList,
   resolveInitialAdbReconnectConfig,
   runAdbAsync,
 } from "./adb-reconnect.mjs"
 import {
+  forwardProxyRequest,
+  handleProxyAdminConfig,
+  writeJsonResponse,
+} from "./debug-proxy-handlers.mjs"
+import {
   HEALTH_PROBE_PATH,
   PROXY_PREFIX,
-  buildForwardedHeaders,
   detectLocalNonLoopbackIp,
-  extractBearerToken,
   isLinkLocalIp,
   isLoopbackIp,
+  isProxyRequestPath,
   normalizeIp,
   probeDebugTargetHealth,
-  readJsonBody,
   requestDebugJson,
 } from "./debug-proxy-http.mjs"
 import {
@@ -48,6 +48,7 @@ const AUTO_EXTEND_MINUTES = 60
 const AUTO_EXTEND_CHECK_INTERVAL_MS = 60_000
 const AUTO_EXTEND_IDLE_TIMEOUT_MS = 6 * 60 * 60 * 1000
 const PROXY_ADMIN_PREFIX = "/__fg_proxy"
+const STATUS_POLL_PATH = `${PROXY_PREFIX}/status`
 
 /**
  * 创建 Vite 动态调试 API 代理插件：
@@ -68,8 +69,11 @@ export function createDebugProxyPlugin({
       let adbTargets = initialAdbCfg.adbTargets
       let knownLanIps = []
       let latestAdbDevices = []
+      // 启动阶段不执行同步 spawnSync("adb") 阻塞 Vite 监听，交由下方异步启动探测初始化
       let current = {
-        ...resolveDebugProxyTarget({ env, repoRoot, setupForward: true }),
+        target: "",
+        mode: "default",
+        summary: "正在初始化探测调试目标...",
         healthy: false,
       }
       let initialized = false
@@ -160,7 +164,12 @@ export function createDebugProxyPlugin({
       }
 
       const refreshTarget = async (reason, forceRediscover = false) => {
-        if (probePromise) return probePromise
+        if (probePromise) {
+          if (!forceRediscover) return probePromise
+          // 若当前在途的是非强制探测，等待其结束后再用最新配置补跑一次强制重探，避免配置变更被静默吞掉
+          await probePromise.catch(() => {})
+          if (probePromise) return probePromise
+        }
         probePromise = (async () => {
           try {
             // 当前目标已经健康且未强制重探时，只需验证当前目标仍存活
@@ -193,6 +202,11 @@ export function createDebugProxyPlugin({
             initialized = true
 
             if (next.target !== prevTarget || next.serial !== prevSerial) {
+              // 切换目标或设备时立即清空旧设备的缓存 Token，避免向新目标泄露旧凭据
+              lastValidToken = ""
+              if (next.serial !== prevSerial) {
+                knownLanIps = []
+              }
               logState(`已切换代理目标（${reason}）`, next)
             } else if (next.healthy !== prevHealthy || !lastLogSignature) {
               logState(next.healthy ? `目标已就绪（${reason}）` : `目标检测（${reason}）`, next)
@@ -242,159 +256,81 @@ export function createDebugProxyPlugin({
         }
       }
 
-      server.middlewares.use(async (req, res, next) => {
-        const reqUrl = req.url || ""
-        const pathname = reqUrl.split("?")[0]
-
-        // Vite 开发代理运行时配置管理接口（供 Web 设置页动态调整 ADB 自动重连地址与触发重探）
-        if (pathname === `${PROXY_ADMIN_PREFIX}/config`) {
-          if (req.method === "GET") {
-            const payload = await buildProxyConfigPayload()
-            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" })
-            res.end(JSON.stringify(payload))
-            return
-          }
-          if (req.method === "POST") {
-            try {
-              const body = await readJsonBody(req)
-              if (typeof body.adbAutoConnect === "boolean") {
-                adbAutoConnect = body.adbAutoConnect
-              }
-              if (body.adbTargets !== undefined) {
-                const rawEmpty = Array.isArray(body.adbTargets)
-                  ? body.adbTargets.every((v) => !String(v || "").trim())
-                  : !String(body.adbTargets || "").trim()
-                const parsed = parseAdbTargetList(body.adbTargets)
-                if (!rawEmpty && parsed.length === 0) {
-                  res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" })
-                  res.end(
-                    JSON.stringify({
-                      ok: false,
-                      error: "ADB 目标格式无效，请输入端口号（如 15553）或 host:port，多个用逗号分隔",
-                    }),
-                  )
-                  return
-                }
-                adbTargets = parsed
-              }
-              await refreshTarget("界面更新配置", true)
-              void checkAndAutoExtend()
-              const payload = await buildProxyConfigPayload()
-              res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" })
-              res.end(JSON.stringify(payload))
-            } catch (err) {
-              res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" })
-              res.end(
-                JSON.stringify({
-                  ok: false,
-                  error: err instanceof Error ? err.message : "更新代理配置失败",
-                }),
-              )
+      const handlerCtx = {
+        buildProxyConfigPayload,
+        refreshTarget,
+        checkAndAutoExtend,
+        setAdbAutoConnect: (v) => {
+          adbAutoConnect = v
+        },
+        setAdbTargets: (v) => {
+          adbTargets = v
+        },
+        getCurrent: () => current,
+        onValidToken: (token) => {
+          lastValidToken = token
+        },
+        onUpstreamRecovered: () => {
+          if (!current.healthy) {
+            current = {
+              ...current,
+              healthy: true,
+              warning: undefined,
+              debugApiState: current.mode === "adb" ? "enabled" : current.debugApiState,
             }
-            return
+            logState("请求恢复正常", current)
           }
-          res.writeHead(405, { "Content-Type": "application/json; charset=utf-8" })
-          res.end(JSON.stringify({ ok: false, error: "Method Not Allowed" }))
-          return
-        }
+        },
+        onUpstreamError: (err) => {
+          current = { ...current, healthy: false }
+          logState(`代理请求失败 (${err.code || err.message})`, current)
+        },
+      }
 
-        if (reqUrl !== PROXY_PREFIX && !reqUrl.startsWith(`${PROXY_PREFIX}/`) && !reqUrl.startsWith(`${PROXY_PREFIX}?`)) {
-          return next()
-        }
+      server.middlewares.use(async (req, res, next) => {
+        try {
+          const reqUrl = req.url || ""
+          const pathname = reqUrl.split("?")[0]
 
-        if (!reqUrl.startsWith(HEALTH_PROBE_PATH)) {
-          lastActivityAt = Date.now()
-          idlePauseLogged = false
-        }
-
-        if (!initialized && probePromise) {
-          await probePromise
-        }
-
-        const isIdempotent = req.method === "GET" || req.method === "HEAD"
-        const reqBearerToken = extractBearerToken(req.headers)
-
-        const forwardOnce = (targetBase, allowRetry) => {
-          let upstreamUrl
-          try {
-            upstreamUrl = new URL(reqUrl, targetBase)
-          } catch (err) {
-            res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" })
-            res.end(
-              JSON.stringify({
-                ok: false,
-                error: `无效的调试 API 目标 (${targetBase}): ${err instanceof Error ? err.message : String(err)}`,
-              }),
-            )
+          if (pathname === `${PROXY_ADMIN_PREFIX}/config`) {
+            await handleProxyAdminConfig(req, res, handlerCtx)
             return
           }
 
-          const client = upstreamUrl.protocol === "https:" ? https : http
-          const headers = buildForwardedHeaders(
-            { ...req.headers, host: upstreamUrl.host },
-            req.socket?.remoteAddress,
-          )
-          const proxyReq = client.request(
-            upstreamUrl,
-            { method: req.method, headers },
-            (proxyRes) => {
-              const statusCode = proxyRes.statusCode ?? 500
-              if (reqBearerToken && statusCode >= 200 && statusCode < 300) {
-                lastValidToken = reqBearerToken
-              }
-              if (!current.healthy && statusCode < 500) {
-                current = {
-                  ...current,
-                  healthy: true,
-                  warning: undefined,
-                  debugApiState: current.mode === "adb" ? "enabled" : current.debugApiState,
-                }
-                logState("请求恢复正常", current)
-              }
-              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
-              proxyRes.pipe(res)
-            },
-          )
+          if (!isProxyRequestPath(reqUrl)) {
+            return next()
+          }
 
-          proxyReq.on("error", async (err) => {
-            current = { ...current, healthy: false }
-            logState(`代理请求失败 (${err.code || err.message})`, current)
-            const nextState = await refreshTarget("请求失败触发重探", true)
+          // 排除免鉴权探活与顶栏 5 秒只读状态轮询，避免后台空挂标签页架空 6 小时自动续期闲置上限
+          const isPassivePoll =
+            pathname === HEALTH_PROBE_PATH ||
+            (req.method === "GET" && pathname === STATUS_POLL_PATH)
+          if (!isPassivePoll) {
+            lastActivityAt = Date.now()
+            idlePauseLogged = false
+          }
 
-            // 幂等 GET/HEAD 请求在重探恢复健康后透明重试 1 次，避免首屏误报 502
-            if (allowRetry && isIdempotent && !res.headersSent && !req.destroyed && nextState?.healthy) {
-              forwardOnce(nextState.target, false)
+          if (!initialized && probePromise) {
+            await probePromise
+          }
+
+          if (!current.target) {
+            const nextState = await refreshTarget("请求触发重探", true)
+            if (nextState?.healthy && nextState.target) {
+              forwardProxyRequest(req, res, nextState.target, false, handlerCtx)
               return
             }
-
-            if (!res.headersSent) {
-              res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" })
-              res.end(JSON.stringify(buildProxyErrorResponse(nextState || current, targetBase, err)))
-            } else if (!res.writableEnded) {
-              res.end()
-            }
-          })
-
-          req.on("aborted", () => proxyReq.destroy())
-          if (isIdempotent) {
-            proxyReq.end()
-          } else {
-            req.pipe(proxyReq)
-          }
-        }
-
-        if (!current.target) {
-          const nextState = await refreshTarget("请求触发重探", true)
-          if (nextState?.healthy && nextState.target) {
-            forwardOnce(nextState.target, false)
+            writeJsonResponse(res, 502, buildProxyErrorResponse(nextState || current, "", null))
             return
           }
-          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" })
-          res.end(JSON.stringify(buildProxyErrorResponse(nextState || current, "", null)))
-          return
-        }
 
-        forwardOnce(current.target, true)
+          forwardProxyRequest(req, res, current.target, true, handlerCtx)
+        } catch (err) {
+          writeJsonResponse(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : "开发代理内部错误",
+          })
+        }
       })
     },
   }

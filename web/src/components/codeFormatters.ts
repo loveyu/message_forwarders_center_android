@@ -254,7 +254,7 @@ export function expandNestedValues(
   if (value !== null && typeof value === "object") {
     let anyExpanded = false
     const entries = Object.entries(value as Record<string, unknown>)
-    const next: Record<string, unknown> = {}
+    const next = Object.create(null) as Record<string, unknown>
     for (const [k, v] of entries) {
       const res = expandNestedValues(v, depth + 1)
       if (res.expanded) anyExpanded = true
@@ -266,21 +266,38 @@ export function expandNestedValues(
   return { value, expanded: false }
 }
 
-/** 判断结构化值内部是否包含可递归解码的字符串（JSON / 截断 JSON / URL 编码表单）。 */
-export function hasExpandableString(value: unknown, depth = 0): boolean {
-  if (depth > 8) return false
+const MAX_EXPANDABLE_SCAN_NODES = 2_000
+
+function scanExpandableString(
+  value: unknown,
+  depth: number,
+  budget: { remaining: number },
+): boolean {
+  if (depth > 8 || budget.remaining <= 0) return false
+  budget.remaining -= 1
   if (typeof value === "string") {
     return tryDecodeEmbeddedString(value).ok
   }
   if (Array.isArray(value)) {
-    return value.some((item) => hasExpandableString(item, depth + 1))
+    for (const item of value) {
+      if (scanExpandableString(item, depth + 1, budget)) return true
+      if (budget.remaining <= 0) return false
+    }
+    return false
   }
   if (value !== null && typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).some((v) =>
-      hasExpandableString(v, depth + 1),
-    )
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      if (scanExpandableString(v, depth + 1, budget)) return true
+      if (budget.remaining <= 0) return false
+    }
+    return false
   }
   return false
+}
+
+/** 判断结构化值内部是否包含可递归解码的字符串（JSON / 截断 JSON / URL 编码表单）。 */
+export function hasExpandableString(value: unknown, depth = 0): boolean {
+  return scanExpandableString(value, depth, { remaining: MAX_EXPANDABLE_SCAN_NODES })
 }
 
 const YAML_LINE_RE = /^\s*(?:-\s+\S|[A-Za-z_][\w.-]*\s*:(?:\s+.*|\s*$))/
@@ -369,75 +386,15 @@ export function tryParseFormUrlEncoded(text: string): FormParseResult {
     : { ok: true, value: result }
 }
 
-const YAML_KEYWORD_RE = /^(?:true|false|null|yes|no|on|off|~)$/i
-const YAML_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$|^0x[0-9a-fA-F]+$/
-const YAML_UNSAFE_START_RE = /^[-?:,[\]{}#&*!|>'"%@`]/
-const YAML_UNSAFE_INNER_RE = /(?::(?:\s|$)|(?:^|\s)#|[\t\r\n"\\])/
+import {
+  copyCodeText,
+  countTextLines,
+  formatTextSize,
+  getUtf8ByteLength,
+  toYamlString,
+} from "./codeTextUtils"
 
-function formatYamlScalar(value: string): string {
-  if (value === "") return '""'
-  if (
-    value !== value.trim() ||
-    YAML_KEYWORD_RE.test(value) ||
-    YAML_NUMBER_RE.test(value) ||
-    YAML_UNSAFE_START_RE.test(value) ||
-    YAML_UNSAFE_INNER_RE.test(value)
-  ) {
-    return JSON.stringify(value)
-  }
-  return value
-}
-
-function formatYamlKey(key: string): string {
-  return /^[A-Za-z0-9_.-]+$/.test(key) && !YAML_KEYWORD_RE.test(key) ? key : JSON.stringify(key)
-}
-
-/** 将结构化 JS 值序列化为易读的 YAML 文本（无外部依赖）。 */
-export function toYamlString(value: unknown, indent = 0): string {
-  const pad = " ".repeat(indent)
-
-  if (value === null || value === undefined) return "null"
-  if (typeof value === "boolean" || typeof value === "number") return String(value)
-  if (typeof value === "string") return formatYamlScalar(value)
-
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "[]"
-    return value
-      .map((item) => {
-        const isComplex = item !== null && typeof item === "object"
-        if (!isComplex) {
-          return `${pad}- ${toYamlString(item, indent + 2)}`
-        }
-        const nested = toYamlString(item, indent + 2)
-        if (nested === "{}" || nested === "[]") {
-          return `${pad}- ${nested}`
-        }
-        return `${pad}-\n${nested}`
-      })
-      .join("\n")
-  }
-
-  if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-    if (entries.length === 0) return "{}"
-    return entries
-      .map(([k, v]) => {
-        const keyStr = formatYamlKey(k)
-        const isComplex = v !== null && typeof v === "object"
-        if (!isComplex) {
-          return `${pad}${keyStr}: ${toYamlString(v, indent + 2)}`
-        }
-        const nested = toYamlString(v, indent + 2)
-        if (nested === "{}" || nested === "[]") {
-          return `${pad}${keyStr}: ${nested}`
-        }
-        return `${pad}${keyStr}:\n${nested}`
-      })
-      .join("\n")
-  }
-
-  return JSON.stringify(String(value))
-}
+export { copyCodeText, countTextLines, formatTextSize, getUtf8ByteLength, toYamlString }
 
 /**
  * 启发式判断文本语言：
@@ -447,16 +404,21 @@ export function toYamlString(value: unknown, indent = 0): string {
  * 4. 多行 YAML 结构 -> yaml
  * 5. 其余回退为 text
  */
-export function detectCodeLanguage(text: string): ResolvedCodeLanguage {
+export function detectCodeLanguage(
+  text: string,
+  skipStructuredChecks = false,
+): ResolvedCodeLanguage {
   const trimmed = text.trim()
   if (!trimmed) return "text"
 
-  if (tryParseJson(trimmed, true).ok) {
-    return "json"
-  }
+  if (!skipStructuredChecks) {
+    if (tryParseJson(trimmed, true).ok) {
+      return "json"
+    }
 
-  if (tryParseFormUrlEncoded(trimmed).ok) {
-    return "form"
+    if (tryParseFormUrlEncoded(trimmed).ok) {
+      return "form"
+    }
   }
 
   if (
@@ -498,43 +460,5 @@ export function formatStructuredValue(
     case "pretty":
     default:
       return JSON.stringify(targetValue, null, 2)
-  }
-}
-
-/** 格式化字节大小展示（UTF-8 估算）。 */
-export function formatTextSize(text: string): string {
-  const bytes = new TextEncoder().encode(text).length
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-/**
- * 复制文本到剪贴板，兼容局域网非 HTTPS 环境下 navigator.clipboard 不可用的场景。
- */
-export async function copyCodeText(text: string): Promise<boolean> {
-  if (navigator.clipboard && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(text)
-      return true
-    } catch {
-      // 回退到 execCommand
-    }
-  }
-
-  try {
-    const textarea = document.createElement("textarea")
-    textarea.value = text
-    textarea.setAttribute("readonly", "")
-    textarea.style.position = "fixed"
-    textarea.style.opacity = "0"
-    textarea.style.pointerEvents = "none"
-    document.body.appendChild(textarea)
-    textarea.select()
-    const ok = document.execCommand("copy")
-    document.body.removeChild(textarea)
-    return ok
-  } catch {
-    return false
   }
 }

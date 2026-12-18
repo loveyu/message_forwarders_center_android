@@ -8,6 +8,7 @@ import { useAppStore } from "@/core/store/app"
 /** Token 认证弹窗：验证通过后写入持久化状态并刷新全部查询。 */
 export function TokenModal() {
   const open = useAppStore((s) => s.authPromptOpen)
+  const authRequired = useAppStore((s) => s.authRequired)
   const currentToken = useAppStore((s) => s.token)
   const setToken = useAppStore((s) => s.setToken)
   const setAuthPromptOpen = useAppStore((s) => s.setAuthPromptOpen)
@@ -20,10 +21,10 @@ export function TokenModal() {
 
   useEffect(() => {
     verifyEpochRef.current += 1
+    setSubmitting(false)
     if (open) {
       setInputToken(currentToken)
       setErrorMsg(null)
-      setSubmitting(false)
     }
   }, [open, currentToken])
 
@@ -52,7 +53,7 @@ export function TokenModal() {
     }
   }
 
-  const canDismiss = Boolean(currentToken) && !submitting
+  const canDismiss = Boolean(currentToken) && !authRequired && !submitting
 
   return (
     <Modal
@@ -70,7 +71,7 @@ export function TokenModal() {
       okText="验证并连接"
       cancelButtonProps={{
         disabled: submitting,
-        style: { display: currentToken ? undefined : "none" },
+        style: { display: canDismiss ? undefined : "none" },
       }}
       maskClosable={canDismiss}
       closable={canDismiss}
@@ -83,7 +84,7 @@ export function TokenModal() {
           请在手机端「设置 → 系统设置 → 远程调试 API」中复制 Token，或直接点击「复制 Web
           链接」在浏览器打开以自动填入。
         </Typography.Paragraph>
-        {errorMsg && <Alert type="error" showIcon message={errorMsg} />}
+        {errorMsg && <Alert type="error" showIcon title={errorMsg} />}
         <Form layout="vertical" onFinish={handleConfirm}>
           <Form.Item label="调试 Token" className="!mb-0">
             <Input.Password
