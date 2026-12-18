@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react"
-import { Alert, Badge, Card, Descriptions, Drawer, Space, Tag, Tooltip, Typography } from "antd"
+import { useMemo } from "react"
+import { Alert, Badge, Card, Descriptions, Space, Tag, Typography } from "antd"
 import { LinkOutlined, RightOutlined } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
+import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { ComponentTraceSection } from "./ComponentTraceSection"
@@ -16,32 +17,10 @@ import {
 
 const STORAGE_KEY_DRAWER_WIDTH = "fg_components_drawer_width"
 const MIN_DRAWER_WIDTH = 520
-const MAX_DRAWER_WIDTH = 1800
 
 function getDefaultDrawerWidth(): number {
   if (typeof window === "undefined") return 820
   return Math.max(720, Math.min(Math.round(window.innerWidth * 0.45), 1100))
-}
-
-function clampDrawerWidth(width: number): number {
-  const maxAllowed =
-    typeof window === "undefined"
-      ? MAX_DRAWER_WIDTH
-      : Math.max(MIN_DRAWER_WIDTH, Math.min(window.innerWidth - 64, MAX_DRAWER_WIDTH))
-  return Math.max(MIN_DRAWER_WIDTH, Math.min(Math.round(width), maxAllowed))
-}
-
-function readStoredDrawerWidth(): number {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY_DRAWER_WIDTH)
-    const parsed = raw ? Number(raw) : NaN
-    if (Number.isFinite(parsed) && parsed >= MIN_DRAWER_WIDTH) {
-      return clampDrawerWidth(parsed)
-    }
-  } catch {
-    // 忽略本地存储异常
-  }
-  return clampDrawerWidth(getDefaultDrawerWidth())
 }
 
 interface ComponentDetailDrawerProps {
@@ -60,22 +39,6 @@ export function ComponentDetailDrawer({
   onClose,
 }: ComponentDetailDrawerProps) {
   const isMobile = useIsMobile()
-  const [drawerWidth, setDrawerWidth] = useState<number>(() => readStoredDrawerWidth())
-  const [resizing, setResizing] = useState(false)
-
-  // 拖动结束后持久化宽度
-  useEffect(() => {
-    if (resizing) return
-    try {
-      window.localStorage.setItem(STORAGE_KEY_DRAWER_WIDTH, String(drawerWidth))
-    } catch {
-      // 忽略本地存储异常
-    }
-  }, [drawerWidth, resizing])
-
-  const resetDrawerWidth = () => {
-    setDrawerWidth(clampDrawerWidth(getDefaultDrawerWidth()))
-  }
 
   const sections = useMemo(() => parseDetailSections(item?.details), [item?.details])
   const related = useMemo(
@@ -88,39 +51,12 @@ export function ComponentDetailDrawer({
   const healthMeta = health ? HEALTH_META[health] : null
 
   return (
-    <Drawer
+    <ResizableDrawer
+      storageKey={STORAGE_KEY_DRAWER_WIDTH}
+      defaultWidth={getDefaultDrawerWidth}
+      minWidth={MIN_DRAWER_WIDTH}
       open={Boolean(item)}
       onClose={onClose}
-      size={isMobile ? "100%" : drawerWidth}
-      resizable={
-        isMobile
-          ? undefined
-          : {
-              onResizeStart: () => setResizing(true),
-              onResize: (size) => setDrawerWidth(clampDrawerWidth(size)),
-              onResizeEnd: () => setResizing(false),
-            }
-      }
-      styles={
-        isMobile
-          ? undefined
-          : {
-              dragger: { width: 6 },
-            }
-      }
-      extra={
-        !isMobile && (
-          <Tooltip title="拖动左边缘可调整抽屉宽度，点击此处恢复默认宽度">
-            <button
-              type="button"
-              onClick={resetDrawerWidth}
-              className="mono cursor-pointer rounded border border-black/10 bg-transparent px-2 py-0.5 text-xs text-black/55 transition-colors hover:border-blue-400 hover:text-blue-500 dark:border-white/15 dark:text-white/55"
-            >
-              {drawerWidth}px
-            </button>
-          </Tooltip>
-        )
-      }
       title={
         item && typeMeta && healthMeta ? (
           <div className="space-y-1 pr-2">
@@ -321,6 +257,6 @@ export function ComponentDetailDrawer({
           )}
         </div>
       )}
-    </Drawer>
+    </ResizableDrawer>
   )
 }

@@ -1,35 +1,28 @@
 import { useMemo, useState, type ReactNode } from "react"
-import { App as AntdApp, Button, Tooltip } from "antd"
-import {
-  AlignLeftOutlined,
-  BranchesOutlined,
-  CheckOutlined,
-  CompressOutlined,
-  CopyOutlined,
-  FileTextOutlined,
-  MenuUnfoldOutlined,
-} from "@ant-design/icons"
+import { App as AntdApp } from "antd"
 import CodeMirror, { EditorView, type Extension } from "@uiw/react-codemirror"
 import { json } from "@codemirror/lang-json"
 import { yaml } from "@codemirror/lang-yaml"
 import { oneDark } from "@codemirror/theme-one-dark"
 import { useAppStore } from "@/core/store/app"
+import { CodeBlockToolbar } from "./CodeBlockToolbar"
 import {
   copyCodeText,
   detectCodeLanguage,
-  formatJsonValue,
+  formatStructuredValue,
   formatTextSize,
-  hasNestedJsonString,
-  tryParseJson,
+  hasExpandableString,
+  tryParseAnyJson,
+  tryParseFormUrlEncoded,
+  type CodeFormatMode,
   type CodeLanguage,
-  type JsonFormatMode,
   type ResolvedCodeLanguage,
 } from "./codeFormatters"
 
 export interface CodeBlockProps {
   /** 要展示的内容，支持字符串或 JSON 对象/数组。 */
   value: unknown
-  /** 指定高亮语言，默认 auto 自动检测 JSON / YAML / TEXT。 */
+  /** 指定高亮语言，默认 auto 自动检测 JSON / YAML / FORM / TEXT。 */
   language?: CodeLanguage
   /** 工具栏左侧标题或标签。 */
   title?: ReactNode
@@ -52,6 +45,7 @@ export interface CodeBlockProps {
 const LANGUAGE_LABELS: Record<ResolvedCodeLanguage, string> = {
   json: "JSON",
   yaml: "YAML",
+  form: "FORM",
   text: "TEXT",
 }
 
@@ -102,7 +96,7 @@ function buildViewerTheme(compact: boolean, wordWrap: boolean): Extension {
 
 /**
  * 通用只读代码与结构化数据展示组件。
- * 基于 CodeMirror 6，支持语法高亮、代码折叠、强制换行、JSON 美化/压缩/嵌套展开与一键复制。
+ * 基于 CodeMirror 6，支持语法高亮、代码折叠、强制换行、JSON/截断 JSON/HTTP 表单格式转换、递归解码与一键复制。
  */
 export function CodeBlock({
   value,
@@ -120,21 +114,32 @@ export function CodeBlock({
   const resolvedTheme = useAppStore((s) => s.resolvedTheme)
 
   const [wordWrap, setWordWrap] = useState(defaultWrap)
-  const [formatMode, setFormatMode] = useState<JsonFormatMode>(
-    defaultFormatted ? "pretty" : "raw",
-  )
+  const [prevValue, setPrevValue] = useState<unknown>(value)
+  const [userFormatMode, setUserFormatMode] = useState<CodeFormatMode | null>(null)
+  const [recursiveDecode, setRecursiveDecode] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  // 分析原始内容：区分对象输入与字符串输入，判断是否合法 JSON 以及是否含嵌套 JSON 字符串
+  // 切换数据源时重置手动视图模式与递归解码开关，避免复用抽屉实例时跨记录串状态
+  if (!Object.is(prevValue, value)) {
+    setPrevValue(value)
+    setUserFormatMode(null)
+    setRecursiveDecode(false)
+  }
+
+  // 分析原始内容：识别对象/JSON/截断 JSON 与 HTTP x-www-form-urlencoded 表单数据，并缓存一次 pretty 结果供复用
   const analyzed = useMemo(() => {
     if (value === null || value === undefined || value === "") {
       return {
         isEmpty: true,
         isStringInput: typeof value === "string",
         rawText: "",
+        prettyJsonText: "",
         isValidJson: false,
-        parsedJson: undefined as unknown,
-        hasNestedJson: false,
+        isTruncated: false,
+        isValidForm: false,
+        isStructured: false,
+        parsedData: undefined as unknown,
+        hasExpandable: false,
         resolvedLang: (language === "auto" ? "text" : language) as ResolvedCodeLanguage,
       }
     }
@@ -144,48 +149,108 @@ export function CodeBlock({
       return {
         isEmpty: false,
         isStringInput: false,
-        rawText: pretty,
+        rawText: "",
+        prettyJsonText: pretty,
         isValidJson: true,
-        parsedJson: value,
-        hasNestedJson: hasNestedJsonString(value),
+        isTruncated: false,
+        isValidForm: false,
+        isStructured: true,
+        parsedData: value,
+        hasExpandable: hasExpandableString(value),
         resolvedLang: (language === "auto" ? "json" : language) as ResolvedCodeLanguage,
       }
     }
 
-    const parsed = tryParseJson(value, language !== "json")
+    const parsedJson = tryParseAnyJson(value, language !== "json")
+    const parsedForm =
+      !parsedJson.ok && language === "auto" ? tryParseFormUrlEncoded(value) : { ok: false }
+    const isStructured = parsedJson.ok || parsedForm.ok
+    const parsedData = parsedJson.ok ? parsedJson.value : parsedForm.value
     const resolvedLang: ResolvedCodeLanguage =
-      language === "auto" ? (parsed.ok ? "json" : detectCodeLanguage(value)) : language
+      language === "auto"
+        ? parsedJson.ok
+          ? "json"
+          : parsedForm.ok
+            ? "form"
+            : detectCodeLanguage(value)
+        : language
 
     return {
       isEmpty: false,
       isStringInput: true,
       rawText: value,
-      isValidJson: parsed.ok,
-      parsedJson: parsed.value,
-      hasNestedJson: parsed.ok ? hasNestedJsonString(parsed.value) : false,
+      prettyJsonText: parsedJson.ok ? (JSON.stringify(parsedJson.value, null, 2) ?? "") : "",
+      isValidJson: parsedJson.ok,
+      isTruncated: Boolean(parsedJson.truncated || parsedForm.truncated),
+      isValidForm: parsedForm.ok,
+      isStructured,
+      parsedData,
+      hasExpandable: isStructured ? hasExpandableString(parsedData) : false,
       resolvedLang,
     }
   }, [value, language])
 
-  // 当原始字符串本身与 pretty 结果不同时，才需要展示“原文”切换按钮
-  const rawDiffersFromPretty = useMemo(() => {
+  // 表单编码与截断 JSON 始终允许回看原文；普通 JSON 字符串仅在原文与 pretty 不同时显示原文按钮
+  const canShowRaw = useMemo(() => {
+    if (analyzed.isValidForm || analyzed.isTruncated) return true
     if (!analyzed.isValidJson || !analyzed.isStringInput) return false
-    const pretty = JSON.stringify(analyzed.parsedJson, null, 2)
-    return analyzed.rawText.trim() !== pretty
+    return analyzed.rawText.trim() !== analyzed.prettyJsonText
   }, [analyzed])
 
-  const activeMode: JsonFormatMode = useMemo(() => {
-    if (!analyzed.isValidJson) return "raw"
-    if (formatMode === "expanded" && !analyzed.hasNestedJson) return "pretty"
-    if (formatMode === "raw" && !rawDiffersFromPretty) return "pretty"
-    return formatMode
-  }, [analyzed.isValidJson, analyzed.hasNestedJson, formatMode, rawDiffersFromPretty])
+  const defaultMode: CodeFormatMode = useMemo(() => {
+    if (!analyzed.isStructured || !defaultFormatted) return "raw"
+    return analyzed.isValidForm ? "raw" : "pretty"
+  }, [analyzed.isStructured, analyzed.isValidForm, defaultFormatted])
+
+  const activeMode: CodeFormatMode = useMemo(() => {
+    if (!analyzed.isStructured) return "raw"
+    const target = userFormatMode ?? defaultMode
+    if (target === "compact" && !analyzed.isValidJson) return defaultMode
+    if (target === "raw" && !canShowRaw) return defaultMode
+    return target
+  }, [analyzed, userFormatMode, defaultMode, canShowRaw])
+
+  const isRecursiveActive =
+    analyzed.isStructured && analyzed.hasExpandable && recursiveDecode && activeMode !== "raw"
 
   const displayText = useMemo(() => {
     if (analyzed.isEmpty) return ""
-    if (!analyzed.isValidJson) return analyzed.rawText
-    return formatJsonValue(analyzed.rawText, analyzed.parsedJson, activeMode)
-  }, [analyzed, activeMode])
+    if (!analyzed.isStructured) return analyzed.rawText
+    // 复用 analyzed 阶段已计算好的 prettyJsonText，避免重复 JSON.stringify
+    if (activeMode === "pretty" && !isRecursiveActive && analyzed.prettyJsonText) {
+      return analyzed.prettyJsonText
+    }
+    return formatStructuredValue(analyzed.rawText, analyzed.parsedData, activeMode, isRecursiveActive)
+  }, [analyzed, activeMode, isRecursiveActive])
+
+  const displayLang: "json" | "yaml" | "text" = useMemo(() => {
+    if (analyzed.isStructured) {
+      if (activeMode === "yaml") return "yaml"
+      if (activeMode === "raw") return analyzed.isValidJson ? "json" : "text"
+      return "json"
+    }
+    return analyzed.resolvedLang === "form" ? "text" : analyzed.resolvedLang
+  }, [analyzed.isStructured, analyzed.isValidJson, analyzed.resolvedLang, activeMode])
+
+  const langBadge = useMemo(() => {
+    if (analyzed.isValidForm) {
+      const base = analyzed.isTruncated ? "FORM (截断)" : "FORM"
+      if (activeMode === "yaml") return `${base} → YAML`
+      if (activeMode === "raw") return base
+      return `${base} → JSON`
+    }
+    if (analyzed.isValidJson) {
+      const base = analyzed.isTruncated ? "JSON (截断)" : "JSON"
+      return activeMode === "yaml" ? `${base} → YAML` : base
+    }
+    return LANGUAGE_LABELS[analyzed.resolvedLang]
+  }, [
+    analyzed.isValidForm,
+    analyzed.isValidJson,
+    analyzed.isTruncated,
+    analyzed.resolvedLang,
+    activeMode,
+  ])
 
   const lineCount = useMemo(
     () => (displayText ? displayText.split(/\r?\n/).length : 0),
@@ -195,16 +260,24 @@ export function CodeBlock({
 
   const extensions = useMemo(() => {
     const exts: Extension[] = [buildViewerTheme(compact, wordWrap)]
-    if (analyzed.resolvedLang === "json") {
+    if (displayLang === "json") {
       exts.push(json())
-    } else if (analyzed.resolvedLang === "yaml") {
+    } else if (displayLang === "yaml") {
       exts.push(yaml())
     }
     if (wordWrap) {
       exts.push(EditorView.lineWrapping)
     }
     return exts
-  }, [analyzed.resolvedLang, compact, wordWrap])
+  }, [displayLang, compact, wordWrap])
+
+  const handleToggleRecursiveDecode = () => {
+    const next = !recursiveDecode
+    setRecursiveDecode(next)
+    if (next && activeMode === "raw") {
+      setUserFormatMode("pretty")
+    }
+  }
 
   const handleCopy = async () => {
     if (!displayText) return
@@ -222,111 +295,27 @@ export function CodeBlock({
     <div
       className={`min-w-0 max-w-full overflow-hidden rounded-md border border-black/12 bg-black/[0.02] dark:border-white/12 dark:bg-[#282c34] ${className}`}
     >
-      <div
-        className={`flex flex-wrap items-center justify-between gap-1.5 border-b border-black/10 bg-black/[0.03] px-2 dark:border-white/10 dark:bg-white/[0.04] ${
-          compact ? "py-0.5" : "py-1"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
-          {title && <span className="font-medium">{title}</span>}
-          <span className="mono rounded bg-black/8 px-1.5 py-0 text-[10px] font-medium opacity-75 dark:bg-white/10">
-            {LANGUAGE_LABELS[analyzed.resolvedLang]}
-          </span>
-          {!analyzed.isEmpty && (
-            <span className="mono text-[10px] opacity-55">
-              {lineCount} 行 · {sizeLabel}
-            </span>
-          )}
-        </div>
-
-        {!analyzed.isEmpty && (
-          <div className="flex flex-wrap items-center gap-0.5">
-            {analyzed.isValidJson && (
-              <>
-                <Tooltip title="格式化缩进显示">
-                  <Button
-                    size="small"
-                    type={activeMode === "pretty" ? "primary" : "text"}
-                    ghost={activeMode === "pretty"}
-                    icon={<AlignLeftOutlined />}
-                    className="!h-5 !px-1.5 !text-[11px]"
-                    onClick={() => setFormatMode("pretty")}
-                  >
-                    格式化
-                  </Button>
-                </Tooltip>
-                <Tooltip title="压缩为单行 JSON">
-                  <Button
-                    size="small"
-                    type={activeMode === "compact" ? "primary" : "text"}
-                    ghost={activeMode === "compact"}
-                    icon={<CompressOutlined />}
-                    className="!h-5 !px-1.5 !text-[11px]"
-                    onClick={() => setFormatMode("compact")}
-                  >
-                    压缩
-                  </Button>
-                </Tooltip>
-                {analyzed.hasNestedJson && (
-                  <Tooltip title="递归展开内部转义的 JSON 字符串">
-                    <Button
-                      size="small"
-                      type={activeMode === "expanded" ? "primary" : "text"}
-                      ghost={activeMode === "expanded"}
-                      icon={<BranchesOutlined />}
-                      className="!h-5 !px-1.5 !text-[11px]"
-                      onClick={() =>
-                        setFormatMode((prev) => (prev === "expanded" ? "pretty" : "expanded"))
-                      }
-                    >
-                      解嵌套
-                    </Button>
-                  </Tooltip>
-                )}
-                {rawDiffersFromPretty && (
-                  <Tooltip title="查看未格式化的原始文本">
-                    <Button
-                      size="small"
-                      type={activeMode === "raw" ? "primary" : "text"}
-                      ghost={activeMode === "raw"}
-                      icon={<FileTextOutlined />}
-                      className="!h-5 !px-1.5 !text-[11px]"
-                      onClick={() => setFormatMode("raw")}
-                    >
-                      原文
-                    </Button>
-                  </Tooltip>
-                )}
-              </>
-            )}
-
-            <Tooltip title={wordWrap ? "已开启强制换行，点击切换为横向滚动" : "点击开启强制换行"}>
-              <Button
-                size="small"
-                type={wordWrap ? "primary" : "text"}
-                ghost={wordWrap}
-                icon={<MenuUnfoldOutlined />}
-                className="!h-5 !px-1.5 !text-[11px]"
-                onClick={() => setWordWrap((w) => !w)}
-              >
-                换行
-              </Button>
-            </Tooltip>
-
-            <Tooltip title="复制当前内容">
-              <Button
-                size="small"
-                type="text"
-                icon={copied ? <CheckOutlined className="text-emerald-500" /> : <CopyOutlined />}
-                className="!h-5 !px-1.5 !text-[11px]"
-                onClick={() => void handleCopy()}
-              >
-                复制
-              </Button>
-            </Tooltip>
-          </div>
-        )}
-      </div>
+      <CodeBlockToolbar
+        title={title}
+        compact={compact}
+        isEmpty={analyzed.isEmpty}
+        langBadge={langBadge}
+        lineCount={lineCount}
+        sizeLabel={sizeLabel}
+        isStructured={analyzed.isStructured}
+        isValidJson={analyzed.isValidJson}
+        isValidForm={analyzed.isValidForm}
+        hasExpandable={analyzed.hasExpandable}
+        canShowRaw={canShowRaw}
+        activeMode={activeMode}
+        isRecursiveActive={isRecursiveActive}
+        wordWrap={wordWrap}
+        copied={copied}
+        onSelectMode={setUserFormatMode}
+        onToggleRecursiveDecode={handleToggleRecursiveDecode}
+        onToggleWordWrap={() => setWordWrap((w) => !w)}
+        onCopy={() => void handleCopy()}
+      />
 
       {analyzed.isEmpty ? (
         <div className="mono px-3 py-2 text-xs opacity-50">{emptyText}</div>
@@ -341,7 +330,7 @@ export function CodeBlock({
           readOnly
           basicSetup={{
             lineNumbers: showLineNumbers,
-            foldGutter: showLineNumbers && analyzed.resolvedLang !== "text",
+            foldGutter: showLineNumbers && displayLang !== "text",
             highlightActiveLine: false,
             highlightActiveLineGutter: false,
             bracketMatching: true,

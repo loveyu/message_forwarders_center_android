@@ -4,7 +4,6 @@ import {
   Button,
   Card,
   Descriptions,
-  Drawer,
   Popconfirm,
   Space,
   Tag,
@@ -18,6 +17,7 @@ import {
   FilterOutlined,
 } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
+import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { CapturedNotificationItem } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import {
@@ -61,10 +61,11 @@ export function CapturedNotificationDetailDrawer({
   }
 
   return (
-    <Drawer
+    <ResizableDrawer
+      storageKey="fg_captured_notify_drawer_width"
+      defaultWidth={640}
       open={Boolean(record)}
       onClose={onClose}
-      size={isMobile ? "100%" : 640}
       title={
         record && statusMeta ? (
           <div className="space-y-1 pr-2">
@@ -223,6 +224,6 @@ export function CapturedNotificationDetailDrawer({
           <CodeBlock value={jsonText} language="json" title="JSON 数据" maxHeight="320px" />
         </div>
       )}
-    </Drawer>
+    </ResizableDrawer>
   )
 }

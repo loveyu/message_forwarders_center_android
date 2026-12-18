@@ -1,4 +1,4 @@
-import { Alert, Button, Descriptions, Drawer, Space, Spin, Tabs, Tag, Typography } from "antd"
+import { Alert, Button, Descriptions, Space, Spin, Tabs, Tag, Typography } from "antd"
 import {
   ApartmentOutlined,
   BugOutlined,
@@ -7,9 +7,11 @@ import {
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 import { CodeBlock } from "@/components/CodeBlock"
+import { ResizableDrawer } from "@/components/ResizableDrawer"
 import { RuleTraceViewer } from "@/components/RuleTraceViewer"
 import { debugApi } from "@/core/api/endpoints"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
+import { useAppStore } from "@/core/store/app"
 import { formatBytes, formatTraceTime, getTraceStatusMeta } from "./traceHelpers"
 
 interface TraceDetailDrawerProps {
@@ -20,11 +22,12 @@ interface TraceDetailDrawerProps {
 export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) {
   const navigate = useNavigate()
   const isMobile = useIsMobile()
+  const token = useAppStore((s) => s.token)
 
   const detailQ = useQuery({
     queryKey: ["trace-detail", traceId],
     queryFn: () => debugApi.getTraceDetail({ traceId: traceId! }),
-    enabled: Boolean(traceId),
+    enabled: Boolean(traceId && token),
   })
 
   const data = detailQ.data
@@ -57,10 +60,12 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
   }
 
   return (
-    <Drawer
+    <ResizableDrawer
+      storageKey="fg_trace_drawer_width"
+      defaultWidth={780}
+      minWidth={520}
       open={Boolean(traceId)}
       onClose={onClose}
-      size={isMobile ? "100%" : 780}
       title={
         data && statusMeta ? (
           <Space wrap size={8}>
@@ -213,6 +218,6 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
           />
         </div>
       )}
-    </Drawer>
+    </ResizableDrawer>
   )
 }

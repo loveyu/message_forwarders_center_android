@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react"
-import { useNavigate } from "react-router"
+import { useCallback, useMemo, useState } from "react"
+import { useNavigate, useSearchParams } from "react-router"
 import {
   Alert,
   App as AntdApp,
@@ -27,6 +27,7 @@ const PAGE_SIZE = 50
 export default function TracesPage() {
   const { message } = AntdApp.useApp()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
 
@@ -39,7 +40,25 @@ export default function TracesPage() {
   const [page, setPage] = useState(1)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([])
-  const [activeTraceId, setActiveTraceId] = useState<string | null>(null)
+
+  const activeTraceId = searchParams.get("traceId")?.trim() || null
+  const setActiveTraceId = useCallback(
+    (traceId: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (traceId) {
+            next.set("traceId", traceId)
+          } else {
+            next.delete("traceId")
+          }
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   const queryParams = useMemo(
     () => ({
@@ -73,13 +92,24 @@ export default function TracesPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (mode: "ids" | "all") =>
-      mode === "all"
+    mutationFn: (payload: { mode: "all" } | { mode: "ids"; ids: number[]; traceIds: string[] }) =>
+      payload.mode === "all"
         ? debugApi.deleteTraces({ mode: "all" })
-        : debugApi.deleteTraces({ ids: selectedRowKeys.map(Number) }),
-    onSuccess: (res) => {
+        : debugApi.deleteTraces({ ids: payload.ids }),
+    onSuccess: (res, payload) => {
       message.success(`已删除 ${res.deletedCount} 条调用链记录`)
       setSelectedRowKeys([])
+      if (payload.mode === "all") {
+        setActiveTraceId(null)
+        queryClient.removeQueries({ queryKey: ["trace-detail"] })
+      } else {
+        if (activeTraceId && payload.traceIds.includes(activeTraceId)) {
+          setActiveTraceId(null)
+        }
+        payload.traceIds.forEach((tid) => {
+          queryClient.removeQueries({ queryKey: ["trace-detail", tid] })
+        })
+      }
       void queryClient.invalidateQueries({ queryKey: ["traces"] })
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "删除失败"),
@@ -135,14 +165,21 @@ export default function TracesPage() {
               danger
               icon={<DeleteOutlined />}
               loading={deleteMutation.isPending}
-              onClick={() => deleteMutation.mutate("ids")}
+              onClick={() => {
+                const ids = selectedRowKeys.map(Number)
+                const idSet = new Set(ids)
+                const traceIds = (data?.items ?? [])
+                  .filter((item) => idSet.has(item.id))
+                  .map((item) => item.traceId)
+                deleteMutation.mutate({ mode: "ids", ids, traceIds })
+              }}
             >
               删除选中 ({selectedRowKeys.length})
             </Button>
           )}
           <Popconfirm
             title="确认清空全部调用链 SQLite 记录？"
-            onConfirm={() => deleteMutation.mutate("all")}
+            onConfirm={() => deleteMutation.mutate({ mode: "all" })}
           >
             <Button
               size="small"

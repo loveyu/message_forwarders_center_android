@@ -4,7 +4,6 @@ import {
   Button,
   Card,
   Descriptions,
-  Drawer,
   Popconfirm,
   Space,
   Tag,
@@ -17,6 +16,7 @@ import {
   LinkOutlined,
 } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
+import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { NotifyHistoryItem } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { copyToClipboard, extractUrls, formatDateTime } from "./notificationHelpers"
@@ -53,10 +53,11 @@ export function NotifyRecordDetailDrawer({
   }
 
   return (
-    <Drawer
+    <ResizableDrawer
+      storageKey="fg_notify_history_drawer_width"
+      defaultWidth={640}
       open={Boolean(record)}
       onClose={onClose}
-      size={isMobile ? "100%" : 640}
       title={
         record ? (
           <div className="space-y-1 pr-2">
@@ -251,6 +252,6 @@ export function NotifyRecordDetailDrawer({
           )}
         </div>
       )}
-    </Drawer>
+    </ResizableDrawer>
   )
 }
