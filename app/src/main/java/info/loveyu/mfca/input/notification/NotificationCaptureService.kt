@@ -78,6 +78,23 @@ class NotificationCaptureService : NotificationListenerService() {
             val expected = ComponentName(context, NotificationCaptureService::class.java).flattenToString()
             return enabled.split(':').any { it.equals(expected, ignoreCase = true) || it.contains(context.packageName) }
         }
+
+        /**
+         * 已授权但监听服务未连接时，主动请求系统重新绑定。
+         * 覆盖安装升级或系统回收后，Android/MIUI 可能不会自动拉起监听服务。
+         */
+        fun requestRebindIfNeeded(context: Context): Boolean {
+            if (isConnected || !isNotificationAccessEnabled(context)) return false
+            return try {
+                val component = ComponentName(context.applicationContext, NotificationCaptureService::class.java)
+                requestRebind(component)
+                LogManager.logInfo("NOTI_INPUT", "Requested NotificationCaptureService rebind")
+                true
+            } catch (e: Exception) {
+                LogManager.logWarn("NOTI_INPUT", "Failed to request NotificationCaptureService rebind: ${e.message}")
+                false
+            }
+        }
     }
 
     override fun onListenerConnected() {
@@ -90,6 +107,7 @@ class NotificationCaptureService : NotificationListenerService() {
         super.onListenerDisconnected()
         isConnected = false
         LogManager.logWarn("NOTI_INPUT", "NotificationCaptureService disconnected")
+        requestRebindIfNeeded(this)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {

@@ -11,6 +11,7 @@ import info.loveyu.mfca.config.models.Udp2RawInputConfig
 import info.loveyu.mfca.input.http.HttpInput
 import info.loveyu.mfca.input.http.HttpVirtualInput
 import info.loveyu.mfca.input.InputManager
+import info.loveyu.mfca.input.notification.NotificationCaptureService
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.util.network.NetworkChecker
 
@@ -196,8 +197,10 @@ internal fun buildNotificationInputStatus(
 ): ComponentStatus {
     val input = InputManager.getInput(config.name)
     val enableResult = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+    val listenerConnected = NotificationCaptureService.isConnected
     val details = buildString {
         append("Type: notification")
+        append("\nListener Connected: $listenerConnected")
         config.deviceName?.let { append("\nDevice: $it") }
         append("\nExtract Icon: ${config.extractIcon}")
         append("\nHistory Limit: ${config.historyLimit}")
@@ -207,7 +210,7 @@ internal fun buildNotificationInputStatus(
         name = config.name,
         type = ComponentType.SYSTEM_INPUT,
         isEnabled = enableResult.enabled,
-        isRunning = input?.isRunning() ?: false,
+        isRunning = (input?.isRunning() ?: false) && listenerConnected,
         notEnabledReason = enableResult.reason,
         details = details,
         error = input?.getError(),

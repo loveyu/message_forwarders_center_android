@@ -45,6 +45,7 @@ class NotificationInput(
         if (!NotificationCaptureService.isNotificationAccessEnabled(context)) {
             LogManager.logWarn("NOTI_INPUT", "[$inputName] 系统通知监听权限未授予")
         } else {
+            NotificationCaptureService.requestRebindIfNeeded(context)
             LogManager.logDebug("NOTI_INPUT", "[$inputName] NotificationInput started")
         }
     }
@@ -59,10 +60,10 @@ class NotificationInput(
     override fun isRunning(): Boolean = running
 
     override fun getError(): String? {
-        return if (!NotificationCaptureService.isNotificationAccessEnabled(context)) {
-            "未授予系统通知使用权"
-        } else {
-            null
+        return when {
+            !NotificationCaptureService.isNotificationAccessEnabled(context) -> "未授予系统通知使用权"
+            !NotificationCaptureService.isConnected -> "系统通知监听服务未连接（请在系统设置中重新开关通知使用权）"
+            else -> null
         }
     }
 
