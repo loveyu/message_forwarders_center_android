@@ -254,6 +254,7 @@ object OutputManager {
         }
         engine.installConfiguredSlots(config.plugin.output, config.plugin.downloadProxy)
         engine.loadConfiguredSlots(allSlots)
+        engine.applyConfiguredSlotConfigs(config.plugin.output, config.plugin.downloadProxy)
         return engine
     }
 

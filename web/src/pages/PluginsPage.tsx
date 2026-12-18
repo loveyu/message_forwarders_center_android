@@ -1,8 +1,8 @@
 import { useMemo } from "react"
-import { Alert, Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from "antd"
+import { Alert, App as AntdApp, Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from "antd"
 import type { ColumnsType } from "antd/es/table"
-import { ReloadOutlined } from "@ant-design/icons"
-import { useQuery } from "@tanstack/react-query"
+import { CloudDownloadOutlined, ReloadOutlined } from "@ant-design/icons"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { PluginSlotItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
@@ -16,6 +16,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function PluginsPage() {
+  const { message } = AntdApp.useApp()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
 
@@ -27,11 +28,31 @@ export default function PluginsPage() {
     refetchInterval: !authRequired ? 3_000 : false,
   })
 
+  const refreshConfigMutation = useMutation({
+    mutationFn: (params?: { kind?: "input" | "output"; slot?: number }) =>
+      debugApi.refreshPluginConfigs(params),
+    onSuccess: (res) => {
+      if (res.totalCount === 0) {
+        message.info("当前没有配置 configUrl 的插件槽位")
+      } else if (res.failedCount === 0) {
+        message.success(`已更新 ${res.refreshedCount} 个插件配置并热下发`)
+      } else {
+        message.warning(`配置更新完成：成功 ${res.refreshedCount}，失败 ${res.failedCount}`)
+      }
+      void pluginsQuery.refetch()
+    },
+    onError: (err) => {
+      message.error(err instanceof Error ? err.message : "刷新插件配置失败")
+    },
+  })
+
   const allSlots = useMemo<PluginSlotItem[]>(() => {
     const data = pluginsQuery.data
     if (!data) return []
     return [...data.input, ...data.output]
   }, [pluginsQuery.data])
+
+  const hasRemoteConfigSlot = useMemo(() => allSlots.some((s) => Boolean(s.configUrl)), [allSlots])
 
   const columns: ColumnsType<PluginSlotItem> = [
     {
@@ -110,7 +131,7 @@ export default function PluginsPage() {
       render: (v: number) => formatBytes(v),
     },
     {
-      title: "来源 / 错误",
+      title: "来源 / 配置 / 错误",
       key: "source",
       render: (_, r) => (
         <div className="space-y-0.5 text-xs">
@@ -119,10 +140,31 @@ export default function PluginsPage() {
               <div className="max-w-xs truncate opacity-80">{r.configuredUrl}</div>
             </Tooltip>
           )}
+          {r.configUrl && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Tooltip title={r.configUrl}>
+                <Tag color={r.configCached ? "processing" : "default"} className="!m-0 !text-[10px]">
+                  {r.configCached
+                    ? `配置已缓存 (${formatBytes(r.configSizeBytes ?? 0)})`
+                    : "配置未缓存"}
+                </Tag>
+              </Tooltip>
+              <Button
+                size="small"
+                type="link"
+                className="!h-auto !p-0 !text-xs"
+                loading={refreshConfigMutation.isPending}
+                onClick={() => refreshConfigMutation.mutate({ kind: r.kind, slot: r.slot })}
+              >
+                更新配置
+              </Button>
+            </div>
+          )}
           <Tooltip title={r.installedPath}>
             <div className="max-w-xs truncate opacity-50">{r.installedPath}</div>
           </Tooltip>
           {r.error && <Typography.Text type="danger">{r.error}</Typography.Text>}
+          {r.configError && <Typography.Text type="danger">{r.configError}</Typography.Text>}
         </div>
       ),
     },
@@ -141,14 +183,28 @@ export default function PluginsPage() {
             </Tag>
           )}
         </Typography.Title>
-        <Button
-          size="small"
-          icon={<ReloadOutlined />}
-          loading={pluginsQuery.isFetching}
-          onClick={() => void pluginsQuery.refetch()}
-        >
-          刷新状态
-        </Button>
+        <Space size={8}>
+          {hasRemoteConfigSlot && (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              icon={<CloudDownloadOutlined />}
+              loading={refreshConfigMutation.isPending}
+              onClick={() => refreshConfigMutation.mutate(undefined)}
+            >
+              更新插件配置
+            </Button>
+          )}
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={pluginsQuery.isFetching}
+            onClick={() => void pluginsQuery.refetch()}
+          >
+            刷新状态
+          </Button>
+        </Space>
       </div>
 
       <Row gutter={[12, 12]}>

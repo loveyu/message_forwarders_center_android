@@ -54,7 +54,23 @@ private fun parsePluginSlotList(list: Any?): List<PluginSlotConfig> {
         (item as? Map<String, Any>)?.let { map ->
             val slot = (map["slot"] as? Number)?.toInt() ?: return@mapNotNull null
             val url = map["url"] as? String ?: return@mapNotNull null
-            PluginSlotConfig(slot = slot, url = url)
+            val configUrl = (map["configUrl"] as? String)?.trim() ?: ""
+            val configHeaders =
+                (map["configHeaders"] as? Map<*, *>)
+                    ?.entries
+                    ?.mapNotNull { (k, v) ->
+                        val key = k?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val value = v?.toString() ?: return@mapNotNull null
+                        key to value
+                    }
+                    ?.toMap()
+                    ?: emptyMap()
+            PluginSlotConfig(
+                slot = slot,
+                url = url,
+                configUrl = configUrl,
+                configHeaders = configHeaders,
+            )
         }
     }
 }

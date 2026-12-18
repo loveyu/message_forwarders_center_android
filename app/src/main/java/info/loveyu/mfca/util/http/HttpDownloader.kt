@@ -53,6 +53,7 @@ object HttpDownloader {
         val insecure: Boolean = false,
         val progressIntervalMs: Long = 20_000L,
         val maxSizeBytes: Long = -1L,
+        val headers: Map<String, String> = emptyMap(),
     )
 
     fun interface ProgressCallback {
@@ -403,9 +404,12 @@ object HttpDownloader {
         }.build()
     }
 
-    private fun buildRequest(url: String, config: Config): Request {
+    internal fun buildRequest(url: String, config: Config): Request {
         return Request.Builder().url(url).apply {
             config.userAgent?.let { header("User-Agent", it) }
+            config.headers.forEach { (key, value) ->
+                if (key.isNotBlank()) header(key, value)
+            }
         }.build()
     }
 

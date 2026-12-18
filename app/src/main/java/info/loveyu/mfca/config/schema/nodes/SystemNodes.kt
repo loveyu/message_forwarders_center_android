@@ -20,6 +20,13 @@ object PluginNode {
                     required()
                     description = "SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip）"
                 }
+                string("configUrl") {
+                    description = "插件配置文件下载地址或本地路径（JSON/YAML，支持 https://、http://、sdcard://、file://、data://）"
+                }
+                objectNode("configHeaders") {
+                    description = "拉取 configUrl 时的自定义 HTTP 请求头（如 Authorization）"
+                    any("*") { description = "HTTP 请求头值" }
+                }
             }
             objectList("output", block = { description = "Output SO 插件槽位安装列表（slot 0-9）" }) {
                 int("slot") {
@@ -30,6 +37,13 @@ object PluginNode {
                 string("url") {
                     required()
                     description = "SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip）"
+                }
+                string("configUrl") {
+                    description = "插件配置文件下载地址或本地路径（JSON/YAML，支持 https://、http://、sdcard://、file://、data://）"
+                }
+                objectNode("configHeaders") {
+                    description = "拉取 configUrl 时的自定义 HTTP 请求头（如 Authorization）"
+                    any("*") { description = "HTTP 请求头值" }
                 }
             }
         }

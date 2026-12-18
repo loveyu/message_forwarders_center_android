@@ -29,3 +29,13 @@ data class PluginAppliedResult(
     val responseHeaders: Map<String, String>? = null,
     val dropped: Boolean = false,
 )
+
+data class SlotConfigRefreshResult(
+    val slot: Int,
+    val pluginName: String,
+    val success: Boolean,
+    val pushed: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val updatedMs: Long = 0L,
+    val error: String? = null,
+)

@@ -4,7 +4,14 @@ import android.content.Context
 import android.os.Build
 import info.loveyu.mfca.util.http.HttpDownloader
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.Preferences
+import info.loveyu.mfca.util.SensitiveRedactor
 import info.loveyu.mfca.util.StoragePathResolver
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import org.snakeyaml.engine.v2.api.Load
+import org.snakeyaml.engine.v2.api.LoadSettings
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
@@ -31,6 +38,7 @@ import kotlinx.coroutines.withContext
  */
 object PluginManager {
     private const val TAG = "PluginManager"
+    private const val MAX_PLUGIN_CONFIG_BYTES = 2L * 1024L * 1024L
 
     private val downloadLocks = ConcurrentHashMap<String, ReentrantLock>()
 
@@ -238,6 +246,151 @@ object PluginManager {
         LogManager.logInfo(TAG, "Uninstalled plugin '$pluginName'")
     }
 
+    // ── 插件配置文件缓存与拉取 ──────────────────────────────────────────────
+
+    /**
+     * 返回插件配置文件的本地缓存路径：`<filesDir>/plugins/<pluginName>/config.json`。
+     */
+    fun getConfigPath(context: Context, pluginName: String): File {
+        return pluginRootDir(context, pluginName).resolve("config.json")
+    }
+
+    /**
+     * 判断本地是否已有匹配 [configUrl] 的非空配置缓存。
+     */
+    fun isConfigCachedFor(context: Context, pluginName: String, configUrl: String): Boolean {
+        val f = getConfigPath(context, pluginName)
+        if (!f.exists() || f.length() == 0L) return false
+        val marker = configSourceMarkerFile(context, pluginName)
+        return marker.exists() && marker.readText().trim() == configUrl.trim()
+    }
+
+    /**
+     * 读取已缓存的插件配置 JSON 文本，不存在或为空时返回 null。
+     */
+    fun readCachedConfig(context: Context, pluginName: String): String? {
+        val f = getConfigPath(context, pluginName)
+        if (!f.exists() || f.length() == 0L) return null
+        return runCatching { f.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * 从远程 URL 或本地协议路径拉取插件 JSON 配置，校验合法性后原子写入私有缓存目录。
+     * 失败时保留旧缓存不覆盖。
+     */
+    fun refreshPluginConfig(
+        context: Context,
+        pluginName: String,
+        configUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        proxyAddress: String? = null,
+    ): Result<String> =
+        runCatching {
+            val trimmedUrl = configUrl.trim()
+            require(trimmedUrl.isNotEmpty()) { "configUrl 为空" }
+
+            val isLocal =
+                trimmedUrl.startsWith("data://") || trimmedUrl.startsWith("sdcard://") ||
+                    trimmedUrl.startsWith("cache://") || trimmedUrl.startsWith("file://")
+            val redactedUrl = SensitiveRedactor.redactUrl(trimmedUrl)
+
+            val rawText =
+                if (isLocal) {
+                    val file = StoragePathResolver.resolveFile(context, trimmedUrl, allowRawPath = true)
+                    require(file.exists() && file.isFile) { "本地配置文件不存在: $redactedUrl" }
+                    require(file.length() <= MAX_PLUGIN_CONFIG_BYTES) { "本地配置文件超过 2MB 上限" }
+                    file.readText(Charsets.UTF_8)
+                } else {
+                    require(trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")) {
+                        "不支持的 configUrl 协议: $redactedUrl"
+                    }
+                    val proxy = proxyAddress?.trim()?.takeIf { it.isNotBlank() }?.let {
+                        HttpDownloader.parseProxy(it)
+                    }
+                    val insecure = Preferences(context).insecureConfigDownload
+                    HttpDownloader.downloadString(
+                        trimmedUrl,
+                        HttpDownloader.Config(
+                            connectTimeoutMs = 15_000L,
+                            readTimeoutMs = 30_000L,
+                            callTimeoutMs = 60_000L,
+                            proxy = proxy,
+                            sslRetryCount = 2,
+                            tag = "plugin_config_$pluginName",
+                            userAgent = "FlowGate-Android",
+                            insecure = insecure,
+                            maxSizeBytes = MAX_PLUGIN_CONFIG_BYTES,
+                            headers = headers,
+                        ),
+                    )
+                }
+
+            val normalizedJson = normalizeConfigToJson(rawText)
+
+            val dest = getConfigPath(context, pluginName)
+            dest.parentFile?.mkdirs()
+            val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+            try {
+                staged.writeText(normalizedJson, Charsets.UTF_8)
+                if (!staged.renameTo(dest)) {
+                    staged.copyTo(dest, overwrite = true)
+                    staged.delete()
+                }
+            } catch (e: Exception) {
+                runCatching { staged.delete() }
+                throw e
+            }
+            configSourceMarkerFile(context, pluginName).writeText(trimmedUrl, Charsets.UTF_8)
+            LogManager.logInfo(TAG, "Refreshed plugin config '$pluginName' from $redactedUrl (${normalizedJson.length} chars)")
+            normalizedJson
+        }
+
+    /**
+     * 将远程或本地插件配置内容规范化为合法 JSON 文本（支持直接 JSON 或 YAML 对象/数组）。
+     */
+    internal fun normalizeConfigToJson(rawText: String): String {
+        val trimmed = rawText.trim()
+        require(trimmed.isNotEmpty()) { "插件配置内容为空" }
+
+        // 优先直接按 JSON 解析，避免不必要重排
+        val directJson = runCatching { JSONTokener(trimmed).nextValue() }.getOrNull()
+        if (directJson is JSONObject || directJson is JSONArray) {
+            return trimmed
+        }
+
+        // 回退按 YAML 解析并转换为标准 JSON（兼容配置中心 YAML 子项）
+        val yamlObj =
+            try {
+                Load(LoadSettings.builder().build()).loadFromString(trimmed)
+            } catch (e: Exception) {
+                throw IllegalArgumentException("插件配置不是合法的 JSON 或 YAML: ${e.message}", e)
+            }
+        val converted = toJsonValue(yamlObj)
+        return when (converted) {
+            is JSONObject -> converted.toString()
+            is JSONArray -> converted.toString()
+            else -> throw IllegalArgumentException("插件配置必须是 JSON/YAML 对象或数组")
+        }
+    }
+
+    private fun toJsonValue(value: Any?): Any? {
+        return when (value) {
+            null -> JSONObject.NULL
+            is Map<*, *> ->
+                JSONObject().apply {
+                    value.forEach { (k, v) ->
+                        if (k != null) put(k.toString(), toJsonValue(v))
+                    }
+                }
+            is Iterable<*> ->
+                JSONArray().apply {
+                    value.forEach { put(toJsonValue(it)) }
+                }
+            is Boolean, is Number, is String -> value
+            else -> value.toString()
+        }
+    }
+
     /**
      * Download and install a plugin from a URL or local protocol path.
      *
@@ -351,6 +504,14 @@ object PluginManager {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    private fun pluginRootDir(context: Context, pluginName: String): File {
+        return File(context.filesDir, "plugins/$pluginName")
+    }
+
+    private fun configSourceMarkerFile(context: Context, pluginName: String): File {
+        return pluginRootDir(context, pluginName).resolve(".config_source_url")
+    }
 
     private fun pluginDir(context: Context, pluginName: String): File {
         return File(context.filesDir, "plugins/$pluginName/$deviceAbi")

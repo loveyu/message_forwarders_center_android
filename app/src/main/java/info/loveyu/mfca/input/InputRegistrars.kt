@@ -53,6 +53,7 @@ internal fun createInputPluginEngine(ctx: Context, config: AppConfig): PluginEng
             .distinct()
     engine.installConfiguredSlots(config.plugin.input, config.plugin.downloadProxy)
     engine.loadConfiguredSlots(allSlots)
+    engine.applyConfiguredSlotConfigs(config.plugin.input, config.plugin.downloadProxy)
     return engine
 }
 

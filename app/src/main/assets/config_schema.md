@@ -41,6 +41,19 @@ Input SO 插件槽位安装列表（slot 0-9）
 |------|------|:----:|--------|------|
 | `slot` | int | ✓ |  | 插件槽位编号 (0-9) _(0–9)_ |
 | `url` | string | ✓ |  | SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip） |
+| `configUrl` | string |  |  | 插件配置文件下载地址或本地路径（JSON/YAML，支持 https://、http://、sdcard://、file://、data://） |
+| `configHeaders` | object |  |  | 拉取 configUrl 时的自定义 HTTP 请求头（如 Authorization） |
+
+#### `configHeaders`
+
+拉取 configUrl 时的自定义 HTTP 请求头（如 Authorization）
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | HTTP 请求头值 |
 
 ### `output`
 
@@ -53,6 +66,19 @@ Output SO 插件槽位安装列表（slot 0-9）
 |------|------|:----:|--------|------|
 | `slot` | int | ✓ |  | 插件槽位编号 (0-9) _(0–9)_ |
 | `url` | string | ✓ |  | SO 文件下载地址或本地路径（支持 https://、sdcard://、file://、.so/.gz/.zip） |
+| `configUrl` | string |  |  | 插件配置文件下载地址或本地路径（JSON/YAML，支持 https://、http://、sdcard://、file://、data://） |
+| `configHeaders` | object |  |  | 拉取 configUrl 时的自定义 HTTP 请求头（如 Authorization） |
+
+#### `configHeaders`
+
+拉取 configUrl 时的自定义 HTTP 请求头（如 Authorization）
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | HTTP 请求头值 |
 
 ## `scheduler`
 

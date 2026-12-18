@@ -283,11 +283,14 @@ def build_parser() -> argparse.ArgumentParser:
             "clearIconCache",
             "clearBackups",
             "refreshNetwork",
+            "refreshPluginConfigs",
             "extendDebugApi",
             "disableDebugApi",
         ],
     )
     p_act.add_argument("--minutes", type=int, help="配合 extendDebugApi 指定延长分钟数 (默认 60)")
+    p_act.add_argument("--kind", choices=["input", "output"], help="配合 refreshPluginConfigs 指定插件类型")
+    p_act.add_argument("--slot", type=int, help="配合 refreshPluginConfigs 指定槽位 (0..9)")
 
     p_inj = sub.add_parser("inject", help="注入测试消息并追踪规则引擎完整 Pipeline")
     p_inj.add_argument("--source", default="", help="输入源名称 (rule.from)")
@@ -520,6 +523,10 @@ def main() -> int:
         act_obj: dict[str, Any] = {"action": args.name}
         if args.minutes is not None:
             act_obj["minutes"] = args.minutes
+        if args.kind is not None:
+            act_obj["kind"] = args.kind
+        if args.slot is not None:
+            act_obj["slot"] = args.slot
         body = json.dumps(act_obj).encode("utf-8")
         status, payload = request_api(base_url, token, "POST", "/api/debug/action", body=body)
         return print_result(status, payload, args.raw)

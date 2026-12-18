@@ -35,6 +35,8 @@ data class PluginConfig(
 data class PluginSlotConfig(
     val slot: Int,
     val url: String,
+    val configUrl: String = "",
+    val configHeaders: Map<String, String> = emptyMap(),
 )
 
 data class GeoConfig(

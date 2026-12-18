@@ -8,7 +8,9 @@ import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.plugin.core.PluginBase
 import info.loveyu.mfca.plugin.core.PluginEngine
+import info.loveyu.mfca.plugin.core.SlotConfigRefreshResult
 import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.util.SensitiveRedactor
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.round
@@ -78,6 +80,51 @@ internal class DebugApiPluginHandlers(
         return ApiResult.ok(data)
     }
 
+    /**
+     * 手动刷新已配置 configUrl 的插件远程配置并热下发到已加载槽位。
+     */
+    fun refreshPluginConfigs(kind: String? = null, slot: Int? = null): JSONObject {
+        val items = JSONArray()
+        var refreshedCount = 0
+        var failedCount = 0
+
+        fun collect(targetKind: String, results: List<SlotConfigRefreshResult>) {
+            results.forEach { res ->
+                if (res.success) refreshedCount++ else failedCount++
+                items.put(
+                    JSONObject().apply {
+                        put("kind", targetKind)
+                        put("slot", res.slot)
+                        put("pluginName", res.pluginName)
+                        put("success", res.success)
+                        put("pushed", res.pushed)
+                        put("sizeBytes", res.sizeBytes)
+                        put("updatedMs", res.updatedMs)
+                        put("error", res.error ?: JSONObject.NULL)
+                    },
+                )
+            }
+        }
+
+        if (kind == null || kind == "input") {
+            InputManager.getInputPluginEngine()?.refreshConfiguredSlotConfigs(slot)?.let {
+                collect("input", it)
+            }
+        }
+        if (kind == null || kind == "output") {
+            OutputManager.getOutputPluginEngine()?.refreshConfiguredSlotConfigs(slot)?.let {
+                collect("output", it)
+            }
+        }
+
+        return JSONObject().apply {
+            put("refreshedCount", refreshedCount)
+            put("failedCount", failedCount)
+            put("totalCount", refreshedCount + failedCount)
+            put("items", items)
+        }
+    }
+
     private fun buildPluginSlotArray(
         kind: String,
         prefix: String,
@@ -85,9 +132,9 @@ internal class DebugApiPluginHandlers(
         slotConfigs: List<PluginSlotConfig>,
         bindings: Map<Int, List<String>>,
     ): JSONArray {
-        val urlBySlot = slotConfigs.associate { it.slot to it.url }
+        val configBySlot = slotConfigs.associateBy { it.slot }
         val slots = linkedSetOf<Int>()
-        slots.addAll(urlBySlot.keys)
+        slots.addAll(configBySlot.keys)
         slots.addAll(bindings.keys)
         for (slot in 0 until PluginEngine.MAX_SLOTS) {
             if (engine?.isLoaded(slot) == true) {
@@ -101,7 +148,10 @@ internal class DebugApiPluginHandlers(
         return JSONArray().apply {
             slots.filter { it in 0 until PluginEngine.MAX_SLOTS }.sorted().forEach { slot ->
                 val pluginName = "${prefix}_plugin_slot_$slot"
+                val slotConfig = configBySlot[slot]
                 val soFile = engine?.getInstalledPath(slot) ?: PluginManager.getInstalledPath(context, pluginName)
+                val configFile = PluginManager.getConfigPath(context, pluginName)
+                val configCached = configFile.exists() && configFile.length() > 0L
                 val loaded = engine?.isLoaded(slot) == true
                 val caps = engine?.getSlotCapabilities(slot) ?: 0
                 val stats = engine?.slotStats?.getOrNull(slot)
@@ -122,7 +172,12 @@ internal class DebugApiPluginHandlers(
                         put("pluginName", pluginName)
                         put("loaded", loaded)
                         put("installed", soFile.exists())
-                        put("configuredUrl", urlBySlot[slot] ?: "")
+                        put("configuredUrl", slotConfig?.url?.let { SensitiveRedactor.redactUrl(it) } ?: "")
+                        put("configUrl", slotConfig?.configUrl?.takeIf { it.isNotBlank() }?.let { SensitiveRedactor.redactUrl(it) } ?: "")
+                        put("configCached", configCached)
+                        put("configSizeBytes", if (configCached) configFile.length() else 0L)
+                        put("configUpdatedMs", if (configCached) configFile.lastModified() else 0L)
+                        put("configError", engine?.getSlotConfigError(slot) ?: JSONObject.NULL)
                         put("installedPath", soFile.absolutePath)
                         put("installedSizeBytes", if (soFile.exists()) soFile.length() else 0L)
                         put("installedModifiedMs", if (soFile.exists()) soFile.lastModified() else 0L)

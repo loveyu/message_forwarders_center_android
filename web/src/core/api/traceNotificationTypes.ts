@@ -17,6 +17,11 @@ export interface PluginSlotItem {
   loaded: boolean
   installed: boolean
   configuredUrl: string
+  configUrl?: string
+  configCached?: boolean
+  configSizeBytes?: number
+  configUpdatedMs?: number
+  configError?: string | null
   installedPath: string
   installedSizeBytes: number
   installedModifiedMs: number
@@ -24,6 +29,25 @@ export interface PluginSlotItem {
   boundComponents: string[]
   error: string | null
   stats: PluginSlotStats
+}
+
+export interface PluginConfigRefreshItem {
+  kind: "input" | "output"
+  slot: number
+  pluginName: string
+  success: boolean
+  pushed: boolean
+  sizeBytes: number
+  updatedMs: number
+  error: string | null
+}
+
+export interface PluginConfigRefreshData {
+  action: string
+  refreshedCount: number
+  failedCount: number
+  totalCount: number
+  items: PluginConfigRefreshItem[]
 }
 
 export interface PluginsData {

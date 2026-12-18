@@ -152,6 +152,23 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 extra.put("cleared", ok)
             }
             "refreshNetwork" -> NetworkChecker.refreshCache(context)
+            "refreshPluginConfigs" -> {
+                val kind =
+                    (query["kind"]?.takeIf { it.isNotBlank() }
+                        ?: json?.optString("kind")?.takeIf { it.isNotBlank() })
+                        ?.lowercase()
+                if (kind != null && kind != "input" && kind != "output") {
+                    return ApiResult.error(Status.BAD_REQUEST, "kind 仅支持 input 或 output")
+                }
+                val slot =
+                    query["slot"]?.toIntOrNull()
+                        ?: json?.takeIf { it.has("slot") && !it.isNull("slot") }?.optInt("slot", -1)
+                if (slot != null && slot !in 0..9) {
+                    return ApiResult.error(Status.BAD_REQUEST, "slot 必须在 0..9 之间")
+                }
+                val result = DebugApiPluginHandlers(context).refreshPluginConfigs(kind, slot)
+                result.keys().forEach { k -> extra.put(k, result.get(k)) }
+            }
             "extendDebugApi" -> {
                 val minutes =
                     query["minutes"]?.toIntOrNull()
