@@ -8,7 +8,6 @@ import info.loveyu.mfca.debug.DebugScreenshotHelper
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.theme.ThemeModeManager
-import info.loveyu.mfca.util.http.HttpDownloader
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
 
@@ -21,7 +20,6 @@ class Application : Application() {
         val preferences = Preferences(this)
         LogManager.init(this, preferences)
         DebugApiManager.init(this)
-        HttpDownloader.defaultInsecure = preferences.insecureConfigDownload
         ThemeModeManager.initialize(this)
         installCrashLogging()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

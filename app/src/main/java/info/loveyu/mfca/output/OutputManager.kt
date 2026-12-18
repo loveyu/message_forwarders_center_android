@@ -67,7 +67,7 @@ object OutputManager {
             }
             LogManager.logDebug(
                 "OUTPUT",
-                "Registered HTTP output: ${httpConfig.name} -> ${httpConfig.url}"
+                "Registered HTTP output: ${httpConfig.name} -> ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(httpConfig.url)}"
             )
         }
 

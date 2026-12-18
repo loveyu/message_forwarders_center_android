@@ -269,7 +269,6 @@ fun SettingsScreenContent(
                     onInsecureChange = { enabled ->
                         insecureConfigDownload = enabled
                         preferences.insecureConfigDownload = enabled
-                        HttpDownloader.defaultInsecure = enabled
                     }
                 )
             }

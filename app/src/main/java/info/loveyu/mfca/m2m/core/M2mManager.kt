@@ -55,7 +55,10 @@ object M2mManager {
         configs = vpnConfigs
         m2mCoreUrl = pluginUrl
         configDownloadProxy = downloadProxy
-        LogManager.logInfo("VPN", "M2mManager initialized: ${vpnConfigs.size} configs, pluginUrl=$pluginUrl, downloadProxy=$downloadProxy")
+        LogManager.logInfo(
+            "VPN",
+            "M2mManager initialized: ${vpnConfigs.size} configs, pluginUrl=${pluginUrl?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}, downloadProxy=${downloadProxy?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}"
+        )
         rebuildState()
     }
 
@@ -184,7 +187,7 @@ object M2mManager {
         val config =
             configs.firstOrNull { it.name == candidateName }
                 ?: return Result.failure(IllegalArgumentException("Unknown m2m candidate: $candidateName"))
-        LogManager.logInfo("VPN", "Downloading config for $candidateName: ${config.configUrl}")
+        LogManager.logInfo("VPN", "Downloading config for $candidateName: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.configUrl)}")
         val result = M2mConfigCacheManager.downloadConfig(context, config)
         result.onSuccess { LogManager.logInfo("VPN", "Config download succeeded for $candidateName") }
             .onFailure { LogManager.logError("VPN", "Config download failed for $candidateName: ${it.message}") }

@@ -11,12 +11,13 @@ import java.io.File
 
 object ConfigLoader {
 
-    private val yaml = Load(LoadSettings.builder().build())
+    private val loadSettings = LoadSettings.builder().build()
 
     fun loadConfig(yamlString: String): AppConfig {
         return try {
+            // SnakeYAML Engine Load 实例持有非线程安全 BaseConstructor，每次解析新建实例
             val data =
-                yaml.loadFromString(yamlString) as? Map<String, Any>
+                Load(loadSettings).loadFromString(yamlString) as? Map<String, Any>
                     ?: throw IllegalArgumentException("Invalid YAML format")
 
             SchemaProcessor.process(AppConfigSchema.schema, data) { warning ->

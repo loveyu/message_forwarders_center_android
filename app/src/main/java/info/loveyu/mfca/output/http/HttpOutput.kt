@@ -87,7 +87,7 @@ class HttpOutput(
             var lastFailure = OutputResult.Failure("Unknown error")
 
             if (LogManager.isDebugEnabled()) {
-                LogManager.logDebug("HTTP", "send() - name=$name, ${config.method} ${config.url}, dataLen=${item.data.size}, maxAttempts=$maxAttempts")
+                LogManager.logDebug("HTTP", "send() - name=$name, ${config.method} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.url)}, dataLen=${item.data.size}, maxAttempts=$maxAttempts")
             }
 
             while (attempt < maxAttempts) {
@@ -354,8 +354,8 @@ internal class OkHttpLoggingInterceptor(private val outputName: String) : Interc
 
         LogManager.logDebug(
             "OKHTTP",
-            "[$outputName] --> ${request.method} ${request.url}\n" +
-                "Headers: ${request.headers.toMultimap()}\n" +
+            "[$outputName] --> ${request.method} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(request.url.toString())}\n" +
+                "Headers: ${info.loveyu.mfca.util.SensitiveRedactor.redactHeadersMultimap(request.headers.toMultimap())}\n" +
                 "Body: $reqBodyStr"
         )
 
@@ -395,8 +395,8 @@ internal class OkHttpLoggingInterceptor(private val outputName: String) : Interc
 
         LogManager.logDebug(
             "OKHTTP",
-            "[$outputName] <-- ${response.code} ${response.message} ${request.url}\n" +
-                "Headers: ${response.headers.toMultimap()}\n" +
+            "[$outputName] <-- ${response.code} ${response.message} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(request.url.toString())}\n" +
+                "Headers: ${info.loveyu.mfca.util.SensitiveRedactor.redactHeadersMultimap(response.headers.toMultimap())}\n" +
                 "Body: $respBodyStr"
         )
 

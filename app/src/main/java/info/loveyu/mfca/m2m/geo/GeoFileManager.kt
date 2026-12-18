@@ -121,29 +121,27 @@ object GeoFileManager {
 
                 url.startsWith("data://") -> {
                     val relativePath = url.removePrefix("data://")
-                    val srcFile = File(context.filesDir, relativePath)
+                    val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(context.filesDir, relativePath)
                     if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    srcFile.copyTo(destFile, overwrite = true)
+                    copyAtomically(srcFile, destFile, tmpFile)
                     LogManager.logInfo(TAG, "Copied from data://: $relativePath")
                 }
 
                 url.startsWith("cache://") -> {
                     val relativePath = url.removePrefix("cache://")
-                    val srcFile = File(context.cacheDir, relativePath)
+                    val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(context.cacheDir, relativePath)
                     if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    srcFile.copyTo(destFile, overwrite = true)
+                    copyAtomically(srcFile, destFile, tmpFile)
                     LogManager.logInfo(TAG, "Copied from cache://: $relativePath")
                 }
 
                 url.startsWith("sdcard://") -> {
                     val relativePath = url.removePrefix("sdcard://")
-                    val srcFile = if (relativePath.startsWith("/")) {
-                        File(relativePath)
-                    } else {
-                        File(context.getExternalFilesDir(null), relativePath)
-                    }
+                    val extBase = context.getExternalFilesDir(null)
+                        ?: throw IOException("External files directory unavailable")
+                    val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(extBase, relativePath)
                     if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    srcFile.copyTo(destFile, overwrite = true)
+                    copyAtomically(srcFile, destFile, tmpFile)
                     LogManager.logInfo(TAG, "Copied from sdcard://: $relativePath")
                 }
 
@@ -151,7 +149,7 @@ object GeoFileManager {
                     val absolutePath = url.removePrefix("file://")
                     val srcFile = File(absolutePath)
                     if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    srcFile.copyTo(destFile, overwrite = true)
+                    copyAtomically(srcFile, destFile, tmpFile)
                     LogManager.logInfo(TAG, "Copied from file://: $absolutePath")
                 }
 
@@ -194,6 +192,14 @@ object GeoFileManager {
     fun readSavedHash(file: File): String? {
         val hashFile = File(file.parentFile, "${file.name}.hash")
         return if (hashFile.exists()) hashFile.readText().trim() else null
+    }
+
+    private fun copyAtomically(srcFile: File, destFile: File, tmpFile: File) {
+        srcFile.copyTo(tmpFile, overwrite = true)
+        if (!tmpFile.renameTo(destFile)) {
+            tmpFile.copyTo(destFile, overwrite = true)
+            tmpFile.delete()
+        }
     }
 
     private fun computeAndSaveHash(file: File) {

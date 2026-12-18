@@ -102,7 +102,7 @@ internal data class OutputTrace(
             if (dataPreview != null) put("dataPreview", dataPreview)
             if (headers.isNotEmpty()) {
                 val hdr = JSONObject()
-                headers.forEach { (k, v) -> hdr.put(k, v) }
+                info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(headers).forEach { (k, v) -> hdr.put(k, v) }
                 put("headers", hdr)
             }
         }

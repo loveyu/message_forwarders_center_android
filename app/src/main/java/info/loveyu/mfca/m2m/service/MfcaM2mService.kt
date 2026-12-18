@@ -147,7 +147,7 @@ class MfcaM2mService : VpnService() {
 
         val cachedFile = M2mConfigCacheManager.getCachedSourceFile(this, selected.config.name)
         if (cachedFile == null) {
-            LogManager.logInfo("VPN", "Config not cached for ${selected.config.name}, downloading from ${selected.config.configUrl}")
+            LogManager.logInfo("VPN", "Config not cached for ${selected.config.name}, downloading from ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(selected.config.configUrl)}")
             M2mManager.updateRuntimeStatus(M2mRuntimeStatus.preparing, "Downloading config for ${selected.config.name}")
             MfcaM2mNotificationHelper.updateNotification(this)
             M2mConfigCacheManager.downloadConfig(this, selected.config).onFailure { error ->

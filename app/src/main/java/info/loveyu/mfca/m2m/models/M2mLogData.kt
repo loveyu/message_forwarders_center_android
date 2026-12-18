@@ -1,6 +1,7 @@
 package info.loveyu.mfca.m2m.models
 
 import android.content.Context
+import info.loveyu.mfca.util.SensitiveRedactor
 import java.io.File
 
 data class LogLine(val text: String, val isStderr: Boolean)
@@ -68,7 +69,12 @@ fun exportVpnDiagnostics(context: Context): String {
     files.forEach { (src, relPath) ->
         val target = File(extDir, relPath)
         target.parentFile?.mkdirs()
-        src.copyTo(target, overwrite = true)
+        // 诊断导出前对 YAML 密钥和日志凭据做脱敏，防止代理密码/订阅 Token 落入外部存储
+        if (src.name.endsWith(".yaml") || src.name.endsWith(".yml")) {
+            target.writeText(SensitiveRedactor.redactYamlSecrets(src.readText()))
+        } else {
+            target.writeText(SensitiveRedactor.redactText(src.readText()))
+        }
         count++
     }
     return "已导出 $count 个文件到 ${extDir.absolutePath}"

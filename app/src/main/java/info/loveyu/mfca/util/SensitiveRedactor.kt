@@ -1,0 +1,142 @@
+package info.loveyu.mfca.util
+
+/**
+ * 统一敏感信息脱敏与安全文件名工具。
+ *
+ * 用于日志输出、调试调用链追踪、诊断包导出前的凭据擦除，
+ * 以及将外部/配置名称安全转换为单层文件名。
+ */
+object SensitiveRedactor {
+
+    private const val REDACTED = "***"
+
+    private val URL_USERINFO_REGEX =
+        Regex("""((?:https?|wss?|mqtts?|tcp|socks[45][ah]?)://)([^/\s@]+)@""", RegexOption.IGNORE_CASE)
+
+    private val QUERY_SECRET_REGEX =
+        Regex(
+            """([?&])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret)=([^&\s#]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    private val CLI_SECRET_FLAG_REGEX =
+        Regex("""(^|\s)(-k|--key|-p|--password)(\s+|=)(\S+)""")
+
+    private val YAML_SECRET_LINE_REGEX =
+        Regex(
+            """^(\s*(?:-\s*)?(?:secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key)\s*:\s*)(.+)$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+        )
+
+    private val SENSITIVE_HEADER_NAMES =
+        setOf(
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "set-cookie",
+            "x-api-key",
+            "x-gotify-key",
+            "x-auth-token",
+            "x-debug-token",
+            "x-access-token",
+        )
+
+    /** 判断指定 Header 名称是否包含敏感凭据。 */
+    fun isSensitiveHeader(name: String): Boolean {
+        val lower = name.trim().lowercase()
+        if (lower in SENSITIVE_HEADER_NAMES) return true
+        return lower.contains("token") ||
+            lower.contains("secret") ||
+            lower.contains("password") ||
+            lower.contains("apikey") ||
+            lower.contains("api-key") ||
+            lower.contains("cookie") ||
+            lower.contains("authorization")
+    }
+
+    /** 脱敏 URL 中的 userinfo（含 http/ws/mqtt/socks 代理）与敏感查询参数。 */
+    fun redactUrl(url: String): String {
+        if (url.isBlank()) return url
+        var masked = URL_USERINFO_REGEX.replace(url) { match ->
+            "${match.groupValues[1]}$REDACTED@"
+        }
+        masked = QUERY_SECRET_REGEX.replace(masked) { match ->
+            "${match.groupValues[1]}${match.groupValues[2]}=$REDACTED"
+        }
+        return masked
+    }
+
+    /** 对任意多值 Header Map（如 OkHttp toMultimap）做脱敏副本。 */
+    fun redactHeadersMultimap(headers: Map<String, List<String>>): Map<String, List<String>> {
+        if (headers.isEmpty()) return headers
+        val result = LinkedHashMap<String, List<String>>(headers.size)
+        for ((k, v) in headers) {
+            result[k] = if (isSensitiveHeader(k)) listOf(REDACTED) else v
+        }
+        return result
+    }
+
+    /** 对单值 Header Map 做脱敏副本。 */
+    fun redactHeaders(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty()) return headers
+        val result = LinkedHashMap<String, String>(headers.size)
+        for ((k, v) in headers) {
+            result[k] = if (isSensitiveHeader(k)) REDACTED else v
+        }
+        return result
+    }
+
+    /** 脱敏命令行参数列表（如 udp2raw `-k <key>`）。 */
+    fun redactCliArgs(args: List<String>): String {
+        val out = ArrayList<String>(args.size)
+        var maskNext = false
+        for (arg in args) {
+            if (maskNext) {
+                out.add(REDACTED)
+                maskNext = false
+                continue
+            }
+            when {
+                arg == "-k" || arg == "--key" || arg == "-p" || arg == "--password" -> {
+                    out.add(arg)
+                    maskNext = true
+                }
+                arg.startsWith("-k") && arg.length > 2 -> out.add("-k$REDACTED")
+                arg.startsWith("--key=") -> out.add("--key=$REDACTED")
+                arg.startsWith("--password=") -> out.add("--password=$REDACTED")
+                else -> out.add(redactUrl(arg))
+            }
+        }
+        return out.joinToString(" ")
+    }
+
+    /** 对自由文本日志执行 URL 与 CLI 凭据脱敏。 */
+    fun redactText(text: String): String {
+        if (text.isBlank()) return text
+        var result = redactUrl(text)
+        result = CLI_SECRET_FLAG_REGEX.replace(result) { match ->
+            "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[3]}$REDACTED"
+        }
+        return result
+    }
+
+    /** 对诊断导出的 YAML 文本执行密钥行与 URL 凭据脱敏。 */
+    fun redactYamlSecrets(yaml: String): String {
+        if (yaml.isBlank()) return yaml
+        val urlRedacted = redactUrl(yaml)
+        return YAML_SECRET_LINE_REGEX.replace(urlRedacted) { match ->
+            "${match.groupValues[1]}\"$REDACTED\""
+        }
+    }
+
+    /**
+     * 将任意名称清洗为安全的单层文件名/目录名，阻断 `.`、`..` 与路径分隔符。
+     */
+    fun sanitizeSafeFileName(name: String, fallback: String = "unnamed"): String {
+        val cleaned = name.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        if (cleaned.isEmpty() || cleaned.all { it == '.' } || cleaned.contains("..")) {
+            return fallback
+        }
+        return cleaned.trimStart('.').ifEmpty { fallback }
+    }
+}

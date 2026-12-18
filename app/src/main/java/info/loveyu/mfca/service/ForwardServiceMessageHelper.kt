@@ -26,8 +26,10 @@ internal fun ForwardService.handleMessage(message: InputMessage) {
     LogManager.logDebug("TRACE:FS", "Calling ruleEngine.process for ${message.source}")
     ruleEngineRef?.process(message)
 
-    if (message.headers.isNotEmpty()) {
-        LogManager.logDebug("MESSAGE", "Headers: ${message.headers}")
+    if (LogManager.isDebugEnabled()) {
+        if (message.headers.isNotEmpty()) {
+            LogManager.logDebug("MESSAGE", "Headers: ${info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(message.headers)}")
+        }
+        LogManager.logDebug("MESSAGE", "Processed: ${message.source} -> ${String(message.data).take(1000)}")
     }
-    LogManager.logDebug("MESSAGE", "Processed: ${message.source} -> ${String(message.data).take(1000)}")
 }

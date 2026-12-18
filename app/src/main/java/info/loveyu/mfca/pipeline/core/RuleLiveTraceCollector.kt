@@ -246,7 +246,7 @@ internal class RuleLiveTraceCollector(
                 reason = outcome.reason,
                 dataLength = outData.size,
                 dataPreview = previewBytes(outData),
-                headers = outHeaders,
+                headers = info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(outHeaders),
             ),
         )
         session.addEvent(

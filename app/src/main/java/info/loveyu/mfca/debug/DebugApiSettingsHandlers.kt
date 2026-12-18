@@ -63,7 +63,6 @@ internal class DebugApiSettingsHandlers(
         if (json.has("insecureConfigDownload")) {
             val enabled = json.optBoolean("insecureConfigDownload")
             preferences.insecureConfigDownload = enabled
-            HttpDownloader.defaultInsecure = enabled
             updated.add("insecureConfigDownload")
         }
 
@@ -279,6 +278,9 @@ internal class DebugApiSettingsHandlers(
             json.optString("url", "").trim().ifEmpty { preferences.configFilePath.trim() }
         if (url.isEmpty()) {
             return ApiResult.error(Status.BAD_REQUEST, "缺少 url 参数且本地未保存默认 configUrl")
+        }
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return ApiResult.error(Status.BAD_REQUEST, "远程调试下载配置仅支持 http:// 或 https:// URL")
         }
 
         val insecure =

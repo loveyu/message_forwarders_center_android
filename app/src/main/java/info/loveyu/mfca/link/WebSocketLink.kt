@@ -141,7 +141,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
             maxReconnectDelay = params["reconnectMaxInterval"]?.toLongOrNull()
                 ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
 
-            LogManager.logDebug("WS", "Connecting to $cleanUrl for $id (gotify=$isGotifyProtocol)")
+            LogManager.logDebug("WS", "Connecting to ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(cleanUrl)} for $id (gotify=$isGotifyProtocol)")
 
             val client = buildOkHttpClient()
 
@@ -152,9 +152,9 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                 cleanUrl
             }
 
-            // For Gotify, token can be in params (extracted from query) - rebuild query with token
+            // For Gotify, only forward non-credential query params plus token (exclude username/password)
             val finalUrl = if (isGotifyProtocol && params["token"] != null) {
-                val queryParams = params.filterKeys { it != "protocol" }
+                val queryParams = params.filterKeys { it != "protocol" && it != "username" && it != "password" }
                     .map { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
                     .joinToString("&")
                 "$baseUrl?$queryParams"
@@ -172,7 +172,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                 }
             }
 
-            LogManager.logDebug("WS", "Final URL for $id: $finalUrl")
+            LogManager.logDebug("WS", "Final URL for $id: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(finalUrl)}")
 
             val request = requestBuilder.build()
             val ws = client.newWebSocket(request, object : WebSocketListener() {

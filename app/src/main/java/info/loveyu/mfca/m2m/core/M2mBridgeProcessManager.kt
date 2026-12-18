@@ -281,7 +281,8 @@ object M2mBridgeProcessManager {
         return if (content.length <= maxChars) content else content.takeLast(maxChars)
     }
 
-    private fun sanitize(value: String): String = value.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    private fun sanitize(value: String): String =
+        info.loveyu.mfca.util.SensitiveRedactor.sanitizeSafeFileName(value)
 
     private fun writeConfigFile(workDir: File, artifacts: PreparedM2mArtifacts): File {
         val config = buildString {

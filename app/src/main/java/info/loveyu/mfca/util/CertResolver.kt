@@ -5,13 +5,14 @@ import android.util.Base64
 import info.loveyu.mfca.config.models.TlsConfig
 import info.loveyu.mfca.util.http.HttpDownloader
 import java.io.File
-import java.io.FileOutputStream
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -32,7 +33,12 @@ object CertResolver {
 
     private const val TAG = "CERT"
     private const val CERT_DIR = "certs"
-    private val downloadedCerts = mutableMapOf<String, String>() // url -> localPath
+    private const val MAX_CERT_BYTES = 2L * 1024L * 1024L // 2MB
+    private val downloadedCerts = ConcurrentHashMap<String, String>() // url -> localPath
+    private val downloadLocks = Array(16) { ReentrantLock() }
+
+    private fun lockFor(key: String): ReentrantLock =
+        downloadLocks[(key.hashCode() and Int.MAX_VALUE) % downloadLocks.size]
 
     /**
      * 解析证书路径
@@ -117,28 +123,44 @@ object CertResolver {
             return null
         }
 
+        val lock = lockFor(url)
+        lock.lock()
         return try {
-            // 计算 URL hash 作为文件名
+            // 锁内双重检查
             val urlHash = hashString(url)
             val certFile = File(certDir, urlHash)
 
-            // 检查文件是否已存在
-            if (certFile.exists()) {
+            if (certFile.exists() && certFile.length() > 0L) {
                 LogManager.logDebug(TAG, "证书已存在（hash匹配）: ${certFile.absolutePath}")
                 downloadedCerts[url] = certFile.absolutePath
                 return certFile.absolutePath
             }
 
-            // 下载证书
-            LogManager.logDebug(TAG, "开始下载证书: $url")
+            // 下载证书（始终严格 TLS 校验，且限制最大体积）
+            LogManager.logDebug(TAG, "开始下载证书: ${SensitiveRedactor.redactUrl(url)}")
             val certContent = HttpDownloader.downloadString(
                 url,
-                HttpDownloader.Config(connectTimeoutMs = 15_000L, readTimeoutMs = 15_000L, tag = TAG),
+                HttpDownloader.Config(
+                    connectTimeoutMs = 15_000L,
+                    readTimeoutMs = 15_000L,
+                    writeTimeoutMs = 15_000L,
+                    callTimeoutMs = 30_000L,
+                    tag = TAG,
+                    maxSizeBytes = MAX_CERT_BYTES,
+                ),
             )
 
-            // 写入文件
-            FileOutputStream(certFile).use { fos ->
-                fos.write(certContent.toByteArray())
+            // 临时文件原子写，避免并发读取半截证书
+            val tmpFile = File(certDir, ".$urlHash.${System.nanoTime()}.tmp")
+            try {
+                tmpFile.writeBytes(certContent.toByteArray(Charsets.UTF_8))
+                if (!tmpFile.renameTo(certFile)) {
+                    tmpFile.copyTo(certFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (e: Exception) {
+                runCatching { tmpFile.delete() }
+                throw e
             }
 
             LogManager.logDebug(TAG, "证书下载完成: ${certFile.absolutePath}")
@@ -147,6 +169,8 @@ object CertResolver {
         } catch (e: Exception) {
             LogManager.logError(TAG, "证书下载失败: ${e.message}")
             null
+        } finally {
+            lock.unlock()
         }
     }
 
@@ -218,7 +242,7 @@ object CertResolver {
             resolvedTls?.ca?.let { caPath ->
                 val caFile = File(caPath)
                 if (caFile.exists()) {
-                    val caCert = certFactory.generateCertificate(caFile.inputStream()) as X509Certificate
+                    val caCert = caFile.inputStream().use { certFactory.generateCertificate(it) as X509Certificate }
                     keyStore.setCertificateEntry("ca", caCert)
                     caLoaded = true
                     LogManager.logDebug(tag, "Loaded CA cert from: $caPath")
@@ -260,7 +284,7 @@ object CertResolver {
                     val certFile = File(resolvedTls.cert!!)
                     val keyFile = File(resolvedTls.key!!)
                     if (certFile.exists() && keyFile.exists()) {
-                        val clientCert = certFactory.generateCertificate(certFile.inputStream()) as X509Certificate
+                        val clientCert = certFile.inputStream().use { certFactory.generateCertificate(it) as X509Certificate }
                         val keyBytes = extractPemBody(keyFile.readText(), "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----")
                             ?: extractPemBody(keyFile.readText(), "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----")
                         if (keyBytes != null) {

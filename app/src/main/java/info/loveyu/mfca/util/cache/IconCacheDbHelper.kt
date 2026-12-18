@@ -1,16 +1,17 @@
 package info.loveyu.mfca.util.cache
 
 import android.content.ContentValues
-import info.loveyu.mfca.util.LogManager
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import info.loveyu.mfca.util.LogManager
 
 /**
  * 图标缓存数据库帮助类
  * 存储图标 URL 和本地缓存路径的映射关系，有效期 24 小时
  */
-class IconCacheDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+class IconCacheDbHelper(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
         const val DATABASE_NAME = "icon_cache.db"
@@ -22,14 +23,21 @@ class IconCacheDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
         const val CACHE_VALIDITY_MS = 24 * 60 * 60 * 1000L // 24 小时
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("""
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS $TABLE_ICON_CACHE (
                 $COLUMN_URL TEXT PRIMARY KEY,
                 $COLUMN_LOCAL_PATH TEXT NOT NULL,
                 $COLUMN_CACHED_AT INTEGER NOT NULL
             )
-        """.trimIndent())
+            """.trimIndent(),
+        )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_cached_at ON $TABLE_ICON_CACHE($COLUMN_CACHED_AT)")
     }
 
@@ -57,24 +65,23 @@ class IconCacheDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
      */
     fun getCache(url: String): String? {
         val db = readableDatabase
-        val cursor = db.query(
+        return db.query(
             TABLE_ICON_CACHE,
             arrayOf(COLUMN_LOCAL_PATH, COLUMN_CACHED_AT),
             "$COLUMN_URL = ?",
             arrayOf(url),
-            null, null, null
-        )
-
-        var result: String? = null
-        if (cursor.moveToFirst()) {
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
             val cachedAt = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_CACHED_AT))
-            val isValid = System.currentTimeMillis() - cachedAt < CACHE_VALIDITY_MS
-            if (isValid) {
-                result = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_LOCAL_PATH))
+            if (System.currentTimeMillis() - cachedAt < CACHE_VALIDITY_MS) {
+                cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_LOCAL_PATH))
+            } else {
+                null
             }
         }
-        cursor.close()
-        return result
     }
 
     /**
@@ -90,13 +97,46 @@ class IconCacheDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
      * 清理所有过期缓存
      */
     fun cleanupExpired(): Int {
+        return deleteExpiredAndReturnPaths().size
+    }
+
+    /** 删除过期记录并返回其本地文件路径列表，供磁盘清理使用。 */
+    fun deleteExpiredAndReturnPaths(): List<String> {
         val cutoff = System.currentTimeMillis() - CACHE_VALIDITY_MS
         val db = writableDatabase
+        val paths = mutableListOf<String>()
+        db.query(
+            TABLE_ICON_CACHE,
+            arrayOf(COLUMN_LOCAL_PATH),
+            "$COLUMN_CACHED_AT < ?",
+            arrayOf(cutoff.toString()),
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            val idx = cursor.getColumnIndexOrThrow(COLUMN_LOCAL_PATH)
+            while (cursor.moveToNext()) {
+                paths.add(cursor.getString(idx))
+            }
+        }
         val deleted = db.delete(TABLE_ICON_CACHE, "$COLUMN_CACHED_AT < ?", arrayOf(cutoff.toString()))
         if (deleted > 0) {
             LogManager.logDebug("ICON_CACHE", "Cleaned up $deleted expired icon cache entries")
         }
-        return deleted
+        return paths
+    }
+
+    /** 获取全部有效缓存文件的路径集合。 */
+    fun getAllActivePaths(): Set<String> {
+        val db = readableDatabase
+        val result = HashSet<String>()
+        db.query(TABLE_ICON_CACHE, arrayOf(COLUMN_LOCAL_PATH), null, null, null, null, null).use { cursor ->
+            val idx = cursor.getColumnIndexOrThrow(COLUMN_LOCAL_PATH)
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(idx))
+            }
+        }
+        return result
     }
 
     /**
@@ -104,12 +144,8 @@ class IconCacheDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
      */
     fun getCacheCount(): Int {
         val db = readableDatabase
-        val cursor = db.rawQuery("SELECT COUNT(*) FROM $TABLE_ICON_CACHE", null)
-        var count = 0
-        if (cursor.moveToFirst()) {
-            count = cursor.getInt(0)
+        return db.rawQuery("SELECT COUNT(*) FROM $TABLE_ICON_CACHE", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
-        cursor.close()
-        return count
     }
 }

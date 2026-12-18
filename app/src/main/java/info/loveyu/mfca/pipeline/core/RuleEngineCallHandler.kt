@@ -250,10 +250,12 @@ internal class RuleEngineCallHandler(
                 response.headers.names().associate { name ->
                     name to (response.headers[name] ?: "")
                 }
-            LogManager.logDebug(
-                "RULE",
-                "Call [${config.name}] ${config.method} $url -> $responseCode, bodyLen=${responseBody.length}"
-            )
+            if (LogManager.isDebugEnabled()) {
+                LogManager.logDebug(
+                    "RULE",
+                    "Call [${config.name}] ${config.method} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url)} -> $responseCode, bodyLen=${responseBody.length}"
+                )
+            }
             return evaluateResponseTemplate(config.response, responseBody, responseHeaders, responseCode, data, headers, context, args, callVars)
         }
     }

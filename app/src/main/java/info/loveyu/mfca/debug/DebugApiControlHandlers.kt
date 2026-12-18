@@ -32,7 +32,7 @@ import org.snakeyaml.engine.v2.api.LoadSettings
 internal class DebugApiControlHandlers(private val context: Context) {
 
     private val preferences = Preferences(context)
-    private val yamlLoader = Load(LoadSettings.builder().build())
+    private val loadSettings = LoadSettings.builder().build()
 
     // ── 配置校验与热加载 ──
 
@@ -374,7 +374,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
         val rawMap =
             try {
                 @Suppress("UNCHECKED_CAST")
-                yamlLoader.loadFromString(yamlText) as? Map<String, Any>
+                Load(loadSettings).loadFromString(yamlText) as? Map<String, Any>
                     ?: return ValidationReport(
                         valid = false,
                         errors = listOf("YAML 根节点必须是对象映射"),

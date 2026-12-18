@@ -46,15 +46,15 @@ object StoragePathResolver {
         val normalizedPath = path.trim()
         return when {
             normalizedPath.startsWith(DATA_PREFIX) -> {
-                File(externalFilesDir ?: filesDir, stripRelativePrefix(normalizedPath, DATA_PREFIX))
+                resolveChildSafely(externalFilesDir ?: filesDir, stripRelativePrefix(normalizedPath, DATA_PREFIX))
             }
 
             normalizedPath.startsWith(CACHE_PREFIX) -> {
-                File(cacheDir, stripRelativePrefix(normalizedPath, CACHE_PREFIX))
+                resolveChildSafely(cacheDir, stripRelativePrefix(normalizedPath, CACHE_PREFIX))
             }
 
             normalizedPath.startsWith(SDCARD_PREFIX) -> {
-                File(sdcardDir, stripRelativePrefix(normalizedPath, SDCARD_PREFIX))
+                resolveChildSafely(sdcardDir, stripRelativePrefix(normalizedPath, SDCARD_PREFIX))
             }
 
             normalizedPath.startsWith(FILE_PREFIX) -> {
@@ -67,6 +67,24 @@ object StoragePathResolver {
                 "Unsupported path protocol: $path, must use data://, cache://, sdcard:// or file://"
             )
         }
+    }
+
+    /**
+     * 在 [baseDir] 根目录内安全解析相对路径，拒绝 `..` 遍历或符号链接逃逸。
+     */
+    fun resolveChildSafely(baseDir: File, relativePath: String): File {
+        val cleanRel = relativePath.trim().trimStart('/')
+        require(!cleanRel.contains('\u0000') && !cleanRel.contains('\\')) {
+            "Invalid relative path: $relativePath"
+        }
+        val baseCanonical = baseDir.canonicalFile
+        val target = if (cleanRel.isEmpty()) baseCanonical else File(baseCanonical, cleanRel)
+        val targetCanonical = target.canonicalFile
+        val basePrefix = baseCanonical.path.trimEnd(File.separatorChar) + File.separatorChar
+        if (targetCanonical != baseCanonical && !targetCanonical.path.startsWith(basePrefix)) {
+            throw SecurityException("Path traversal detected: $relativePath")
+        }
+        return target
     }
 
     private fun stripRelativePrefix(path: String, prefix: String): String {

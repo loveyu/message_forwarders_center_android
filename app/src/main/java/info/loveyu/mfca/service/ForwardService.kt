@@ -336,7 +336,7 @@ class ForwardService : Service() {
                 "isForwardingEnabled" to isForwardingEnabled.toString(),
                 "isWakeLockEnabled" to isWakeLockEnabled.toString(),
                 "isWifiLockEnabled" to isWifiLockEnabled.toString(),
-                "currentConfigUrl" to currentConfigUrl.ifBlank { "<empty>" }
+                "currentConfigUrl" to currentConfigUrl.ifBlank { "<empty>" }.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }
             )
         )
         LogManager.flushAndSync()

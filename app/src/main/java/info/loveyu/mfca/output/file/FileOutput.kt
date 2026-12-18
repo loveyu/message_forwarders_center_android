@@ -74,7 +74,7 @@ class FileOutput(
             }
 
             val fileName = resolveFileName(config.fileName, item, options)
-            val file = File(dir, fileName)
+            val file = StoragePathResolver.resolveChildSafely(dir, fileName)
 
             val useLock = options["lock"] as? Boolean ?: true
             val eof = options["eof"] as? String

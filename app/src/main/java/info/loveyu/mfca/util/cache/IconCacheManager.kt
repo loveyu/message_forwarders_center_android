@@ -1,15 +1,18 @@
 package info.loveyu.mfca.util.cache
 
 import android.content.Context
-import info.loveyu.mfca.util.LogManager
-import info.loveyu.mfca.util.StoragePathResolver
-import info.loveyu.mfca.util.http.HttpDownloader
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.content.ContextCompat
+import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
+import info.loveyu.mfca.util.StoragePathResolver
+import info.loveyu.mfca.util.http.HttpDownloader
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.locks.ReentrantLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * 图标缓存管理器
@@ -21,6 +24,10 @@ class IconCacheManager private constructor(private val context: Context) {
     private val cacheDir: File by lazy {
         File(context.cacheDir, "icons").apply { mkdirs() }
     }
+    private val downloadLocks = Array(16) { ReentrantLock() }
+
+    private fun lockFor(key: String): ReentrantLock =
+        downloadLocks[(key.hashCode() and Int.MAX_VALUE) % downloadLocks.size]
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5000
@@ -107,18 +114,22 @@ class IconCacheManager private constructor(private val context: Context) {
     }
 
     /**
-     * 从本地路径加载图标
+     * 从本地路径加载图标（仅允许受控沙箱协议 `data://` / `cache://`，禁止任意本地原始路径探测）。
      */
     private fun loadLocalIcon(path: String): Bitmap? {
+        if (!path.startsWith("data://") && !path.startsWith("cache://")) {
+            LogManager.logWarn("ICON_CACHE", "Rejected unsupported local icon path protocol")
+            return null
+        }
         return try {
-            val file = StoragePathResolver.resolveFile(context, path, allowRawPath = true)
+            val file = StoragePathResolver.resolveFile(context, path, allowRawPath = false)
             if (file.exists()) {
                 loadBitmapFromFile(file)
             } else {
                 null
             }
         } catch (e: Exception) {
-            LogManager.logWarn("ICON_CACHE", "Failed to load local icon $path: ${e.message}")
+            LogManager.logWarn("ICON_CACHE", "Failed to load local icon: ${e.message}")
             null
         }
     }
@@ -142,42 +153,82 @@ class IconCacheManager private constructor(private val context: Context) {
      * 下载并缓存图标
      */
     private suspend fun downloadAndCacheIcon(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        val lock = lockFor(url)
+        lock.lock()
         try {
+            // 锁内双重检查，避免并发重复下载同一图标
+            dbHelper.getCache(url)?.let { cachedPath ->
+                val cachedFile = File(cachedPath)
+                if (cachedFile.exists()) {
+                    return@withContext loadBitmapFromFile(cachedFile)
+                }
+            }
+
             val bytes = HttpDownloader.downloadBytes(
                 url,
                 HttpDownloader.Config(
                     connectTimeoutMs = CONNECT_TIMEOUT_MS.toLong(),
                     readTimeoutMs = READ_TIMEOUT_MS.toLong(),
+                    writeTimeoutMs = READ_TIMEOUT_MS.toLong(),
+                    callTimeoutMs = (CONNECT_TIMEOUT_MS + READ_TIMEOUT_MS).toLong(),
                     tag = "ICON_CACHE",
                 ),
                 maxSize = MAX_ICON_SIZE.toLong(),
             )
 
-            // 生成缓存文件名
-            val fileName = "${url.hashCode()}.icon"
+            // 使用 SHA-256 避免 hashCode 碰撞，临时文件原子写防并发读到半成品
+            val fileName = "${sha256Hex(url)}.icon"
             val cacheFile = File(cacheDir, fileName)
+            val tmpFile = File(cacheDir, ".$fileName.${System.nanoTime()}.tmp")
+            try {
+                tmpFile.writeBytes(bytes)
+                if (!tmpFile.renameTo(cacheFile)) {
+                    tmpFile.copyTo(cacheFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (e: Exception) {
+                runCatching { tmpFile.delete() }
+                throw e
+            }
 
-            // 写入缓存文件
-            cacheFile.writeBytes(bytes)
-
-            // 保存到数据库
             dbHelper.putCache(url, cacheFile.absolutePath)
-
-            // 加载并返回位图
             loadBitmapFromFile(cacheFile)
         } catch (e: Exception) {
-            LogManager.logWarn("ICON_CACHE", "Failed to download icon $url: ${e.message}")
+            LogManager.logWarn("ICON_CACHE", "Failed to download icon ${SensitiveRedactor.redactUrl(url)}: ${e.message}")
             null
+        } finally {
+            lock.unlock()
         }
     }
 
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     /**
-     * 清理过期缓存
+     * 清理过期缓存（同步清理磁盘文件与孤儿图标文件）
      */
     fun cleanupExpired() {
-        val deleted = dbHelper.cleanupExpired()
-        if (deleted > 0) {
-            LogManager.logDebug("ICON_CACHE", "Cleaned up $deleted expired icon cache entries")
+        val expiredPaths = dbHelper.deleteExpiredAndReturnPaths()
+        var removedFiles = 0
+        for (path in expiredPaths) {
+            if (runCatching { File(path).delete() }.getOrDefault(false)) {
+                removedFiles++
+            }
+        }
+        // 清理未在 DB 中引用的过期孤儿文件
+        val activePaths = dbHelper.getAllActivePaths()
+        val cutoff = System.currentTimeMillis() - IconCacheDbHelper.CACHE_VALIDITY_MS
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.absolutePath !in activePaths && file.lastModified() < cutoff) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    removedFiles++
+                }
+            }
+        }
+        if (expiredPaths.isNotEmpty() || removedFiles > 0) {
+            LogManager.logDebug("ICON_CACHE", "Cleaned up ${expiredPaths.size} expired DB entries and $removedFiles icon files")
         }
     }
 

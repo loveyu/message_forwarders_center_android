@@ -250,7 +250,7 @@ private fun RuleEngine.dispatchStepOutputs(
                 return@forEach
             }
             if (LogManager.isDebugEnabled()) {
-                LogManager.logDebug("RULE", "Rule [${rule.name}] output -> $outputName: sending, dataLen=${currentData.size}, headers=${truncateForLog(currentHeaders.toString())}")
+                LogManager.logDebug("RULE", "Rule [${rule.name}] output -> $outputName: sending, dataLen=${currentData.size}, headers=${truncateForLog(info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(currentHeaders).toString())}")
             }
             val effectiveMsg = inputMessage.copy(headers = currentHeaders)
             val ruleCtx = buildRuleContext(rule.name, effectiveMsg)

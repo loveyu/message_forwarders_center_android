@@ -63,7 +63,7 @@ class Udp2RawInput(
 
             registry[config.name] = logFile
 
-            LogManager.logInfo("UDP2RAW", "Starting udp2raw '${config.name}': ${resolvedArgs.joinToString(" ")}")
+            LogManager.logInfo("UDP2RAW", "Starting udp2raw '${config.name}': ${info.loveyu.mfca.util.SensitiveRedactor.redactCliArgs(resolvedArgs)}")
 
             val ret = plugin.start(resolvedArgs, logFile.absolutePath)
             if (ret != 0) {

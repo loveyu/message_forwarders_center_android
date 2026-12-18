@@ -294,7 +294,7 @@ internal fun ExpressionEngine.applyFormatSteps(
                     map
                 } catch (_: Exception) { headers }
                 if (debugEnabled) {
-                    LogManager.logDebug("EXPR", "FormatStep \$header -> headers=${truncateForLog(headers.toString())}")
+                    LogManager.logDebug("EXPR", "FormatStep \$header -> headers=${truncateForLog(info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(headers).toString())}")
                 }
             }
             target.startsWith("\$header.") -> {
@@ -302,7 +302,8 @@ internal fun ExpressionEngine.applyFormatSteps(
                 val result = String(evaluateFormatTemplate(template, data, json, headers, context))
                 headers = putHeaderIgnoreCase(headers, key, result)
                 if (debugEnabled) {
-                    LogManager.logDebug("EXPR", "FormatStep \$header.$key -> ${truncateForLog(result)}")
+                    val safeVal = if (info.loveyu.mfca.util.SensitiveRedactor.isSensitiveHeader(key)) "***" else truncateForLog(result)
+                    LogManager.logDebug("EXPR", "FormatStep \$header.$key -> $safeVal")
                 }
             }
             else -> {

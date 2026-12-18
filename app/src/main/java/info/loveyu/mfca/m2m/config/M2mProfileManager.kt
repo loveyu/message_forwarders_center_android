@@ -5,6 +5,7 @@ import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuleMode
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import org.snakeyaml.engine.v2.api.Dump
 import org.snakeyaml.engine.v2.api.DumpSettings
 import org.snakeyaml.engine.v2.api.Load
@@ -12,8 +13,8 @@ import org.snakeyaml.engine.v2.api.LoadSettings
 import java.io.File
 
 object M2mProfileManager {
-    private val yamlLoad = Load(LoadSettings.builder().build())
-    private val yamlDump = Dump(DumpSettings.builder().build())
+    private val loadSettings = LoadSettings.builder().build()
+    private val dumpSettings = DumpSettings.builder().build()
 
     fun buildRuntimeProfile(
         context: Context,
@@ -27,10 +28,22 @@ object M2mProfileManager {
     ): Result<File> {
         return runCatching {
             val targetDir = File(context.filesDir, "vpn/profiles")
-            val targetFile = File(targetDir, "$candidateName.runtime.yaml")
+            val safeName = SensitiveRedactor.sanitizeSafeFileName(candidateName)
+            val targetFile = File(targetDir, "$safeName.runtime.yaml")
             targetDir.mkdirs()
-            targetFile.writeText(buildRuntimeProfileContent(sourceContent, localProxyPort, apiPort, apiSecret, ruleMode, logLevel))
-            LogManager.logDebug("VPN", "Runtime profile written to ${targetFile.absolutePath}:\n${targetFile.readText().take(2000)}")
+            val content = buildRuntimeProfileContent(sourceContent, localProxyPort, apiPort, apiSecret, ruleMode, logLevel)
+            val tmpFile = File(targetDir, ".$safeName.runtime.${System.nanoTime()}.tmp")
+            try {
+                tmpFile.writeText(content)
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (e: Exception) {
+                runCatching { tmpFile.delete() }
+                throw e
+            }
+            LogManager.logDebug("VPN", "Runtime profile written to ${targetFile.absolutePath} (${content.length} chars)")
             targetFile
         }
     }
@@ -44,7 +57,7 @@ object M2mProfileManager {
         logLevel: M2mLogLevel? = null,
     ): String {
         val root =
-            yamlLoad.loadFromString(source) as? Map<*, *>
+            Load(loadSettings).loadFromString(source) as? Map<*, *>
                 ?: throw IllegalStateException("m2m profile must be a YAML mapping")
         val normalized = LinkedHashMap<String, Any?>()
         root.forEach { (key, value) ->
@@ -129,7 +142,7 @@ object M2mProfileManager {
             normalized["geosite"] = listOf("./geosite.dat")
         }
 
-        return yamlDump.dumpToString(normalized)
+        return Dump(dumpSettings).dumpToString(normalized)
     }
 
     private fun normalizeYamlValue(value: Any?): Any? {

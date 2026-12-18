@@ -123,5 +123,6 @@ object M2mConfigCacheManager {
             .joinToString("") { "%02x".format(it) }
     }
 
-    private fun sanitize(name: String) = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    private fun sanitize(name: String) =
+        info.loveyu.mfca.util.SensitiveRedactor.sanitizeSafeFileName(name)
 }
