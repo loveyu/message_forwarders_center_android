@@ -163,6 +163,7 @@ internal class DebugApiServer(
     private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
     private val notificationHandlers = DebugApiNotificationHandlers(context.applicationContext)
     private val traceHandlers = DebugApiTraceHandlers(context.applicationContext)
+    private val toolHandlers = DebugApiToolHandlers(context.applicationContext)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -304,6 +305,26 @@ internal class DebugApiServer(
                 controlHandlers.handleAction(query, body)
             uri == "/api/debug/inject" && method == Method.POST ->
                 controlHandlers.handleInject(body)
+            uri == "/api/debug/tools/wifi-scan" && method == Method.GET ->
+                toolHandlers.handleWifiScan(query)
+            uri == "/api/debug/tools/cell-scan" && method == Method.GET ->
+                toolHandlers.handleCellScan(query)
+            uri == "/api/debug/tools/bluetooth" && method == Method.GET ->
+                toolHandlers.handleBluetoothStatus()
+            uri == "/api/debug/tools/bluetooth/start" && method == Method.POST ->
+                toolHandlers.handleBluetoothStart(body)
+            uri == "/api/debug/tools/bluetooth/stop" && method == Method.POST ->
+                toolHandlers.handleBluetoothStop()
+            uri == "/api/debug/tools/app-check/targets" && method == Method.GET ->
+                toolHandlers.handleListAppCheckTargets()
+            uri == "/api/debug/tools/installed-apps" && method == Method.GET ->
+                toolHandlers.handleListInstalledApps(query)
+            uri == "/api/debug/tools/app-check/targets" && method == Method.POST ->
+                toolHandlers.handleUpsertAppCheckTarget(body)
+            uri == "/api/debug/tools/app-check/targets/delete" && method == Method.POST ->
+                toolHandlers.handleDeleteAppCheckTarget(body)
+            uri == "/api/debug/tools/app-check/run" && method == Method.POST ->
+                toolHandlers.handleRunAppCheck(body)
             else -> ApiResult.error(Response.Status.NOT_FOUND, "not found: ${method.name} $uri")
         }
     }

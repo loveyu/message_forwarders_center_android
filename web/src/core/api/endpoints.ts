@@ -1,5 +1,15 @@
 import { debugRequest } from "./client"
 import type {
+  AppCheckRunData,
+  AppCheckTarget,
+  AppCheckTargetsListData,
+  BluetoothScanData,
+  BluetoothScanMode,
+  CellScanData,
+  InstalledAppsData,
+  WifiScanData,
+} from "./toolsTypes"
+import type {
   BackupsData,
   CapturedNotificationStatus,
   CapturedNotificationsData,
@@ -317,5 +327,78 @@ export const debugApi = {
     debugRequest<TraceDeleteResult>("/api/debug/traces/delete", {
       method: "POST",
       body: params,
+    }),
+
+  scanWifi: (params?: { refresh?: boolean }, opt?: SignalOpt) =>
+    debugRequest<WifiScanData>("/api/debug/tools/wifi-scan", {
+      query: params,
+      signal: opt?.signal,
+    }),
+
+  scanCellTowers: (params?: { refresh?: boolean }, opt?: SignalOpt) =>
+    debugRequest<CellScanData>("/api/debug/tools/cell-scan", {
+      query: params,
+      signal: opt?.signal,
+      timeoutMs: 15_000,
+    }),
+
+  getBluetoothStatus: (opt?: SignalOpt) =>
+    debugRequest<BluetoothScanData>("/api/debug/tools/bluetooth", { signal: opt?.signal }),
+
+  startBluetoothScan: (params?: { mode?: BluetoothScanMode; durationMs?: number }) =>
+    debugRequest<BluetoothScanData>("/api/debug/tools/bluetooth/start", {
+      method: "POST",
+      body: params ?? {},
+    }),
+
+  stopBluetoothScan: () =>
+    debugRequest<BluetoothScanData>("/api/debug/tools/bluetooth/stop", {
+      method: "POST",
+      body: {},
+    }),
+
+  listAppCheckTargets: (opt?: SignalOpt) =>
+    debugRequest<AppCheckTargetsListData>("/api/debug/tools/app-check/targets", {
+      signal: opt?.signal,
+    }),
+
+  listInstalledApps: (params?: { includeSystem?: boolean; q?: string }, opt?: SignalOpt) =>
+    debugRequest<InstalledAppsData>("/api/debug/tools/installed-apps", {
+      query: params,
+      signal: opt?.signal,
+    }),
+
+  upsertAppCheckTarget: (target: Partial<AppCheckTarget>) =>
+    debugRequest<{ target: AppCheckTarget } & AppCheckTargetsListData>(
+      "/api/debug/tools/app-check/targets",
+      {
+        method: "POST",
+        body: target,
+      },
+    ),
+
+  deleteAppCheckTarget: (id: string) =>
+    debugRequest<{ deleted: boolean; id: string } & AppCheckTargetsListData>(
+      "/api/debug/tools/app-check/targets/delete",
+      {
+        method: "POST",
+        body: { id },
+      },
+    ),
+
+  runAppCheck: (params?: {
+    includeDisabled?: boolean
+    name?: string
+    packageName?: string
+    checkNotification?: boolean
+    filePathTemplate?: string
+    maxFileAgeSeconds?: number
+    tcpHost?: string
+    tcpPort?: number
+  }) =>
+    debugRequest<AppCheckRunData>("/api/debug/tools/app-check/run", {
+      method: "POST",
+      body: params ?? {},
+      timeoutMs: 20_000,
     }),
 }

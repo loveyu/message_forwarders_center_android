@@ -51,6 +51,7 @@ import info.loveyu.mfca.ui.component.ComponentType
 import info.loveyu.mfca.ui.config.ConfigActivity
 import info.loveyu.mfca.ui.help.HelpActivity
 import info.loveyu.mfca.ui.settings.SettingsActivity
+import info.loveyu.mfca.ui.tools.ToolsActivity
 import info.loveyu.mfca.test.TestHubActivity
 import info.loveyu.mfca.ui.theme.BadgeDisabledDark
 import info.loveyu.mfca.ui.theme.BadgeDisabledLight
@@ -138,6 +139,14 @@ fun MainTopBar() {
                         onClick = {
                             showOverflowMenu = false
                             context.startActivity(Intent(context, HelpActivity::class.java))
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.tools_hub_menu)) },
+                        leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        onClick = {
+                            showOverflowMenu = false
+                            context.startActivity(Intent(context, ToolsActivity::class.java))
                         }
                     )
                     if (BuildConfig.DEBUG) {

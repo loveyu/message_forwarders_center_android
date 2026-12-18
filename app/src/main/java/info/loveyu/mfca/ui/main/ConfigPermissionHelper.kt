@@ -80,6 +80,7 @@ internal object ConfigPermissionHelper {
             Manifest.permission.READ_PHONE_STATE -> "电话状态（通话/基站）"
             Manifest.permission.READ_CALL_LOG -> "通话记录（来去电号码）"
             Manifest.permission.BLUETOOTH_CONNECT -> "蓝牙连接状态"
+            Manifest.permission.BLUETOOTH_SCAN -> "附近蓝牙设备扫描"
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_EXTERNAL_STORAGE,
             -> "相册图片读取"

@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- 蓝牙连接状态与设备名称监听（Android 12+） -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 蓝牙周边设备主动扫描（Android 12+，实用工具箱） -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <!-- 短信与通话系统事件采集（自用侧载，替代 Automate） -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -81,6 +83,11 @@
 
         <activity
             android:name=".ui.settings.SettingsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
+            android:name=".ui.tools.ToolsActivity"
             android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 

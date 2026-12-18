@@ -55,6 +55,20 @@ class NotificationCaptureService : NotificationListenerService() {
         var isConnected: Boolean = false
             private set
 
+        @Volatile
+        private var instanceRef: java.lang.ref.WeakReference<NotificationCaptureService>? = null
+
+        /** 获取当前系统通知栏活跃通知快照（未连接通知监听服务时返回空列表）。 */
+        fun getActiveStatusBarNotifications(): List<StatusBarNotification> {
+            val service = instanceRef?.get() ?: return emptyList()
+            if (!isConnected) return emptyList()
+            return try {
+                service.activeNotifications?.toList().orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
         private val listeners = CopyOnWriteArrayList<(CapturedNotificationEvent, Boolean, Int) -> Unit>()
         private val appIconCache = ConcurrentHashMap<String, Pair<String, String>>()
 
@@ -99,6 +113,7 @@ class NotificationCaptureService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instanceRef = java.lang.ref.WeakReference(this)
         isConnected = true
         LogManager.logInfo("NOTI_INPUT", "NotificationCaptureService connected")
     }
@@ -106,6 +121,7 @@ class NotificationCaptureService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         isConnected = false
+        instanceRef = null
         LogManager.logWarn("NOTI_INPUT", "NotificationCaptureService disconnected")
         requestRebindIfNeeded(this)
     }

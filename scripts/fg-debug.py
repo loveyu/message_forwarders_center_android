@@ -335,6 +335,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_lf_del = lf_sub.add_parser("delete", help="删除一个或多个日志文件")
     p_lf_del.add_argument("ids", nargs="+", help="日志文件 ID 列表")
 
+    p_tools = sub.add_parser("tools", help="实用工具箱（Wi-Fi/蓝牙/基站扫描与程序运行状态检查）")
+    tools_sub = p_tools.add_subparsers(dest="tools_cmd", required=True)
+    p_tw = tools_sub.add_parser("wifi", help="扫描周边 Wi-Fi 列表")
+    p_tw.add_argument("--no-refresh", action="store_true", help="仅读取系统缓存而不触发主动扫描")
+    p_tc = tools_sub.add_parser("cell", help="扫描可见蜂窝基站（含主小区与邻区）")
+    p_tc.add_argument("--no-refresh", action="store_true", help="仅读取系统缓存而不触发主动刷新")
+    p_tb = tools_sub.add_parser("bt", help="蓝牙状态与异步扫描会话")
+    p_tb.add_argument("bt_action", nargs="?", choices=["status", "start", "stop"], default="status")
+    p_tb.add_argument("--mode", choices=["all", "ble", "classic"], default="all")
+    p_tb.add_argument("--duration-ms", type=int, default=8000)
+    p_ta = tools_sub.add_parser("app-check", help="执行程序运行状态检查（不传参数检查全部清单）")
+    p_ta.add_argument("--package", dest="package_name", default="", help="临时检查指定包名")
+    p_ta.add_argument("--name", default="", help="临时检查展示名称")
+    p_ta.add_argument("--file", dest="file_path", default="", help="文件路径或日期模板（支持 {yyyyMMdd}）")
+    p_ta.add_argument("--max-age", type=int, default=0, help="文件最大允许未更新秒数")
+    p_ta.add_argument("--tcp-host", default="127.0.0.1", help="TCP 探活主机")
+    p_ta.add_argument("--tcp-port", type=int, default=0, help="TCP 探活端口")
+    p_ta.add_argument("--include-disabled", action="store_true", help="检查清单时包含已禁用项")
+    p_tt = tools_sub.add_parser("targets", help="查看或管理程序检查清单")
+    p_tt.add_argument("target_action", nargs="?", choices=["list", "delete"], default="list")
+    p_tt.add_argument("--id", default="", help="删除时指定检查项 id")
+
     return parser
 
 
@@ -620,6 +642,46 @@ def main() -> int:
         if args.lf_cmd == "delete":
             body = json.dumps({"ids": args.ids}).encode("utf-8")
             status, payload = request_api(base_url, token, "POST", "/api/debug/log-files/delete", body=body)
+            return print_result(status, payload, args.raw)
+
+    if args.cmd == "tools":
+        if args.tools_cmd == "wifi":
+            q = {"refresh": "false" if args.no_refresh else "true"}
+            status, payload = request_api(base_url, token, "GET", "/api/debug/tools/wifi-scan", query=q)
+            return print_result(status, payload, args.raw)
+        if args.tools_cmd == "cell":
+            q = {"refresh": "false" if args.no_refresh else "true"}
+            status, payload = request_api(base_url, token, "GET", "/api/debug/tools/cell-scan", query=q, timeout=15.0)
+            return print_result(status, payload, args.raw)
+        if args.tools_cmd == "bt":
+            if args.bt_action == "start":
+                body = json.dumps({"mode": args.mode, "durationMs": args.duration_ms}).encode("utf-8")
+                status, payload = request_api(base_url, token, "POST", "/api/debug/tools/bluetooth/start", body=body)
+            elif args.bt_action == "stop":
+                status, payload = request_api(base_url, token, "POST", "/api/debug/tools/bluetooth/stop", body=b"{}")
+            else:
+                status, payload = request_api(base_url, token, "GET", "/api/debug/tools/bluetooth")
+            return print_result(status, payload, args.raw)
+        if args.tools_cmd == "app-check":
+            req: dict[str, Any] = {"includeDisabled": bool(args.include_disabled)}
+            if args.package_name or args.file_path or args.tcp_port > 0:
+                req.update({
+                    "packageName": args.package_name,
+                    "name": args.name,
+                    "filePathTemplate": args.file_path,
+                    "maxFileAgeSeconds": args.max_age,
+                    "tcpHost": args.tcp_host,
+                    "tcpPort": args.tcp_port,
+                })
+            body = json.dumps(req).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/tools/app-check/run", body=body, timeout=20.0)
+            return print_result(status, payload, args.raw)
+        if args.tools_cmd == "targets":
+            if args.target_action == "delete":
+                body = json.dumps({"id": args.id}).encode("utf-8")
+                status, payload = request_api(base_url, token, "POST", "/api/debug/tools/app-check/targets/delete", body=body)
+            else:
+                status, payload = request_api(base_url, token, "GET", "/api/debug/tools/app-check/targets")
             return print_result(status, payload, args.raw)
 
     return 1

@@ -9,6 +9,7 @@ import {
   FileTextOutlined,
   NodeIndexOutlined,
   SettingOutlined,
+  ToolOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons"
 import type { DebugStatusData } from "@/core/api/types"
@@ -24,6 +25,7 @@ const NAV_ITEMS = [
   { key: "/logs", icon: <UnorderedListOutlined />, label: "日志与文件" },
   { key: "/config", icon: <FileTextOutlined />, label: "配置与备份" },
   { key: "/rule-lab", icon: <BugOutlined />, label: "规则调试台" },
+  { key: "/tools", icon: <ToolOutlined />, label: "实用工具" },
   { key: "/screenshot", icon: <CameraOutlined />, label: "实时截图" },
   { key: "/settings", icon: <SettingOutlined />, label: "系统设置" },
 ]

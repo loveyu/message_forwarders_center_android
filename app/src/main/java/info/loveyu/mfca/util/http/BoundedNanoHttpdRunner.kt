@@ -23,7 +23,7 @@ internal class BoundedNanoHttpdRunner(
     private val threadCounter = AtomicInteger(0)
     private val executor =
         ThreadPoolExecutor(
-            2,
+            4.coerceAtMost(maxThreads.coerceAtLeast(4)),
             maxThreads.coerceAtLeast(4),
             60L,
             TimeUnit.SECONDS,
