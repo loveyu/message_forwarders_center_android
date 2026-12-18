@@ -3,11 +3,15 @@ package info.loveyu.mfca.debug
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.view.PixelCopy
+import android.view.View
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.Base64
@@ -276,8 +280,23 @@ internal object DebugScreenshotHelper {
                                 return@request
                             }
                             if (copyResult == PixelCopy.SUCCESS) {
-                                capturedRef.set(bitmap)
-                                latch.countDown()
+                                // 切回主线程将上层弹窗/BottomSheet/菜单窗口合成到截图中
+                                mainHandler.post {
+                                    try {
+                                        if (timedOut.get()) {
+                                            if (!bitmap.isRecycled) bitmap.recycle()
+                                        } else {
+                                            compositeOverlayWindows(bitmap, decorView)
+                                            capturedRef.set(bitmap)
+                                        }
+                                    } catch (_: Throwable) {
+                                        if (!bitmap.isRecycled) {
+                                            capturedRef.set(bitmap)
+                                        }
+                                    } finally {
+                                        latch.countDown()
+                                    }
+                                }
                             } else {
                                 // 回退到主线程 DecorView 绘制
                                 mainHandler.post {
@@ -287,6 +306,7 @@ internal object DebugScreenshotHelper {
                                             errorRef.set(IllegalStateException("页面正在关闭，无法截图"))
                                         } else {
                                             decorView.draw(Canvas(bitmap))
+                                            compositeOverlayWindows(bitmap, decorView)
                                             capturedRef.set(bitmap)
                                         }
                                     } catch (drawErr: Throwable) {
@@ -312,6 +332,7 @@ internal object DebugScreenshotHelper {
                             errorRef.set(IllegalStateException("页面正在关闭，无法截图"))
                         } else {
                             decorView.draw(Canvas(bitmap))
+                            compositeOverlayWindows(bitmap, decorView)
                             capturedRef.set(bitmap)
                         }
                     } catch (drawErr: Throwable) {
@@ -334,5 +355,43 @@ internal object DebugScreenshotHelper {
         }
         errorRef.get()?.let { throw it }
         return capturedRef.get() ?: throw IllegalStateException("未获取到截图位图")
+    }
+
+    /**
+     * 将位于当前 Activity 之上的同进程浮层窗口（AlertDialog / ModalBottomSheet / DropdownMenu 等）
+     * 按 Z 序合成到底层截图中；单浮层绘制失败时安全跳过，不影响主画面输出。
+     */
+    private fun compositeOverlayWindows(baseBitmap: Bitmap, baseDecorView: View) {
+        val views = runCatching { WindowInspector.getGlobalWindowViews() }.getOrNull() ?: return
+        val baseIndex = views.indexOf(baseDecorView)
+        if (baseIndex < 0 || baseIndex >= views.lastIndex) return
+
+        val baseLoc = IntArray(2).also { baseDecorView.getLocationOnScreen(it) }
+        val overlayLoc = IntArray(2)
+        val canvas = Canvas(baseBitmap)
+
+        for (i in (baseIndex + 1) until views.size) {
+            val overlay = views[i]
+            if (!overlay.isShown || overlay.width <= 0 || overlay.height <= 0) continue
+            val lp = overlay.layoutParams as? WindowManager.LayoutParams
+            if (lp != null && lp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) continue
+
+            runCatching {
+                if (lp != null && (lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && lp.dimAmount > 0f) {
+                    val alpha = (lp.dimAmount.coerceIn(0f, 1f) * 255f).roundToInt()
+                    canvas.drawColor(Color.argb(alpha, 0, 0, 0))
+                }
+                overlay.getLocationOnScreen(overlayLoc)
+                val dx = (overlayLoc[0] - baseLoc[0]).toFloat()
+                val dy = (overlayLoc[1] - baseLoc[1]).toFloat()
+                val saveCount = canvas.save()
+                try {
+                    canvas.translate(dx, dy)
+                    overlay.draw(canvas)
+                } finally {
+                    canvas.restoreToCount(saveCount)
+                }
+            }
+        }
     }
 }

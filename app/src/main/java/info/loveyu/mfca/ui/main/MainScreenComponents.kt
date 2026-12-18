@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
@@ -143,7 +144,7 @@ fun MainTopBar() {
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.tools_hub_menu)) },
-                        leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Default.Handyman, contentDescription = null) },
                         onClick = {
                             showOverflowMenu = false
                             context.startActivity(Intent(context, ToolsActivity::class.java))

@@ -88,6 +88,28 @@ internal fun AppCheckToolScreen(onBack: () -> Unit) {
         }
     val hasActiveFilter = query.isNotBlank() || !hideSystemApps
 
+    if (showEditor) {
+        AppCheckEditorScreen(
+            initial = editingTarget,
+            onDismiss = { showEditor = false },
+            onSave = { saved ->
+                showEditor = false
+                scope.launch {
+                    val err =
+                        withContext(Dispatchers.IO) {
+                            runCatching { AppRuntimeCheckTool.upsertTarget(context, saved) }.exceptionOrNull()
+                        }
+                    if (err != null) {
+                        Toast.makeText(context, err.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                    } else {
+                        executeCheck()
+                    }
+                }
+            },
+        )
+        return
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -272,26 +294,5 @@ internal fun AppCheckToolScreen(onBack: () -> Unit) {
 
     copySheet?.let { (title, formats) ->
         ToolExportBottomSheet(title = title, formats = formats, onDismiss = { copySheet = null })
-    }
-
-    if (showEditor) {
-        AppCheckTargetEditorDialog(
-            initial = editingTarget,
-            onDismiss = { showEditor = false },
-            onSave = { saved ->
-                showEditor = false
-                scope.launch {
-                    val err =
-                        withContext(Dispatchers.IO) {
-                            runCatching { AppRuntimeCheckTool.upsertTarget(context, saved) }.exceptionOrNull()
-                        }
-                    if (err != null) {
-                        Toast.makeText(context, err.message ?: "保存失败", Toast.LENGTH_SHORT).show()
-                    } else {
-                        executeCheck()
-                    }
-                }
-            },
-        )
     }
 }

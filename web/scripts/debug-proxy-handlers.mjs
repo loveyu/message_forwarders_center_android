@@ -3,9 +3,15 @@
  * - `/__fg_proxy/config` 本机配置管理处理器（含来源/CSRF 校验与目标数量上限）
  * - `/api/debug/*` 上游请求转发、超时、连接异常清理与幂等自动重探重试
  */
+import { execFile } from "node:child_process"
 import http from "node:http"
 import https from "node:https"
-import { MAX_ADB_TARGETS, parseAdbTargetList } from "./adb-reconnect.mjs"
+import {
+  MAX_ADB_TARGETS,
+  parseAdbDevices,
+  parseAdbTargetList,
+  runAdbAsync,
+} from "./adb-reconnect.mjs"
 import {
   buildForwardedHeaders,
   extractBearerToken,
@@ -15,6 +21,9 @@ import {
 import { buildProxyErrorResponse } from "./debug-target-resolver.mjs"
 
 const UPSTREAM_REQUEST_TIMEOUT_MS = 30_000
+const ADB_SCREENSHOT_TIMEOUT_MS = 10_000
+const ADB_SCREENSHOT_MAX_BYTES = 25 * 1024 * 1024
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 export function writeJsonResponse(res, statusCode, payload) {
   if (!res.headersSent) {
@@ -83,6 +92,75 @@ export async function handleProxyAdminConfig(req, res, ctx) {
   }
 
   writeJsonResponse(res, 405, { ok: false, error: "Method Not Allowed" })
+}
+
+/** 处理 `/__fg_proxy/adb-screenshot`：通过本机 ADB 捕获整机屏幕 PNG（含系统弹窗/通知栏/输入法）。 */
+export async function handleProxyAdbScreenshot(req, res, ctx) {
+  const guard = validateProxyAdminRequest(req)
+  if (!guard.ok) {
+    writeJsonResponse(res, guard.statusCode, { ok: false, error: guard.error })
+    return
+  }
+  if (req.method !== "GET") {
+    writeJsonResponse(res, 405, { ok: false, error: "Method Not Allowed" })
+    return
+  }
+
+  let serial = ctx.getCurrent()?.serial || ""
+  if (!serial) {
+    const devRes = await runAdbAsync(["devices"])
+    const online = devRes.ok ? parseAdbDevices(devRes.stdout).filter((d) => d.state === "device") : []
+    serial = online[0]?.serial || ""
+  }
+  if (!serial) {
+    writeJsonResponse(res, 503, { ok: false, error: "未检测到在线 ADB 设备，请检查连接或代理配置" })
+    return
+  }
+
+  const startMs = Date.now()
+  const capture = await new Promise((resolveCapture) => {
+    execFile(
+      "adb",
+      ["-s", serial, "exec-out", "screencap", "-p"],
+      { encoding: "buffer", maxBuffer: ADB_SCREENSHOT_MAX_BYTES, timeout: ADB_SCREENSHOT_TIMEOUT_MS },
+      (error, stdout, stderr) => {
+        resolveCapture({ error, stdout, stderr })
+      },
+    )
+  })
+
+  if (capture.error) {
+    const detail = capture.stderr ? capture.stderr.toString("utf-8").trim() : capture.error.message
+    writeJsonResponse(res, 502, { ok: false, error: `ADB 截图失败 (${serial}): ${detail}` })
+    return
+  }
+
+  const buf = Buffer.isBuffer(capture.stdout) ? capture.stdout : Buffer.from(capture.stdout || "")
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    writeJsonResponse(res, 502, { ok: false, error: `ADB 返回非有效 PNG 数据 (${buf.length} bytes)` })
+    return
+  }
+
+  const width = buf.readUInt32BE(16)
+  const height = buf.readUInt32BE(20)
+  const elapsedMs = Math.max(0, Date.now() - startMs)
+  writeJsonResponse(res, 200, {
+    ok: true,
+    data: {
+      activity: `ADB (${serial})`,
+      resumed: true,
+      size: "original",
+      format: "png",
+      mimeType: "image/png",
+      originalWidth: width,
+      originalHeight: height,
+      width,
+      height,
+      sizeBytes: buf.length,
+      elapsedMs,
+      base64: buf.toString("base64"),
+    },
+  })
 }
 
 /** 将单个 `/api/debug/*` 请求转发至上游调试 API，带超时、错误隔离与幂等重探重试。 */

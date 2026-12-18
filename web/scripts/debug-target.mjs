@@ -13,6 +13,7 @@ import {
 } from "./adb-reconnect.mjs"
 import {
   forwardProxyRequest,
+  handleProxyAdbScreenshot,
   handleProxyAdminConfig,
   writeJsonResponse,
 } from "./debug-proxy-handlers.mjs"
@@ -294,6 +295,11 @@ export function createDebugProxyPlugin({
 
           if (pathname === `${PROXY_ADMIN_PREFIX}/config`) {
             await handleProxyAdminConfig(req, res, handlerCtx)
+            return
+          }
+
+          if (pathname === `${PROXY_ADMIN_PREFIX}/adb-screenshot`) {
+            await handleProxyAdbScreenshot(req, res, handlerCtx)
             return
           }
 
