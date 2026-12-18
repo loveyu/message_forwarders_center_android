@@ -17,18 +17,24 @@ import java.util.Locale
  * 死信消息标记 isDeadLetter=true，不再允许入队。
  */
 object DeadLetterHandler {
+    @Volatile
     private var context: Context? = null
+    @Volatile
     private var config: DeadLetterConfig = DeadLetterConfig()
 
     /** 死信消息处理器，由 ForwardService 注入，通常是 RuleEngine.processDeadLetter */
+    @Volatile
     private var pipelineRunner: ((InputMessage) -> Unit)? = null
+
+    private val fileSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private const val MAX_DLQ_FILES = 200
 
     fun initialize(
         ctx: Context,
         cfg: DeadLetterConfig,
         runner: (InputMessage) -> Unit
     ) {
-        context = ctx
+        context = ctx.applicationContext
         config = cfg
         pipelineRunner = runner
         if (cfg.enabled) {
@@ -85,7 +91,9 @@ object DeadLetterHandler {
             dir.mkdirs()
 
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.getDefault()).format(Date())
-            val file = File(dir, "dlq_${timestamp}.txt")
+            val seq = fileSeq.incrementAndGet()
+            val file = File(dir, "dlq_${timestamp}_$seq.txt")
+            val tmpFile = File(dir, ".dlq_${timestamp}_$seq.tmp")
 
             val content = buildString {
                 appendLine("Dead Letter Item")
@@ -102,11 +110,29 @@ object DeadLetterHandler {
                 appendLine(String(item.data))
             }
 
-            file.writeText(content)
+            try {
+                tmpFile.writeText(content)
+                if (!tmpFile.renameTo(file)) {
+                    tmpFile.copyTo(file, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (e: Exception) {
+                runCatching { tmpFile.delete() }
+                throw e
+            }
+            pruneOldFiles(dir)
             LogManager.logDebug("DLQ", "Dead letter saved to: ${file.absolutePath}")
         } catch (e: Exception) {
             LogManager.logWarn("DLQ", "Failed to save dead letter file: ${e.message}")
         }
+    }
+
+    private fun pruneOldFiles(dir: File) {
+        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("dlq_") } ?: return
+        if (files.size <= MAX_DLQ_FILES) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_DLQ_FILES)
+            .forEach { runCatching { it.delete() } }
     }
 }
 

@@ -93,12 +93,15 @@ internal class ForwardServiceScreenEventController(
     }
 
     private fun flushClipboardOutputs() {
-        scheduler.execute {
-            try {
-                OutputManager.flushAllClipboardOutputs()
-            } catch (e: Exception) {
-                LogManager.logError("SERVICE", "Failed to flush clipboard outputs: ${e.message}")
+        try {
+            scheduler.execute {
+                try {
+                    OutputManager.flushAllClipboardOutputs()
+                } catch (e: Exception) {
+                    LogManager.logError("SERVICE", "Failed to flush clipboard outputs: ${e.message}")
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
         }
     }
 }

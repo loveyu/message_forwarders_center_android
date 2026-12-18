@@ -249,13 +249,16 @@ object NetworkChecker {
             }
 
             val parts = cidr.split("/")
+            if (parts.size != 2) return false
             val networkAddress = parts[0]
-            val prefixLength = parts[1].toIntOrNull() ?: return ip == networkAddress
+            val prefixLength = parts[1].toIntOrNull() ?: return false
+            if (prefixLength !in 0..32) return false
 
-            val ipParts = ip.split(".").map { it.toIntOrNull() ?: 0 }
-            val netParts = networkAddress.split(".").map { it.toIntOrNull() ?: 0 }
+            val ipParts = ip.split(".").map { it.toIntOrNull() ?: return false }
+            val netParts = networkAddress.split(".").map { it.toIntOrNull() ?: return false }
 
             if (ipParts.size != 4 || netParts.size != 4) return false
+            if (ipParts.any { it !in 0..255 } || netParts.any { it !in 0..255 }) return false
 
             val ipInt = (ipParts[0] shl 24) or (ipParts[1] shl 16) or (ipParts[2] shl 8) or ipParts[3]
             val netInt = (netParts[0] shl 24) or (netParts[1] shl 16) or (netParts[2] shl 8) or netParts[3]

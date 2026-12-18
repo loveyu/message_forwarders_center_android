@@ -54,13 +54,20 @@ class ForwardService : Service() {
         var isStarting = false
             internal set
 
-        @Volatile
-        var receivedCount = 0
-            internal set
+        private val receivedCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        private val forwardedCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
-        @Volatile
-        var forwardedCount = 0
-            internal set
+        var receivedCount: Int
+            get() = receivedCounter.get()
+            internal set(value) = receivedCounter.set(value)
+
+        var forwardedCount: Int
+            get() = forwardedCounter.get()
+            internal set(value) = forwardedCounter.set(value)
+
+        internal fun incrementReceived(): Int = receivedCounter.incrementAndGet()
+
+        internal fun incrementForwarded(): Int = forwardedCounter.incrementAndGet()
 
         @Volatile
         var isReceivingEnabled = true
@@ -91,9 +98,12 @@ class ForwardService : Service() {
         var outputCount = 0
             internal set
 
+        @Volatile
         var onStatsChanged: (() -> Unit)? = null
+        @Volatile
         var onStartFailed: ((String) -> Unit)? = null
 
+        @Volatile
         var serviceInstance: ForwardService? = null
             internal set
 
@@ -257,7 +267,6 @@ class ForwardService : Service() {
                 return START_STICKY
             }
             ACTION_RELOAD_CONFIG -> {
-                stopAll()
                 configManager.startWithStoredConfig()
                 checkNotificationPresenceNow("reload_config")
                 return START_STICKY
@@ -340,11 +349,18 @@ class ForwardService : Service() {
             )
         )
         LogManager.flushAndSync()
+        isDestroyedFlag = true
+        lifecycleGeneration.incrementAndGet()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        tickController.stop()
-        appScheduler.shutdown()
         unregisterScreenEvents()
         serviceInstance = null
+        tickController.stop()
+        appScheduler.shutdown()
+        try {
+            appScheduler.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         stopAll()
         super.onDestroy()
         // 自重启：仅在被系统强杀时尝试，用户主动停止时 wasRunning=false 跳过
@@ -392,21 +408,29 @@ class ForwardService : Service() {
 
 
 
+    internal val lifecycleGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    internal var isDestroyedFlag = false
+    private val stopLock = Any()
+
     internal fun stopAll() {
-        InputManager.stopAll()
-        QueueManager.stopAll()
-        LinkManager.disconnectAll()
-        OutputManager.clear()
-        M2mManager.clear()
-        releaseLocks()
-        tickController.cancelEarlyTick()
-        isRunning = false
-        receivedCount = 0
-        forwardedCount = 0
-        ruleEngineRef?.shutdown()
-        ruleEngineRef = null
-        DeadLetterHandler.clear()
-        LogManager.logInfo("SERVICE", "All components stopped")
+        lifecycleGeneration.incrementAndGet()
+        synchronized(stopLock) {
+            InputManager.stopAll()
+            QueueManager.stopAll()
+            LinkManager.disconnectAll()
+            OutputManager.clear()
+            M2mManager.clear()
+            releaseLocks()
+            tickController.cancelEarlyTick()
+            isRunning = false
+            receivedCount = 0
+            forwardedCount = 0
+            ruleEngineRef?.shutdown()
+            ruleEngineRef = null
+            DeadLetterHandler.clear()
+            LogManager.logInfo("SERVICE", "All components stopped")
+        }
     }
 
     internal fun onWakeLockAutoReleased() {

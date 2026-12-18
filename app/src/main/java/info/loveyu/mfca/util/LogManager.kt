@@ -52,13 +52,24 @@ object LogManager {
     /** 当为 true 时使用 println 输出（单元测试环境） */
     var logToStdout = false
 
+    @Volatile
     private var isPaused = false
     private var currentLogLevel: LogLevel
         get() = _logLevel.value
         set(value) { _logLevel.value = value }
+    @Volatile
     private var isFileLoggingEnabled = false
+    @Volatile
     private var isAllLogcatEnabled = false
+    @Volatile
     private var maxLogLines = 1000
+
+    private const val MAX_LOG_FILE_BYTES = 10L * 1024L * 1024L // 10MB 单文件上限
+    private const val MAX_LOG_FILES = 10
+    private const val UI_PUBLISH_MIN_INTERVAL_MS = 150L
+    @Volatile
+    private var lastUiPublishMs = 0L
+    private var currentLogFileBytes = 0L
 
     private var logFile: File? = null
     private var logFileStream: FileOutputStream? = null
@@ -137,13 +148,13 @@ object LogManager {
             contextJson = contextJson?.toString()
         )
 
-        // 环形缓冲写入
+        // 环形缓冲写入；无 UI 订阅者时跳过 O(N) 列表拷贝，有订阅者时按短窗口合并刷新
         synchronized(bufferLock) {
             while (logBuffer.size >= maxLogLines) {
                 logBuffer.removeFirst()
             }
             logBuffer.addLast(entry)
-            _logs.value = logBuffer.toList()
+            publishLogsToUiIfNeededLocked()
         }
 
         // Write to file if enabled（文件格式不变）
@@ -176,6 +187,18 @@ object LogManager {
                 logBuffer.removeFirst()
             }
             logBuffer.addLast(entry)
+            publishLogsToUiIfNeededLocked(force = true)
+        }
+    }
+
+    /** 返回当前内存环形缓冲区的最新完整快照（供调试 API 等按需读取）。 */
+    fun getLogSnapshot(): List<LogEntry> = synchronized(bufferLock) { logBuffer.toList() }
+
+    private fun publishLogsToUiIfNeededLocked(force: Boolean = false) {
+        if (!force && _logs.subscriptionCount.value <= 0) return
+        val now = System.currentTimeMillis()
+        if (force || now - lastUiPublishMs >= UI_PUBLISH_MIN_INTERVAL_MS) {
+            lastUiPublishMs = now
             _logs.value = logBuffer.toList()
         }
     }
@@ -261,13 +284,17 @@ object LogManager {
                     OutputStreamWriter(logFileStream, Charsets.UTF_8),
                     8192
                 )
+                currentLogFileBytes = logFile?.length() ?: 0L
                 synchronized(bufferLock) {
                     logBuffer.forEach { entry ->
-                        logFileWriter?.write(entry.formatted)
+                        val line = entry.formatted
+                        logFileWriter?.write(line)
                         logFileWriter?.write("\n")
+                        currentLogFileBytes += line.length + 1
                     }
                 }
                 logFileWriter?.flush()
+                pruneOldLogFiles(logDir)
             }
         } catch (e: Exception) {
             Log.e("LogManager", "Failed to start file logging", e)
@@ -275,28 +302,64 @@ object LogManager {
     }
 
     private fun stopFileLogging() {
-        try {
-            synchronized(fileLock) {
+        synchronized(fileLock) {
+            try {
                 logFileWriter?.close()
                 logFileStream?.close()
+            } catch (e: Exception) {
+                Log.e("LogManager", "Failed to stop file logging", e)
+            } finally {
+                logFileWriter = null
+                logFileStream = null
+                logFile = null
+                currentLogFileBytes = 0L
             }
-        } catch (e: Exception) {
-            Log.e("LogManager", "Failed to stop file logging", e)
         }
-        logFileWriter = null
-        logFileStream = null
-        logFile = null
     }
 
     private fun writeToFile(line: String) {
         try {
             synchronized(fileLock) {
-                logFileWriter?.write(line)
-                logFileWriter?.write("\n")
+                val writer = logFileWriter ?: return
+                writer.write(line)
+                writer.write("\n")
+                currentLogFileBytes += line.length + 1
+                if (currentLogFileBytes >= MAX_LOG_FILE_BYTES) {
+                    rotateLogFileLocked()
+                }
             }
         } catch (e: Exception) {
             Log.e("LogManager", "Failed to write to log file", e)
         }
+    }
+
+    private fun rotateLogFileLocked() {
+        val ctx = contextRef?.get() ?: return
+        try {
+            logFileWriter?.flush()
+            logFileWriter?.close()
+            logFileStream?.close()
+        } catch (_: Exception) {
+        }
+        val logDir = File(ctx.cacheDir, "logs").apply { mkdirs() }
+        val timestamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS", Locale.getDefault())
+            .withZone(ZoneId.systemDefault()).format(Instant.now())
+        val nextFile = File(logDir, "log_$timestamp.txt")
+        logFile = nextFile
+        logFileStream = FileOutputStream(nextFile, true)
+        logFileWriter = BufferedWriter(OutputStreamWriter(logFileStream, Charsets.UTF_8), 8192)
+        currentLogFileBytes = 0L
+        pruneOldLogFiles(logDir)
+    }
+
+    private fun pruneOldLogFiles(logDir: File) {
+        val files = logDir.listFiles { f -> f.isFile && f.name.startsWith("log_") && f.name.endsWith(".txt") } ?: return
+        if (files.size <= MAX_LOG_FILES) return
+        val activeName = logFile?.name
+        files.filter { it.name != activeName }
+            .sortedBy { it.lastModified() }
+            .take((files.size - MAX_LOG_FILES).coerceAtLeast(0))
+            .forEach { runCatching { it.delete() } }
     }
 
     /**
@@ -445,15 +508,14 @@ object LogManager {
     fun clearAllLogs(ctx: Context) {
         clearLogs()
         stopFileLogging()
-        logFile = null
-        logFileStream = null
-        logFileWriter = null
-        deleteRecursive(File(ctx.cacheDir, "logs"))
-        deleteRecursive(File(ctx.cacheDir, "vpn"))
-        val extDir = ctx.getExternalFilesDir(null)
-        if (extDir != null) {
-            deleteRecursive(File(extDir, "logs"))
-            deleteRecursive(File(extDir, "vpn_debug"))
+        synchronized(fileLock) {
+            deleteRecursive(File(ctx.cacheDir, "logs"))
+            deleteRecursive(File(ctx.cacheDir, "vpn"))
+            val extDir = ctx.getExternalFilesDir(null)
+            if (extDir != null) {
+                deleteRecursive(File(extDir, "logs"))
+                deleteRecursive(File(extDir, "vpn_debug"))
+            }
         }
     }
 

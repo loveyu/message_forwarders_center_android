@@ -32,7 +32,7 @@ internal class DebugApiHandlers(private val context: Context) {
     fun handleStatus(): ApiResult {
         val m2m = M2mManager.state.value
         val debugState = DebugApiManager.state.value
-        val logs = LogManager.logs.value
+        val logs = LogManager.getLogSnapshot()
         val lastLogId = logs.lastOrNull()?.id ?: 0L
 
         val data =
@@ -278,7 +278,7 @@ internal class DebugApiHandlers(private val context: Context) {
     // ── 日志查询与等级切换 ──
 
     fun handleLogs(query: Map<String, String>): ApiResult {
-        val allLogs = LogManager.logs.value
+        val allLogs = LogManager.getLogSnapshot()
         val sinceId = query["sinceId"]?.toLongOrNull() ?: 0L
         val minLevel =
             query["level"]?.trim()?.uppercase()?.let { name ->

@@ -21,7 +21,7 @@ internal class ForwardServiceConfigManager(
     private val lockController: ForwardServiceLockController,
     private val appScheduler: ScheduledExecutorService
 ) {
-    private var isApplyingConfig = false
+    private val isApplyingConfig = java.util.concurrent.atomic.AtomicBoolean(false)
     private var httpServer: HttpServer? = null
     private var legacyMode = false
     private lateinit var preferences: Preferences
@@ -59,24 +59,34 @@ internal class ForwardServiceConfigManager(
         config: AppConfig,
         onComplete: ((String?) -> Unit)?,
     ): Boolean {
-        if (isApplyingConfig) {
+        if (service.isDestroyedFlag) {
+            return false
+        }
+        if (!isApplyingConfig.compareAndSet(false, true)) {
             LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
             return false
         }
-        isApplyingConfig = true
         ForwardService.isStarting = true
         ForwardService.onStatsChanged?.invoke()
 
-        appScheduler.execute {
-            var error: String? = null
-            try {
-                error = applyConfigInternal(config)
-            } finally {
-                isApplyingConfig = false
-                ForwardService.isStarting = false
-                ForwardService.onStatsChanged?.invoke()
-                onComplete?.invoke(error)
+        try {
+            appScheduler.execute {
+                var error: String? = null
+                try {
+                    error = applyConfigInternal(config)
+                } finally {
+                    isApplyingConfig.set(false)
+                    ForwardService.isStarting = false
+                    ForwardService.onStatsChanged?.invoke()
+                    onComplete?.invoke(error)
+                }
             }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            isApplyingConfig.set(false)
+            ForwardService.isStarting = false
+            ForwardService.onStatsChanged?.invoke()
+            LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting config apply")
+            return false
         }
         return true
     }
@@ -84,7 +94,12 @@ internal class ForwardServiceConfigManager(
     private fun applyConfigInternal(config: AppConfig): String? {
         LogManager.logInfo("CONFIG", "Applying new configuration...")
 
+        if (service.isDestroyedFlag) {
+            return "服务已停止"
+        }
+
         service.stopAll()
+        val applyGen = service.lifecycleGeneration.get()
 
         ForwardService.currentConfig = config
         legacyMode = false
@@ -102,11 +117,11 @@ internal class ForwardServiceConfigManager(
             OutputManager.initialize(service, config)
 
             val ruleEngine = RuleEngine(config, service) {
-                ForwardService.forwardedCount++
+                ForwardService.incrementForwarded()
                 ForwardService.onStatsChanged?.invoke()
             }
             service.ruleEngineRef = ruleEngine
-            DeadLetterHandler.initialize(service, config.deadLetter) { msg ->
+            DeadLetterHandler.initialize(service.applicationContext, config.deadLetter) { msg ->
                 service.ruleEngineRef?.processDeadLetter(msg)
             }
 
@@ -115,9 +130,22 @@ internal class ForwardServiceConfigManager(
                 service.handleMessage(message)
             }
 
+            // 停机/新停服代次已介入时立即中止并清理，防止已停止的服务复活与锁泄漏
+            if (service.isDestroyedFlag || service.lifecycleGeneration.get() != applyGen) {
+                LogManager.logWarn("CONFIG", "Service stopped during config apply, cleaning up")
+                service.stopAll()
+                return "服务已停止"
+            }
+
             LinkManager.connectAll()
             QueueManager.startAll()
             InputManager.startAll()
+
+            if (service.isDestroyedFlag || service.lifecycleGeneration.get() != applyGen) {
+                LogManager.logWarn("CONFIG", "Service stopped after starting components, cleaning up")
+                service.stopAll()
+                return "服务已停止"
+            }
 
             tickController.updateConfigIntervals(
                 normalIntervalMs = config.scheduler.effectiveTickInterval.millis,
@@ -137,6 +165,8 @@ internal class ForwardServiceConfigManager(
         } catch (e: Exception) {
             LogManager.logError("CONFIG", "Failed to apply config: ${e.message}")
             e.printStackTrace()
+            // 清理部分初始化成功的组件，避免残留僵尸连接/线程
+            runCatching { service.stopAll() }
             ForwardService.isRunning = false
             ForwardService.onStartFailed?.invoke("启动失败: ${e.message}")
             return e.message ?: e::class.java.simpleName

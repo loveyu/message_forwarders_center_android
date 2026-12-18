@@ -90,9 +90,12 @@ internal class ForwardServiceTickController(
         if (!ForwardService.isRunning || delayMs == null) return
         val boundedDelayMs = delayMs.coerceAtLeast(1L)
         if (boundedDelayMs < tickIntervalMs) {
-            earlyTickFuture = appScheduler.schedule({
-                tickScheduler.request()
-            }, boundedDelayMs, TimeUnit.MILLISECONDS)
+            try {
+                earlyTickFuture = appScheduler.schedule({
+                    tickScheduler.request()
+                }, boundedDelayMs, TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+            }
         }
         // ScheduledExecutorService 在设备休眠时不会唤醒 CPU，使用 AlarmManager 兜底准时唤醒 MQTT 心跳
         scheduleWakeupAlarm(boundedDelayMs)
@@ -186,11 +189,15 @@ internal class ForwardServiceTickController(
             if (wakeupWakeLock?.isHeld != true) return
             wakeLockReleaseFuture?.cancel(false)
             // 留出短暂宽限窗口，确保 Paho CommsSender 线程将 PINGREQ 写入底层 Socket
-            wakeLockReleaseFuture = appScheduler.schedule(
-                { releaseWakeupWakeLock() },
-                TICK_WAKEUP_RELEASE_GRACE_MS,
-                TimeUnit.MILLISECONDS,
-            )
+            try {
+                wakeLockReleaseFuture = appScheduler.schedule(
+                    { releaseWakeupWakeLock() },
+                    TICK_WAKEUP_RELEASE_GRACE_MS,
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                releaseWakeupWakeLock()
+            }
         }
     }
 
@@ -207,6 +214,8 @@ internal class ForwardServiceTickController(
         }
     }
 
+    private val vpnTickRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun onTick() {
         cancelEarlyTick()
         if (!ForwardService.isRunning) {
@@ -220,15 +229,33 @@ internal class ForwardServiceTickController(
             LogManager.logDebug("SERVICE", "Tick #$tickCount start")
 
             val nextLinkTickDelayMs = LinkManager.onTick()
-            val vpnConfigChanged = M2mManager.onTick(service)
-            M2mManager.refresh()
-            if (M2mManager.state.value.isEnabled) {
-                if (vpnConfigChanged) {
-                    ContextCompat.startForegroundService(service, MfcaM2mService.refreshIntent(service, forceRestart = true))
-                } else {
-                    MfcaM2mService.sync(service)
+            // VPN 订阅配置刷新可能发生慢网络下载，移至后台单飞线程，避免阻塞单线程 Tick 与 WakeLock
+            if (vpnTickRunning.compareAndSet(false, true)) {
+                val appCtx = service.applicationContext
+                Thread({
+                    try {
+                        val vpnConfigChanged = M2mManager.onTick(appCtx)
+                        M2mManager.refresh()
+                        if (M2mManager.state.value.isEnabled) {
+                            if (vpnConfigChanged) {
+                                ContextCompat.startForegroundService(
+                                    appCtx,
+                                    MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
+                                )
+                            } else {
+                                MfcaM2mService.sync(appCtx)
+                            }
+                            MfcaM2mService.tryApplyPendingLogLevel()
+                        }
+                    } catch (e: Exception) {
+                        LogManager.logWarn("SERVICE", "Async M2M tick error: ${e.message}")
+                    } finally {
+                        vpnTickRunning.set(false)
+                    }
+                }, "m2m-tick-sync").apply {
+                    isDaemon = true
+                    start()
                 }
-                MfcaM2mService.tryApplyPendingLogLevel()
             }
             if (LogManager.isDebugEnabled() && M2mManager.state.value.runtimeStatus == M2mRuntimeStatus.running) {
                 M2mManager.logTrafficStats()

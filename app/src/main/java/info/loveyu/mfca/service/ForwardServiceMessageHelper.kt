@@ -20,7 +20,7 @@ internal fun ForwardService.handleMessage(message: InputMessage) {
         return
     }
 
-    ForwardService.receivedCount++
+    ForwardService.incrementReceived()
     ForwardService.onStatsChanged?.invoke()
 
     LogManager.logDebug("TRACE:FS", "Calling ruleEngine.process for ${message.source}")

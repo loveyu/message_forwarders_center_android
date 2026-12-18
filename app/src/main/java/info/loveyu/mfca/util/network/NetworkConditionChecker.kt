@@ -99,7 +99,10 @@ internal object NetworkConditionChecker {
                 "wifi" -> currentType == "wifi"
                 "mobile" -> currentType == "mobile"
                 "ethernet" -> currentType == "ethernet"
-                else -> true
+                else -> {
+                    LogManager.logWarn("NETWORK", "Unknown network type in condition: '$t'")
+                    false
+                }
             }
         }
     }
@@ -122,7 +125,12 @@ internal object NetworkConditionChecker {
         val patterns = ssidPattern.split(",").map { it.trim() }
         return patterns.any { pattern ->
             if (pattern.startsWith("~")) {
-                Regex(pattern.removePrefix("~")).matches(currentSsid)
+                try {
+                    Regex(pattern.removePrefix("~")).matches(currentSsid)
+                } catch (e: Exception) {
+                    LogManager.logWarn("NETWORK", "Invalid SSID regex '$pattern': ${e.message}")
+                    false
+                }
             } else {
                 currentSsid == pattern
             }

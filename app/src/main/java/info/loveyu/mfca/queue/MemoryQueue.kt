@@ -5,60 +5,87 @@ import info.loveyu.mfca.config.models.MemoryQueueConfig
 import info.loveyu.mfca.config.models.OverflowStrategy
 import info.loveyu.mfca.deadletter.DeadLetterHandler
 import info.loveyu.mfca.util.LogManager
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 内存队列实现
- * 使用 Channel 事件驱动，空闲时零唤醒。
- * 消费失败时自动退避重试，超过 maxRetry 后转死信。
- * isDeadLetter 消息不允许入队。
+ * 内存队列实现（有界容量 + 异步退避重入，避免单 Worker 队头阻塞）。
  */
 class MemoryQueue(
     override val name: String,
-    private val config: MemoryQueueConfig
+    private val config: MemoryQueueConfig,
 ) : Queue {
 
     override val type: QueueType = QueueType.memory
 
-    private val queue = ConcurrentLinkedQueue<QueueItem>()
-    private val counter = AtomicInteger(0)
-    private val workers = mutableListOf<Job>()
+    private val queueLock = Object()
+    private val queue =
+        PriorityBlockingQueue<QueueItem>(
+            config.capacity.coerceAtLeast(1),
+            compareByDescending<QueueItem> { it.priority }.thenBy { it.enqueuedAt },
+        )
 
+    private val counter = AtomicInteger(0)
+    private val started = AtomicBoolean(false)
+    private var consumer: QueueConsumer? = null
+    private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val workers = mutableListOf<Job>()
     private var wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
-    private var consumer: QueueConsumer? = null
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    companion object {
+        private const val BLOCK_ENQUEUE_TIMEOUT_MS = 5_000L
+    }
 
     override fun enqueue(item: QueueItem): Boolean {
         if (item.isDeadLetter) {
             LogManager.logWarn("QUEUE", "Rejected dead-letter item in queue $name")
             return false
         }
-        synchronized(queue) {
-            if (counter.get() >= config.capacity) {
+        val cap = config.capacity.coerceAtLeast(1)
+        synchronized(queueLock) {
+            if (counter.get() >= cap) {
                 when (config.overflow) {
                     OverflowStrategy.dropOldest -> {
-                        queue.poll()
+                        val dropped = queue.poll()
+                        if (dropped != null) {
+                            counter.decrementAndGet()
+                        }
                         queue.offer(item)
+                        counter.incrementAndGet()
                     }
                     OverflowStrategy.dropNew -> {
                         LogManager.logWarn("QUEUE", "Memory queue $name dropped item (overflow)")
                         return false
                     }
                     OverflowStrategy.block -> {
+                        // 在队列满时限时等待消费者释放槽位，防止无界膨胀导致 OOM
+                        val deadline = System.currentTimeMillis() + BLOCK_ENQUEUE_TIMEOUT_MS
+                        while (counter.get() >= cap) {
+                            val remain = deadline - System.currentTimeMillis()
+                            if (remain <= 0L) {
+                                LogManager.logWarn("QUEUE", "Memory queue $name block enqueue timed out, dropping item")
+                                return false
+                            }
+                            try {
+                                queueLock.wait(remain)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                return false
+                            }
+                        }
                         queue.offer(item)
                         counter.incrementAndGet()
-                        wakeSignal.trySend(Unit)
-                        return true
                     }
                 }
             } else {
@@ -71,22 +98,26 @@ class MemoryQueue(
     }
 
     override fun dequeue(): QueueItem? {
-        val item = queue.poll()
-        if (item != null) {
-            counter.decrementAndGet()
+        synchronized(queueLock) {
+            val item = queue.poll()
+            if (item != null) {
+                counter.decrementAndGet()
+                queueLock.notifyAll()
+            }
+            return item
         }
-        return item
     }
 
     override fun dequeueByTag(tags: List<String>): QueueItem? {
         if (tags.isEmpty()) return dequeue()
-        synchronized(queue) {
+        synchronized(queueLock) {
             val iterator = queue.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
                 if (item.tag in tags) {
                     iterator.remove()
                     counter.decrementAndGet()
+                    queueLock.notifyAll()
                     return item
                 }
             }
@@ -94,21 +125,26 @@ class MemoryQueue(
         return null
     }
 
-    override fun peek(): QueueItem? = queue.peek()
+    override fun peek(): QueueItem? = synchronized(queueLock) { queue.peek() }
 
     override fun size(): Int = counter.get()
 
     override fun isEmpty(): Boolean = counter.get() == 0
 
     override fun clear() {
-        synchronized(queue) {
+        synchronized(queueLock) {
             queue.clear()
             counter.set(0)
+            queueLock.notifyAll()
         }
     }
 
     override fun start() {
-        repeat(config.workers) { workerId ->
+        if (!started.compareAndSet(false, true)) return
+        scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        wakeSignal = Channel(Channel.CONFLATED)
+        val workerCount = config.workers.coerceAtLeast(1)
+        repeat(workerCount) { workerId ->
             val worker =
                 scope.launch {
                     while (isActive) {
@@ -118,13 +154,16 @@ class MemoryQueue(
                         } else {
                             try {
                                 wakeSignal.receive()
-                            } catch (_: Exception) {}
+                            } catch (_: CancellationException) {
+                                break
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
             workers.add(worker)
         }
-        LogManager.logDebug("QUEUE", "Memory queue $name started with ${config.workers} workers")
+        LogManager.logDebug("QUEUE", "Memory queue $name started with $workerCount workers")
     }
 
     private suspend fun processItem(workerId: Int, item: QueueItem) {
@@ -133,6 +172,9 @@ class MemoryQueue(
             if (!success) {
                 handleFailure(workerId, item, "Consumer returned false")
             }
+        } catch (e: CancellationException) {
+            // 停机取消时不再误入死信，直接放行取消异常
+            throw e
         } catch (e: NonRetryableQueueException) {
             finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
         } catch (e: Exception) {
@@ -141,21 +183,23 @@ class MemoryQueue(
         }
     }
 
-    private suspend fun handleFailure(workerId: Int, item: QueueItem, error: String) {
+    private fun handleFailure(workerId: Int, item: QueueItem, error: String) {
         val nextRetry = item.retryCount + 1
         if (nextRetry >= config.maxRetry) {
             finalizeFailedItem(item, nextRetry, error, nonRetryable = false)
             return
         }
 
-        // Backoff delay before re-enqueue
-        val backoffMs = calculateBackoff(nextRetry)
+        // 异步延迟重入，避免在 worker 协程内长时间 delay 导致整条队列队头阻塞
+        val backoffMs = calculateBackoff(item.retryCount)
         LogManager.logDebug(
             "QUEUE",
-            "Worker $workerId retrying in ${backoffMs}ms (attempt $nextRetry/${config.maxRetry})"
+            "Worker $workerId scheduling retry in ${backoffMs}ms (attempt $nextRetry/${config.maxRetry})",
         )
-        delay(backoffMs)
-        enqueue(item.copy(retryCount = nextRetry))
+        scope.launch {
+            delay(backoffMs)
+            enqueue(item.copy(retryCount = nextRetry))
+        }
     }
 
     private fun finalizeFailedItem(
@@ -178,27 +222,41 @@ class MemoryQueue(
         }
     }
 
-    private fun calculateBackoff(retryCount: Int): Long {
+    internal fun calculateBackoff(retryCount: Int): Long {
         val backoff = config.backoff
-        val initial = config.retryInterval.millis
+        val initial = config.retryInterval.millis.coerceAtLeast(100L)
         return if (backoff == null) {
             initial
         } else {
+            val initMs = backoff.initial.millis.coerceAtLeast(100L)
+            val maxMs = backoff.max.millis.coerceAtLeast(initMs)
             val computed =
                 when (backoff.type) {
-                    BackoffType.exponential ->
-                        (backoff.initial.millis * Math.pow(2.0, retryCount.toDouble())).toLong()
-                    BackoffType.linear -> backoff.initial.millis * (retryCount + 1)
+                    BackoffType.exponential -> {
+                        val shift = retryCount.coerceIn(0, 30)
+                        val mult = 1L shl shift
+                        if (initMs > Long.MAX_VALUE / mult) maxMs else initMs * mult
+                    }
+                    BackoffType.linear -> {
+                        val factor = (retryCount + 1).coerceAtLeast(1).toLong()
+                        if (initMs > Long.MAX_VALUE / factor) maxMs else initMs * factor
+                    }
                 }
-            minOf(computed, backoff.max.millis)
+            minOf(computed, maxMs)
         }
     }
 
     override fun stop() {
+        started.set(false)
+        val remaining = counter.get()
+        if (remaining > 0) {
+            LogManager.logWarn("QUEUE", "Memory queue $name stopping with $remaining unprocessed items")
+        }
         workers.forEach { it.cancel() }
         workers.clear()
+        scope.cancel()
         wakeSignal.close()
-        wakeSignal = Channel(Channel.CONFLATED)
+        synchronized(queueLock) { queueLock.notifyAll() }
         LogManager.logDebug("QUEUE", "Memory queue $name stopped")
     }
 
@@ -206,4 +264,3 @@ class MemoryQueue(
         this.consumer = consumer
     }
 }
-
