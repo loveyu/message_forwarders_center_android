@@ -67,15 +67,21 @@ object M2mProcessManager {
             if (ret != 0) {
                 throw IllegalStateException("m2m plugin start failed (code $ret): ${readFailureOutput(stdoutLog, stderrLog)}")
             }
-            // Enable socket protector AFTER start so the hook survives nativeStart() reinitialization
-            if (M2mPluginCore.socketProtector != null) {
-                core.setSocketProtector(true)
+            try {
+                // Enable socket protector AFTER start so the hook survives nativeStart() reinitialization
+                if (M2mPluginCore.socketProtector != null) {
+                    core.setSocketProtector(true)
+                }
+                Thread.sleep(1500)
+                if (!core.isRunning()) {
+                    throw IllegalStateException("m2m exited immediately: ${readFailureOutput(stdoutLog, stderrLog)}")
+                }
+                waitForProxyReady(core, artifacts.localProxyPort, stdoutLog, stderrLog)
+            } catch (e: Exception) {
+                // 启动后等待就绪失败时务必停止已启动的 native core，防止端口被永久占用
+                runCatching { core.stop() }
+                throw e
             }
-            Thread.sleep(1500)
-            if (!core.isRunning()) {
-                throw IllegalStateException("m2m exited immediately: ${readFailureOutput(stdoutLog, stderrLog)}")
-            }
-            waitForProxyReady(core, artifacts.localProxyPort, stdoutLog, stderrLog)
 
             RunningCore(
                 candidateName = artifacts.candidate.name,
@@ -138,8 +144,19 @@ object M2mProcessManager {
 
     private fun File.readTailOrEmpty(maxChars: Int = 1200): String {
         if (!exists()) return ""
-        val content = runCatching { readText() }.getOrDefault("")
-        return if (content.length <= maxChars) content else content.takeLast(maxChars)
+        return runCatching {
+            val maxBytes = (maxChars * 4L).coerceAtLeast(4096L)
+            java.io.RandomAccessFile(this, "r").use { raf ->
+                val len = raf.length()
+                val start = (len - maxBytes).coerceAtLeast(0L)
+                val toRead = (len - start).toInt()
+                val buf = ByteArray(toRead)
+                raf.seek(start)
+                raf.readFully(buf)
+                val content = String(buf, Charsets.UTF_8)
+                if (content.length <= maxChars) content else content.takeLast(maxChars)
+            }
+        }.getOrDefault("")
     }
 
     private fun sanitize(value: String): String =

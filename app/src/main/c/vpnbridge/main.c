@@ -108,7 +108,7 @@ receive_tun_fd (const char *socket_name, int *out_ctrl_fd)
 static void *
 stats_thread (void *arg)
 {
-    int fd = *(int *)arg;
+    int fd = (int)(intptr_t)arg;
     unsigned char cmd;
 
     for (;;) {
@@ -126,7 +126,6 @@ stats_thread (void *arg)
         }
     }
 
-    close (fd);
     return NULL;
 }
 
@@ -160,17 +159,20 @@ main (int argc, char *argv[])
     signal (SIGTERM, sigterm_handler);
     signal (SIGPIPE, SIG_IGN);
 
-    /* Start stats query thread – keeps ctrl_fd open */
+    /* Start stats query thread – pass fd by value and join before closing ctrl_fd */
     pthread_t thr;
-    pthread_create (&thr, NULL, stats_thread, &ctrl_fd);
-    pthread_detach (thr);
+    int thr_started = (pthread_create (&thr, NULL, stats_thread, (void *)(intptr_t)ctrl_fd) == 0);
 
     int res = hev_socks5_tunnel_main (config_path, tun_fd);
 
     /*
-     * Tunnel is done.  Close ctrl_fd so the stats thread sees EOF
-     * and exits, then close the TUN fd.
+     * Tunnel is done. Shutdown ctrl_fd to wake stats_thread, join it,
+     * then perform single-owner close(ctrl_fd) to avoid double-close UB.
      */
+    shutdown (ctrl_fd, SHUT_RDWR);
+    if (thr_started) {
+        pthread_join (thr, NULL);
+    }
     close (ctrl_fd);
     close (tun_fd);
     return res < 0 ? 3 : 0;

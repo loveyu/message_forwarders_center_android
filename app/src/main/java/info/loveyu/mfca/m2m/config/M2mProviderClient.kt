@@ -15,16 +15,7 @@ internal object M2mProviderClient {
         return try {
             val providers = mutableMapOf<String, M2mProviderInfo>()
 
-            val proxyUrl = URL("http://127.0.0.1:$apiPort/providers/proxies")
-            val proxyConn = proxyUrl.openConnection() as HttpURLConnection
-            proxyConn.requestMethod = "GET"
-            proxyConn.connectTimeout = 2000
-            proxyConn.readTimeout = 2000
-            if (apiSecret.isNotBlank()) {
-                proxyConn.setRequestProperty("Authorization", "Bearer $apiSecret")
-            }
-            val proxyBody = proxyConn.inputStream.bufferedReader().use { it.readText() }
-            proxyConn.disconnect()
+            val proxyBody = getLocalJson(apiPort, apiSecret, "/providers/proxies")
             val proxyJson = JSONObject(proxyBody)
             val proxyProviders = proxyJson.optJSONObject("providers")
             if (proxyProviders != null) {
@@ -43,16 +34,7 @@ internal object M2mProviderClient {
                 }
             }
 
-            val ruleUrl = URL("http://127.0.0.1:$apiPort/providers/rules")
-            val ruleConn = ruleUrl.openConnection() as HttpURLConnection
-            ruleConn.requestMethod = "GET"
-            ruleConn.connectTimeout = 2000
-            ruleConn.readTimeout = 2000
-            if (apiSecret.isNotBlank()) {
-                ruleConn.setRequestProperty("Authorization", "Bearer $apiSecret")
-            }
-            val ruleBody = ruleConn.inputStream.bufferedReader().use { it.readText() }
-            ruleConn.disconnect()
+            val ruleBody = getLocalJson(apiPort, apiSecret, "/providers/rules")
             val ruleJson = JSONObject(ruleBody)
             val ruleProviders = ruleJson.optJSONObject("providers")
             if (ruleProviders != null) {
@@ -78,53 +60,61 @@ internal object M2mProviderClient {
 
     fun updateProvider(apiPort: Int, apiSecret: String, name: String, type: M2mProviderType): Result<Unit> {
         if (apiPort == 0) return Result.failure(IllegalStateException("API not ready"))
-        return try {
-            val endpoint = when (type) {
-                M2mProviderType.Proxy -> "proxies"
-                M2mProviderType.Rule -> "rules"
-            }
-            val url = URL("http://127.0.0.1:$apiPort/providers/$endpoint/$name")
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "PUT"
-            conn.doOutput = true
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            if (apiSecret.isNotBlank()) {
-                conn.setRequestProperty("Authorization", "Bearer $apiSecret")
-            }
-            conn.outputStream.write("{}".toByteArray())
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) Result.success(Unit) else Result.failure(Exception("HTTP $code"))
-        } catch (e: Exception) {
-            Log.w("VPN", "Failed to update provider $name: ${e.message}")
-            Result.failure(e)
+        val endpoint = when (type) {
+            M2mProviderType.Proxy -> "proxies"
+            M2mProviderType.Rule -> "rules"
         }
+        val encodedName = java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+        return putLocal(apiPort, apiSecret, "/providers/$endpoint/$encodedName", readTimeoutMs = 30_000)
     }
 
     fun updateAllProviders(apiPort: Int, apiSecret: String, type: M2mProviderType): Result<Unit> {
         if (apiPort == 0) return Result.failure(IllegalStateException("API not ready"))
-        return try {
-            val endpoint = when (type) {
-                M2mProviderType.Proxy -> "proxies"
-                M2mProviderType.Rule -> "rules"
-            }
-            val url = URL("http://127.0.0.1:$apiPort/providers/$endpoint")
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "PUT"
-            conn.doOutput = true
-            conn.connectTimeout = 10000
-            conn.readTimeout = 10000
+        val endpoint = when (type) {
+            M2mProviderType.Proxy -> "proxies"
+            M2mProviderType.Rule -> "rules"
+        }
+        return putLocal(apiPort, apiSecret, "/providers/$endpoint", readTimeoutMs = 30_000)
+    }
+
+    private fun getLocalJson(apiPort: Int, apiSecret: String, path: String): String {
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("http://127.0.0.1:$apiPort$path")
+            conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 2000
+            conn.readTimeout = 5000
             if (apiSecret.isNotBlank()) {
                 conn.setRequestProperty("Authorization", "Bearer $apiSecret")
             }
-            conn.outputStream.write("{}".toByteArray())
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun putLocal(apiPort: Int, apiSecret: String, path: String, readTimeoutMs: Int): Result<Unit> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("http://127.0.0.1:$apiPort$path")
+            conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "PUT"
+            conn.doOutput = true
+            conn.connectTimeout = 5000
+            conn.readTimeout = readTimeoutMs
+            if (apiSecret.isNotBlank()) {
+                conn.setRequestProperty("Authorization", "Bearer $apiSecret")
+            }
+            conn.outputStream.use { it.write("{}".toByteArray()) }
             val code = conn.responseCode
-            conn.disconnect()
+            runCatching { (if (code in 200..299) conn.inputStream else conn.errorStream)?.close() }
             if (code in 200..299) Result.success(Unit) else Result.failure(Exception("HTTP $code"))
         } catch (e: Exception) {
-            Log.w("VPN", "Failed to update all providers: ${e.message}")
+            Log.w("VPN", "Failed to PUT $path: ${e.message}")
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
         }
     }
 

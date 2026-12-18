@@ -95,15 +95,13 @@ private fun VpnLogScreen(onBack: () -> Unit) {
             hasEverStarted = logFiles != null
             if (logFiles != null) {
                 val (stdoutFile, stderrFile) = logFiles
-                val combined = mutableListOf<LogLine>()
-                withContext(Dispatchers.IO) {
-                    runCatching { stdoutFile.readLines() }.getOrDefault(emptyList())
-                        .filter { it.isNotBlank() }
-                        .mapTo(combined) { LogLine(it, isStderr = false) }
-                    runCatching { stderrFile.readLines() }.getOrDefault(emptyList())
-                        .filter { it.isNotBlank() }
-                        .mapTo(combined) { LogLine(it, isStderr = true) }
-                }
+                val combined =
+                    withContext(Dispatchers.IO) {
+                        val out = mutableListOf<LogLine>()
+                        readTailLines(stdoutFile).mapTo(out) { LogLine(it, isStderr = false) }
+                        readTailLines(stderrFile).mapTo(out) { LogLine(it, isStderr = true) }
+                        out
+                    }
                 lines = combined
             } else {
                 lines = emptyList()
@@ -143,7 +141,7 @@ private fun VpnLogScreen(onBack: () -> Unit) {
                                 Toast.makeText(context, "暂无日志", Toast.LENGTH_SHORT).show()
                                 return@TextButton
                             }
-                            val text = lines.joinToString("\n") { it.text }
+                            val text = lines.joinToString("\n") { it.text }.takeLast(400_000)
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("m2m_logs", text))
                             Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
@@ -175,8 +173,10 @@ private fun VpnLogScreen(onBack: () -> Unit) {
                                 }
                             },
                             onExportDiagnostics = {
-                                val msg = exportVpnDiagnostics(context)
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                scope.launch {
+                                    val msg = withContext(Dispatchers.IO) { exportVpnDiagnostics(context) }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
                             },
                         )
                     }
@@ -219,4 +219,22 @@ private fun VpnLogScreen(onBack: () -> Unit) {
             }
         }
     }
+}
+
+private fun readTailLines(file: java.io.File, maxBytes: Long = 512L * 1024L): List<String> {
+    if (!file.exists()) return emptyList()
+    return runCatching {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length()
+            if (len <= 0L) return@use emptyList()
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            val buf = ByteArray((len - start).toInt())
+            raf.seek(start)
+            raf.readFully(buf)
+            val text = String(buf, Charsets.UTF_8)
+            val all = text.lines()
+            val cleaned = if (start > 0L && all.size > 1) all.drop(1) else all
+            cleaned.filter { it.isNotBlank() }
+        }
+    }.getOrDefault(emptyList())
 }

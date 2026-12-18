@@ -56,16 +56,26 @@ object M2mConfigCacheManager {
                 HttpDownloader.Config(
                     connectTimeoutMs = 15_000L,
                     readTimeoutMs = 30_000L,
+                    writeTimeoutMs = 15_000L,
+                    callTimeoutMs = 60_000L,
                     sslRetryCount = 2,
                     tag = "vpn_config",
                     userAgent = "FlowGate-Android",
                     insecure = config.insecure,
                 ),
             )
+            // 预检下载内容是否为合法 YAML 映射，避免远端返回 HTML 拦截页或空内容覆盖旧好缓存
+            val parsedYaml =
+                org.snakeyaml.engine.v2.api.Load(
+                    org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
+                ).loadFromString(content)
+            require(parsedYaml is Map<*, *> && parsedYaml.isNotEmpty()) {
+                "下载的配置不是有效的 YAML 映射"
+            }
             val newHash = sha256(content)
             val oldMeta = loadMeta(context, config.name)
             val changed = oldMeta?.contentHash != newHash
-            sourceFile(context, config.name).writeText(content)
+            writeTextAtomically(sourceFile(context, config.name), content)
             saveMeta(
                 context,
                 config.name,
@@ -114,7 +124,22 @@ object M2mConfigCacheManager {
         val json = JSONObject()
         json.put("lastUpdatedMs", meta.lastUpdatedMs)
         json.put("contentHash", meta.contentHash)
-        metaFile(context, name).writeText(json.toString())
+        writeTextAtomically(metaFile(context, name), json.toString())
+    }
+
+    private fun writeTextAtomically(dest: File, content: String) {
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            throw e
+        }
     }
 
     private fun sha256(content: String): String {

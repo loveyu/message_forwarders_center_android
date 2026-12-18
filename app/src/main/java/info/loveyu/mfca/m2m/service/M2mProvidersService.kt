@@ -9,11 +9,13 @@ import kotlinx.coroutines.withContext
 
 suspend fun refreshProviders(
     providers: MutableList<M2mProviderInfo>,
-) = withContext(Dispatchers.IO) {
-    val result = M2mManager.fetchProviders()
-    providers.clear()
-    result.onSuccess { map ->
-        providers.addAll(map.values.sortedBy { it.name })
+) {
+    val result = withContext(Dispatchers.IO) { M2mManager.fetchProviders() }
+    withContext(Dispatchers.Main) {
+        providers.clear()
+        result.onSuccess { map ->
+            providers.addAll(map.values.sortedBy { it.name })
+        }
     }
 }
 

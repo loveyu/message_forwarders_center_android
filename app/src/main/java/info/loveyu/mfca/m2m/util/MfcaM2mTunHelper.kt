@@ -44,17 +44,23 @@ internal object MfcaM2mTunHelper {
         when (accessControl) {
             M2mAccessControlMode.acceptAll -> {
                 LogManager.logDebug("VPN", "TUN: acceptAll mode, disallowing self (${service.packageName})")
-                builder.addDisallowedApplication(service.packageName)
+                runCatching { builder.addDisallowedApplication(service.packageName) }
             }
             M2mAccessControlMode.exclude -> {
                 val pkgs = (candidate.effectivePackages + service.packageName).distinct()
                 LogManager.logDebug("VPN", "TUN: exclude mode, disallowing ${pkgs.size} apps: ${pkgs.take(5)}${if (pkgs.size > 5) "..." else ""}")
-                pkgs.forEach { pkg -> builder.addDisallowedApplication(pkg) }
+                pkgs.forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                        .onFailure { LogManager.logWarn("VPN", "Skipping unknown disallowed package: $pkg") }
+                }
             }
             M2mAccessControlMode.include -> {
-                LogManager.logDebug("VPN", "TUN: include mode, allowing ${candidate.effectivePackages.size} apps: ${candidate.effectivePackages.take(5)}${if (candidate.effectivePackages.size > 5) "..." else ""}")
-                candidate.effectivePackages.distinct().forEach { pkg ->
-                    builder.addAllowedApplication(pkg)
+                // include 模式下必须排除自身包名，避免出站流量回环
+                val pkgs = candidate.effectivePackages.distinct().filter { it != service.packageName }
+                LogManager.logDebug("VPN", "TUN: include mode, allowing ${pkgs.size} apps: ${pkgs.take(5)}${if (pkgs.size > 5) "..." else ""}")
+                pkgs.forEach { pkg ->
+                    runCatching { builder.addAllowedApplication(pkg) }
+                        .onFailure { LogManager.logWarn("VPN", "Skipping unknown allowed package: $pkg") }
                 }
             }
         }

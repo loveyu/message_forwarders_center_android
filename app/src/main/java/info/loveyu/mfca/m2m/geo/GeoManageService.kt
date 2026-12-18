@@ -30,10 +30,12 @@ fun loadGeoConfig(context: Context): GeoConfig {
 suspend fun refreshStates(
     context: Context,
     cacheStates: MutableList<GeoCacheState>,
-) = withContext(Dispatchers.IO) {
-    val states = GeoFileManager.getAllCacheStates(context)
-    cacheStates.clear()
-    cacheStates.addAll(states)
+) {
+    val states = withContext(Dispatchers.IO) { GeoFileManager.getAllCacheStates(context) }
+    withContext(Dispatchers.Main) {
+        cacheStates.clear()
+        cacheStates.addAll(states)
+    }
 }
 
 suspend fun downloadSingle(
@@ -59,7 +61,10 @@ suspend fun downloadSingle(
         val result =
             GeoFileManager.downloadFile(context, type, url, proxy) { downloaded, total ->
                 if (total > 0) {
-                    downloadProgress[type.key] = downloaded.toFloat() / total.toFloat()
+                    val ratio = downloaded.toFloat() / total.toFloat()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        downloadProgress[type.key] = ratio
+                    }
                 }
             }
         result.onSuccess {
@@ -116,7 +121,10 @@ suspend fun batchDownload(
         val result =
             GeoFileManager.downloadFile(context, type, url, proxy) { downloaded, total ->
                 if (total > 0) {
-                    downloadProgress[type.key] = downloaded.toFloat() / total.toFloat()
+                    val ratio = downloaded.toFloat() / total.toFloat()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        downloadProgress[type.key] = ratio
+                    }
                 }
             }
         result.onSuccess {
@@ -143,8 +151,8 @@ suspend fun deleteSingle(
     type: GeoFileType,
     cacheStates: MutableList<GeoCacheState>,
     snackbarHostState: androidx.compose.material3.SnackbarHostState,
-) = withContext(Dispatchers.IO) {
-    GeoFileManager.deleteCache(context, type)
+) {
+    withContext(Dispatchers.IO) { GeoFileManager.deleteCache(context, type) }
     refreshStates(context, cacheStates)
     snackbarHostState.showSnackbar("${type.label} 缓存已删除")
 }
@@ -153,8 +161,8 @@ suspend fun deleteAll(
     context: Context,
     cacheStates: MutableList<GeoCacheState>,
     snackbarHostState: androidx.compose.material3.SnackbarHostState,
-) = withContext(Dispatchers.IO) {
-    GeoFileManager.deleteAllCache(context)
+) {
+    withContext(Dispatchers.IO) { GeoFileManager.deleteAllCache(context) }
     refreshStates(context, cacheStates)
     snackbarHostState.showSnackbar("所有 Geo 数据缓存已删除")
 }

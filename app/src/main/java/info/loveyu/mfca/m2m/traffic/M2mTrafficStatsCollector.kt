@@ -24,12 +24,13 @@ internal class M2mTrafficStatsCollector {
     @Volatile var apiPort: Int = 0
     @Volatile var apiSecret: String = ""
 
+    private val stateLock = Any()
     private var baselineRxBytes: Long = 0L
     private var baselineTxBytes: Long = 0L
     private var prevRxBytes: Long = 0L
     private var prevTxBytes: Long = 0L
     private var prevTimestampMs: Long = 0L
-    private var trafficPollJob: Job? = null
+    @Volatile private var trafficPollJob: Job? = null
     private val trafficStatsFlow = MutableStateFlow<M2mTrafficStats?>(null)
     val trafficStats: StateFlow<M2mTrafficStats?> = trafficStatsFlow.asStateFlow()
 
@@ -57,9 +58,14 @@ internal class M2mTrafficStatsCollector {
         LogManager.logInfo("VPN", "API ready for traffic stats: port=$port")
         stopTrafficPolling()
         trafficPollJob = scope.launch {
+            // 按需轮询：无前台 UI 订阅者时不唤醒双进程，显著降低后台常驻功耗
             while (isActive) {
-                refreshTrafficStats()
-                delay(1000)
+                if (trafficStatsFlow.subscriptionCount.value > 0) {
+                    refreshTrafficStats()
+                    delay(1000)
+                } else {
+                    delay(3000)
+                }
             }
         }
     }
@@ -102,7 +108,7 @@ internal class M2mTrafficStatsCollector {
         computeTrafficStats(pair.first, pair.second, now)
     }
 
-    private fun computeTrafficStats(rx: Long, tx: Long, now: Long) {
+    private fun computeTrafficStats(rx: Long, tx: Long, now: Long) = synchronized(stateLock) {
         if (prevTimestampMs == 0L) {
             baselineRxBytes = rx
             baselineTxBytes = tx
@@ -144,9 +150,10 @@ internal class M2mTrafficStatsCollector {
     private fun fetchTrafficFromApi(): Pair<Long, Long>? {
         val port = apiPort
         if (port == 0) return null
+        var conn: HttpURLConnection? = null
         return try {
             val url = URL("http://127.0.0.1:$port/connections")
-            val conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 2000
             conn.readTimeout = 2000
@@ -154,7 +161,6 @@ internal class M2mTrafficStatsCollector {
                 conn.setRequestProperty("Authorization", "Bearer $apiSecret")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
             val json = JSONObject(body)
             val down = json.optLong("downloadTotal", -1)
             val up = json.optLong("uploadTotal", -1)
@@ -162,31 +168,31 @@ internal class M2mTrafficStatsCollector {
         } catch (e: Exception) {
             Log.w("VPN", "API traffic fetch failed: ${e.message}")
             null
+        } finally {
+            conn?.disconnect()
         }
     }
 
     companion object {
+        internal fun parseProcNetDevLine(line: String, iface: String): Pair<Long, Long>? {
+            val trimmed = line.trim()
+            val prefix = "$iface:"
+            if (!trimmed.startsWith(prefix)) return null
+            // 先按冒号切分再按空白分词，兼容大流量时 "tun0:1234567890 ..." 冒号后无空格格式
+            val fields = trimmed.substring(prefix.length).trim().split(Regex("\\s+"))
+            if (fields.size <= 8) return null
+            val rxBytes = fields[0].toLongOrNull() ?: return null
+            val txBytes = fields[8].toLongOrNull() ?: return null
+            return Pair(rxBytes, txBytes)
+        }
+
         fun readTrafficFromProcNetDev(iface: String): Pair<Long, Long>? {
             return try {
                 val file = File("/proc/net/dev")
                 if (!file.exists() || !file.canRead()) return null
-                val reader = BufferedReader(FileReader(file))
-                val content = reader.use { it.readText() }
-                val lines = content.lines()
-                for (line in lines) {
-                    val trimmed = line.trim()
-                    if (trimmed.startsWith(iface + ":")) {
-                        val parts = trimmed.split("\\s+".toRegex())
-                        // parts[0] = "iface:" - already matched by startsWith
-                        // parts[1] = rxBytes
-                        // parts[9] = txBytes
-                        if (parts.size > 9) {
-                            val rxBytes = parts[1].toLongOrNull() ?: return null
-                            val txBytes = parts[9].toLongOrNull() ?: return null
-                            return Pair(rxBytes, txBytes)
-                        }
-                        return null
-                    }
+                val content = BufferedReader(FileReader(file)).use { it.readText() }
+                for (line in content.lines()) {
+                    parseProcNetDevLine(line, iface)?.let { return it }
                 }
                 null
             } catch (e: Exception) {

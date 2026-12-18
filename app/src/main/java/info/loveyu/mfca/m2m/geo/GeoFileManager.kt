@@ -65,6 +65,8 @@ object GeoFileManager {
 
     fun deleteCache(context: Context, type: GeoFileType): Boolean {
         val file = getGeoFile(context, type)
+        val hashFile = File(file.parentFile, "${file.name}.hash")
+        if (hashFile.exists()) runCatching { hashFile.delete() }
         return if (file.exists()) file.delete() else true
     }
 

@@ -52,31 +52,36 @@ object M2mBridgeProcessManager {
      * [tx_packets, tx_bytes, rx_packets, rx_bytes].
      * Returns null if the bridge is not running or the query fails.
      */
+    private val statsLock = Any()
+
     fun queryStats(): BridgeTrafficStats? {
         val current = runningProcess ?: return null
         if (!current.process.isAlive) return null
-        return try {
-            val os = current.controlSocket.outputStream
-            val input = current.controlSocket.inputStream
-            os.write(byteArrayOf(0x01))
-            os.flush()
-            val buf = ByteArray(32)
-            var offset = 0
-            while (offset < 32) {
-                val n = input.read(buf, offset, 32 - offset)
-                if (n < 0) throw IOException("Unexpected EOF reading stats")
-                offset += n
+        return synchronized(statsLock) {
+            try {
+                current.controlSocket.soTimeout = 1500
+                val os = current.controlSocket.outputStream
+                val input = current.controlSocket.inputStream
+                os.write(byteArrayOf(0x01))
+                os.flush()
+                val buf = ByteArray(32)
+                var offset = 0
+                while (offset < 32) {
+                    val n = input.read(buf, offset, 32 - offset)
+                    if (n < 0) throw IOException("Unexpected EOF reading stats")
+                    offset += n
+                }
+                val bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                BridgeTrafficStats(
+                    txPackets = bb.long,
+                    txBytes = bb.long,
+                    rxPackets = bb.long,
+                    rxBytes = bb.long,
+                )
+            } catch (e: Exception) {
+                Log.w("VPN", "queryStats failed: ${e.message}")
+                null
             }
-            val bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            BridgeTrafficStats(
-                txPackets = bb.long,
-                txBytes = bb.long,
-                rxPackets = bb.long,
-                rxBytes = bb.long,
-            )
-        } catch (e: Exception) {
-            Log.w("VPN", "queryStats failed: ${e.message}")
-            null
         }
     }
 
@@ -138,34 +143,45 @@ object M2mBridgeProcessManager {
                 pumpStream(process.errorStream, stderrLog, true)
             }, "bridge-err-$candidateTag").apply { isDaemon = true; start() }
 
-            // Accept with timeout: close the server socket to unblock accept() if needed
-            val acceptResult = acceptWithTimeout(controlServer, 10_000L)
-            if (acceptResult == null) {
-                process.destroy()
-                process.waitFor(1500, TimeUnit.MILLISECONDS)
-                controlServer.close()
-                throw IllegalStateException(
-                    "VPN bridge did not connect to control socket within timeout: ${readFailureOutput(stdoutLog, stderrLog)}",
-                )
-            }
-            val controlSocket = acceptResult
-            controlSocket.setFileDescriptorsForSend(arrayOf(tunInterface.fileDescriptor))
-            controlSocket.outputStream.write(byteArrayOf(1))
-            controlSocket.outputStream.flush()
+            var controlSocket: LocalSocket? = null
+            try {
+                // Accept with timeout: close the server socket to unblock accept() if needed
+                val acceptResult = acceptWithTimeout(controlServer, 10_000L)
+                if (acceptResult == null) {
+                    throw IllegalStateException(
+                        "VPN bridge did not connect to control socket within timeout: ${readFailureOutput(stdoutLog, stderrLog)}",
+                    )
+                }
+                controlSocket = acceptResult
+                controlSocket.soTimeout = 1500
+                controlSocket.setFileDescriptorsForSend(arrayOf(tunInterface.fileDescriptor))
+                controlSocket.outputStream.write(byteArrayOf(1))
+                controlSocket.outputStream.flush()
 
-            if (process.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                controlSocket.close()
-                controlServer.close()
-                throw IllegalStateException(
-                    "VPN bridge exited immediately (${process.exitValue()}): ${readFailureOutput(stdoutLog, stderrLog)}",
-                )
+                if (process.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    throw IllegalStateException(
+                        "VPN bridge exited immediately (${process.exitValue()}): ${readFailureOutput(stdoutLog, stderrLog)}",
+                    )
+                }
+            } catch (e: Exception) {
+                // 任意启动失败分支彻底回收子进程（含 SIGKILL 兜底）与控制套接字，防止孤儿进程
+                runCatching { controlSocket?.close() }
+                runCatching { controlServer.close() }
+                runCatching {
+                    process.destroy()
+                    if (!process.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                        process.destroyForcibly()
+                        process.waitFor(1500, TimeUnit.MILLISECONDS)
+                    }
+                }
+                throw e
             }
 
             val running = RunningProcess(
                 candidateName = artifacts.candidate.name,
                 process = process,
                 controlServer = controlServer,
-                controlSocket = controlSocket,
+                controlSocket = controlSocket!!,
                 workingDirectory = workDir,
                 stdoutLogFile = stdoutLog,
                 stderrLogFile = stderrLog,
@@ -232,25 +248,37 @@ object M2mBridgeProcessManager {
     }
 
     private fun pumpStream(input: java.io.InputStream, logFile: File, isStderr: Boolean) {
+        val maxLogBytes = 10L * 1024L * 1024L
+        var writtenBytes = 0L
+        var reader: BufferedReader? = null
+        var writer: BufferedWriter? = null
         try {
-            val reader = BufferedReader(input.reader())
-            val writer = BufferedWriter(FileWriter(logFile, true))
+            reader = BufferedReader(input.reader())
+            writer = BufferedWriter(FileWriter(logFile, true))
             var line: String?
             while (reader.readLine().also { line = it } != null) {
                 val l = line!!
-                writer.write(l)
-                writer.newLine()
-                writer.flush()
+                if (writtenBytes > maxLogBytes) {
+                    writer?.close()
+                    writer = BufferedWriter(FileWriter(logFile, false))
+                    writtenBytes = 0L
+                }
+                val activeWriter = writer ?: break
+                activeWriter.write(l)
+                activeWriter.newLine()
+                activeWriter.flush()
+                writtenBytes += l.length + 1
                 if (isStderr) {
                     Log.w("M2MB", l)
                 } else {
                     Log.i("M2MB", l)
                 }
             }
-            writer.close()
-            reader.close()
         } catch (_: IOException) {
             // Stream closed when process exits
+        } finally {
+            runCatching { writer?.close() }
+            runCatching { reader?.close() }
         }
     }
 
@@ -277,8 +305,19 @@ object M2mBridgeProcessManager {
 
     private fun File.readTailOrEmpty(maxChars: Int = 1200): String {
         if (!exists()) return ""
-        val content = runCatching { readText() }.getOrDefault("")
-        return if (content.length <= maxChars) content else content.takeLast(maxChars)
+        return runCatching {
+            val maxBytes = (maxChars * 4L).coerceAtLeast(4096L)
+            java.io.RandomAccessFile(this, "r").use { raf ->
+                val len = raf.length()
+                val start = (len - maxBytes).coerceAtLeast(0L)
+                val toRead = (len - start).toInt()
+                val buf = ByteArray(toRead)
+                raf.seek(start)
+                raf.readFully(buf)
+                val content = String(buf, Charsets.UTF_8)
+                if (content.length <= maxChars) content else content.takeLast(maxChars)
+            }
+        }.getOrDefault("")
     }
 
     private fun sanitize(value: String): String =
