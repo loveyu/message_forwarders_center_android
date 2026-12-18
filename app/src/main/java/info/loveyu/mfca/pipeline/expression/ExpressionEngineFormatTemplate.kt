@@ -140,16 +140,14 @@ internal fun ExpressionEngine.resolveFormatArg(
     headers: Map<String, String>,
     context: Map<String, String>
 ): Any? {
-    val stripped =
-        if (
-            arg.length >= 2 &&
-                ((arg.startsWith('"') && arg.endsWith('"')) ||
-                    (arg.startsWith('\'') && arg.endsWith('\'')))
-        ) {
-            arg.substring(1, arg.length - 1)
-        } else {
-            arg
-        }
+    if (
+        arg.length >= 2 &&
+            ((arg.startsWith('"') && arg.endsWith('"')) ||
+                (arg.startsWith('\'') && arg.endsWith('\'')))
+    ) {
+        return arg.substring(1, arg.length - 1)
+    }
+    val stripped = arg
     if (FUNC_CALL_REGEX.matches(stripped)) {
         return resolveFormatExpression(stripped, dataStr, json, headers, context)
     }

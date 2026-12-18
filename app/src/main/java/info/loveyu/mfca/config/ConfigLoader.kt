@@ -16,13 +16,14 @@ object ConfigLoader {
     fun loadConfig(yamlString: String): AppConfig {
         return try {
             // SnakeYAML Engine Load 实例持有非线程安全 BaseConstructor，每次解析新建实例
-            val data =
+            val rawData =
                 Load(loadSettings).loadFromString(yamlString) as? Map<String, Any>
                     ?: throw IllegalArgumentException("Invalid YAML format")
 
-            SchemaProcessor.process(AppConfigSchema.schema, data) { warning ->
-                LogManager.logWarn("ConfigSchema", warning.toString())
-            }
+            val data =
+                SchemaProcessor.process(AppConfigSchema.schema, rawData) { warning ->
+                    LogManager.logWarn("ConfigSchema", warning.toString())
+                }
 
             AppConfig(
                 version = data["version"] as? String ?: "",

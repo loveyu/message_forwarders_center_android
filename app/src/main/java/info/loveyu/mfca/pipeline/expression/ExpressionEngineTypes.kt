@@ -186,7 +186,8 @@ data class ParsedFilter(
     val value: String? = null,
     val left: ParsedFilter? = null,
     val right: ParsedFilter? = null,
-    val args: List<String>? = null
+    val args: List<String>? = null,
+    val argIsLiteral: List<Boolean>? = null,
 )
 
 data class PathPart(

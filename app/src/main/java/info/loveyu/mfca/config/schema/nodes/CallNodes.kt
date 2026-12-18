@@ -49,6 +49,7 @@ object CallNodes {
                 int("maxAttempts") {
                     description = "Maximum number of attempts"
                     default = 3
+                    min = 1
                 }
                 duration("interval") {
                     description = "Delay between retries"

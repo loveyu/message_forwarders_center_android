@@ -36,6 +36,7 @@ object OutputNodes {
                     int("maxAttempts") {
                         description = "Maximum delivery attempts"
                         default = 1
+                        min = 1
                     }
                     duration("interval") {
                         description = "Interval between retry attempts"

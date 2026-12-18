@@ -24,6 +24,7 @@ internal fun applyTransform(
         null
     }
 
+    var currentJson = json
     if (transform.extract != null) {
         val context = buildRuleContext(ruleName, inputMessage)
         val extracted = expressionEngine.evaluateExtractExpression(
@@ -31,6 +32,11 @@ internal fun applyTransform(
         )
         if (extracted != null) {
             currentData = extracted
+            currentJson = try {
+                JSONObject(String(currentData))
+            } catch (_: Exception) {
+                null
+            }
         } else {
             return null
         }
@@ -58,7 +64,7 @@ internal fun applyTransform(
                 "unix" to System.currentTimeMillis().toString(),
                 "receivedAt" to (inputMessage.headers["X-ReceivedAt"] ?: System.currentTimeMillis().toString())
             )
-        return expressionEngine.evaluateFormatTemplate(template, currentData, json, inputMessage.headers, context)
+        return expressionEngine.evaluateFormatTemplate(template, currentData, currentJson, inputMessage.headers, context)
     }
 
     return currentData

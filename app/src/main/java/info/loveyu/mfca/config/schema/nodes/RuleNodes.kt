@@ -33,8 +33,8 @@ object RuleNodes {
                     string("extract") {
                         description = "GJSON path or '\$raw', e.g. 'data.temperature'"
                     }
-                    string("format") {
-                        description = "Template string, e.g. '{data.title}: {data.message}'"
+                    any("format") {
+                        description = "Template string (e.g. '{data.title}: {data.message}') or structured format step list"
                     }
                     stringList("formatSteps") {
                         description = "Structured format steps (mutually exclusive with format)"

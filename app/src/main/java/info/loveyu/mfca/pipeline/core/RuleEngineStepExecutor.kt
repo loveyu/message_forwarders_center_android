@@ -107,6 +107,8 @@ private suspend inline fun RuleEngine.runPipelineLoop(
                 }
                 currentHeaders = newHeaders
                 collector?.recordCallSuccess(transform.call.size, dataChanged, headersChanged, currentData)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LogManager.logWarn("RULE", "Rule [${rule.name}] call steps failed: ${e.message}")
                 collector?.recordCallError(transform.call.size, e)
@@ -150,6 +152,8 @@ private suspend inline fun RuleEngine.runPipelineLoop(
                 } else {
                     collector?.recordEnrich(transform.enrich, false)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] failed: ${e.message}")
                 collector?.recordEnrich(transform.enrich, false, error = e.message ?: e::class.java.simpleName)

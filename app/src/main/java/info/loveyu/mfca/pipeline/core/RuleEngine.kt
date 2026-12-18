@@ -104,12 +104,14 @@ class RuleEngine(
         val expressions = mutableListOf<String>()
         config.rules.forEach { rule ->
             rule.pipeline.forEach { step ->
-                step.transform?.extract?.let { expressions.add(it) }
                 step.transform?.filter?.let { expressions.add(it) }
             }
         }
+        config.deadLetter.pipeline.forEach { step ->
+            step.transform?.filter?.let { expressions.add(it) }
+        }
         expressionEngine.precompileExpressions(expressions)
-        LogManager.logDebug("RULE", "Precompiled ${expressions.size} expressions")
+        LogManager.logDebug("RULE", "Precompiled ${expressions.size} filter expressions")
     }
 
     fun process(inputMessage: InputMessage) {
@@ -130,10 +132,19 @@ class RuleEngine(
 
         matchingRules.forEachIndexed { ruleIndex, rule ->
             val collector = traceSession?.let { RuleLiveTraceCollector(it, ruleIndex, rule.name) }
+            if (context != null && (!rule.whenCondition.isNullOrBlank() || !rule.deny.isNullOrBlank())) {
+                if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(context, rule.whenCondition, rule.deny)) {
+                    LogManager.logDebug("RULE", "Rule [${rule.name}] skipped by when/deny condition")
+                    collector?.finishRule()
+                    return@forEachIndexed
+                }
+            }
             scope.launch {
                 try {
                     executeRulePipeline(rule, inputMessage, collector)
                     collector?.finishRule()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LogManager.logError("RULE", "Error processing rule ${rule.name}: ${e.message}")
                     collector?.finishRule(e.message ?: e::class.java.simpleName)
@@ -147,6 +158,12 @@ class RuleEngine(
         val matchingRules = inputRulesMap[inputMessage.source] ?: return
 
         matchingRules.forEach { rule ->
+            if (context != null && (!rule.whenCondition.isNullOrBlank() || !rule.deny.isNullOrBlank())) {
+                if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(context, rule.whenCondition, rule.deny)) {
+                    LogManager.logDebug("RULE", "Rule [${rule.name}] skipped by when/deny condition")
+                    return@forEach
+                }
+            }
             try {
                 executeRulePipelineSync(rule, inputMessage, collector = null)
             } catch (e: Exception) {
@@ -189,12 +206,27 @@ class RuleEngine(
 
     private fun handleError(rule: RuleConfig, inputMessage: InputMessage, error: Exception) {
         rule.onError?.forEach { step ->
+            var effectiveData = inputMessage.data
+            if (step.transform != null) {
+                val transformed =
+                    applyTransform(
+                        transform = step.transform,
+                        data = effectiveData,
+                        preParsedJson = null,
+                        inputMessage = inputMessage,
+                        expressionEngine = expressionEngine,
+                        ruleName = rule.name,
+                    )
+                if (transformed != null) {
+                    effectiveData = transformed
+                }
+            }
             step.to.forEach { outputName ->
                 val output = OutputManager.getOutput(outputName)
                 if (output != null) {
                     val item =
                         info.loveyu.mfca.queue.QueueItem(
-                            data = inputMessage.data,
+                            data = effectiveData,
                             metadata =
                                 mapOf(
                                     "rule" to rule.name,
@@ -229,5 +261,15 @@ class RuleEngine(
         scope.cancel()
         workerPool.close()
         expressionEngine.shutdown()
+        enrichers.values.forEach { enricher ->
+            when (enricher) {
+                is GotifyIconEnricher -> enricher.shutdown()
+                is IconUploadEnricher -> enricher.shutdown()
+            }
+        }
+        runCatching {
+            callHttpClient.dispatcher.executorService.shutdown()
+            callHttpClient.connectionPool.evictAll()
+        }
     }
 }

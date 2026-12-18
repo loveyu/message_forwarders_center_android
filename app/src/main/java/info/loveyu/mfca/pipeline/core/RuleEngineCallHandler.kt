@@ -55,6 +55,8 @@ internal class RuleEngineCallHandler(
                         }
                     }
                     LogManager.logDebug("RULE", "Rule [$ruleName] call [$varName = $callExpr] -> OK")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LogManager.logWarn("RULE", "Rule [$ruleName] call [$varName = $callExpr] failed: ${e.message}")
                     callVars[varName] = null
@@ -101,6 +103,8 @@ internal class RuleEngineCallHandler(
                         }
                     }
                     LogManager.logDebug("RULE", "Rule [$ruleName] call [$varName = $callExpr] -> OK")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LogManager.logWarn("RULE", "Rule [$ruleName] call [$varName = $callExpr] failed: ${e.message}")
                     callVars[varName] = null
@@ -163,15 +167,17 @@ internal class RuleEngineCallHandler(
         callVars: Map<String, Any?>,
         ruleName: String
     ): Any? {
-        val maxAttempts = config.retry?.maxAttempts ?: 1
+        val maxAttempts = (config.retry?.maxAttempts ?: 1).coerceAtLeast(1)
         var lastException: Exception? = null
         repeat(maxAttempts) { attempt ->
             try {
                 return doHttpCall(config, args, data, headers, context, callVars)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastException = e
                 if (attempt < maxAttempts - 1) {
-                    val interval = config.retry?.interval?.millis ?: 1000L
+                    val interval = (config.retry?.interval?.millis ?: 1000L).coerceAtLeast(100L)
                     LogManager.logDebug("RULE", "Rule [$ruleName] call [${config.name}] retry ${attempt + 1}/$maxAttempts after ${interval}ms")
                     delay(interval)
                 }
@@ -245,7 +251,29 @@ internal class RuleEngineCallHandler(
 
         client.newCall(requestBuilder.build()).execute().use { response ->
             val responseCode = response.code
-            val responseBody = response.body?.string() ?: ""
+            val maxBodyBytes = 4L * 1024L * 1024L // 4MB 上限防 OOM
+            val responseBody =
+                response.body?.let { body ->
+                    val contentLength = body.contentLength()
+                    if (contentLength > maxBodyBytes) {
+                        throw java.io.IOException("Call response too large: $contentLength bytes (max $maxBodyBytes)")
+                    }
+                    val baos = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0L
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            total += n
+                            if (total > maxBodyBytes) {
+                                throw java.io.IOException("Call response exceeded $maxBodyBytes bytes")
+                            }
+                            baos.write(buf, 0, n)
+                        }
+                    }
+                    baos.toByteArray().toString(Charsets.UTF_8)
+                } ?: ""
             val responseHeaders =
                 response.headers.names().associate { name ->
                     name to (response.headers[name] ?: "")
@@ -255,6 +283,9 @@ internal class RuleEngineCallHandler(
                     "RULE",
                     "Call [${config.name}] ${config.method} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url)} -> $responseCode, bodyLen=${responseBody.length}"
                 )
+            }
+            if (responseCode >= 500 || responseCode == 408 || responseCode == 429) {
+                throw java.io.IOException("Call [${config.name}] HTTP $responseCode")
             }
             return evaluateResponseTemplate(config.response, responseBody, responseHeaders, responseCode, data, headers, context, args, callVars)
         }

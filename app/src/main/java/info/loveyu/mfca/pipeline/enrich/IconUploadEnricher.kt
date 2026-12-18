@@ -39,8 +39,13 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
             .build()
 
     private val memoryCache = ConcurrentHashMap<String, String>()
-    private val md5Locks = ConcurrentHashMap<String, ReentrantLock>()
-    private val dbHelper by lazy { context?.let { IconUploadCacheDbHelper(it.applicationContext) } }
+    // 固定条纹锁替代动态 map.remove，彻底消除解锁移除后新旧双锁并发竞态
+    private val stripedLocks = Array(64) { ReentrantLock() }
+    private val dbHelperLazy = lazy { context?.let { IconUploadCacheDbHelper(it.applicationContext) } }
+    private val dbHelper get() = dbHelperLazy.value
+
+    private fun lockFor(key: String): ReentrantLock =
+        stripedLocks[(key.hashCode() and Int.MAX_VALUE) % stripedLocks.size]
 
     override suspend fun enrich(json: JSONObject, parameter: String): JSONObject? {
         if (json.optString("iconUrl", "").isNotBlank()) {
@@ -74,12 +79,12 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
     ): String? {
         memoryCache[iconMd5]?.let { return it }
 
-        val lock = md5Locks.computeIfAbsent(iconMd5) { ReentrantLock() }
+        val lock = lockFor(iconMd5)
         lock.lock()
         try {
             memoryCache[iconMd5]?.let { return it }
             dbHelper?.get(iconMd5)?.let {
-                memoryCache[iconMd5] = it
+                cacheMemoryOnly(iconMd5, it)
                 return it
             }
 
@@ -101,7 +106,6 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
             return null
         } finally {
             lock.unlock()
-            md5Locks.remove(iconMd5, lock)
         }
     }
 
@@ -178,14 +182,32 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         }
     }
 
-    private fun cacheUrl(md5: String, url: String) {
+    private fun cacheMemoryOnly(md5: String, url: String) {
+        if (memoryCache.size >= 1000) {
+            memoryCache.clear()
+        }
         memoryCache[md5] = url
+    }
+
+    private fun cacheUrl(md5: String, url: String) {
+        cacheMemoryOnly(md5, url)
         dbHelper?.put(md5, url)
     }
 
     fun clearCache() {
         memoryCache.clear()
         dbHelper?.clear()
+    }
+
+    /** 释放 OkHttpClient 与 SQLite 连接（供 RuleEngine.shutdown 调用）。 */
+    fun shutdown() {
+        runCatching {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+        if (dbHelperLazy.isInitialized()) {
+            runCatching { dbHelper?.close() }
+        }
     }
 
     private fun buildUrl(base: String, endpoint: String): String =
@@ -206,6 +228,11 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
 private class IconUploadCacheDbHelper(context: Context) :
     SQLiteOpenHelper(context, "icon_upload_url_cache.db", null, 1) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -216,6 +243,7 @@ private class IconUploadCacheDbHelper(context: Context) :
             )
             """.trimIndent(),
         )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_icon_url_cache_updated ON icon_url_cache(updatedAt DESC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -236,7 +264,14 @@ private class IconUploadCacheDbHelper(context: Context) :
                 put("url", url)
                 put("updatedAt", System.currentTimeMillis())
             }
-        writableDatabase.insertWithOnConflict("icon_url_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        val db = writableDatabase
+        db.insertWithOnConflict("icon_url_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        // 控制 SQLite 缓存表最大 5000 条，避免长期运行无限增长
+        db.delete(
+            "icon_url_cache",
+            "md5 NOT IN (SELECT md5 FROM icon_url_cache ORDER BY updatedAt DESC LIMIT 5000)",
+            null,
+        )
     }
 
     fun clear() {

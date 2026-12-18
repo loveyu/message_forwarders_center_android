@@ -381,7 +381,7 @@ internal fun parsePipeline(pipeline: Any?): List<PipelineStep> {
         (step as? Map<String, Any>)?.let { map ->
             PipelineStep(
                 transform = parseTransform(map["transform"]),
-                to = (map["to"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                to = parseStringOrList(map["to"]),
             )
         }
     }
@@ -391,7 +391,13 @@ internal fun parseTransform(transform: Any?): TransformConfig? {
     if (transform == null) return null
     val map = transform as Map<String, Any>
     val rawFormat = map["format"]
-    val formatSteps = if (rawFormat is List<*>) parseFormatSteps(rawFormat) else null
+    val rawFormatSteps = map["formatSteps"]
+    val formatSteps =
+        when {
+            rawFormat is List<*> -> parseFormatSteps(rawFormat)
+            rawFormatSteps is List<*> -> parseFormatSteps(rawFormatSteps)
+            else -> null
+        }
     val formatStr = if (rawFormat is String) rawFormat else null
     val callSteps = parseCallSteps(map["call"])
     return TransformConfig(

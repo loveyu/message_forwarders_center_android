@@ -46,7 +46,7 @@ internal object InputConfigParser {
                 HttpInputConfig(
                     name = map["name"] as? String ?: return@mapNotNull null,
                     dsn = map["dsn"] as? String ?: return@mapNotNull null,
-                    paths = (map["paths"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                    paths = parseStringOrList(map["paths"]),
                     linkId = map["linkId"] as? String,
                     whenCondition = map["when"] as? String,
                     deny = map["deny"] as? String,
@@ -67,8 +67,8 @@ internal object InputConfigParser {
                     linkIds = linkIds,
                     role = parseLinkRole(map["role"] as? String),
                     topic = map["topic"] as? String,
-                    topics = (map["topics"] as? List<*>)?.mapNotNull { it as? String },
-                    excludeTopics = (map["excludeTopics"] as? List<*>)?.mapNotNull { it as? String },
+                    topics = map["topics"]?.let { parseStringOrList(it) },
+                    excludeTopics = map["excludeTopics"]?.let { parseStringOrList(it) },
                     qos = (map["qos"] as? Number)?.toInt(),
                     replay = parseReplay(map["replay"]),
                     whenCondition = map["when"] as? String,
@@ -95,8 +95,7 @@ internal object InputConfigParser {
                     enabled = map["enabled"] as? Boolean ?: true,
                     insecure = map["insecure"] as? Boolean ?: false,
                     accessControlMode = parseM2mAccessControlMode(map["accessControlMode"] as? String),
-                    packages = (map["packages"] as? List<*>)?.mapNotNull { it as? String }
-                        ?: emptyList(),
+                    packages = parseStringOrList(map["packages"]),
                 )
             }
         }
@@ -109,7 +108,7 @@ internal object InputConfigParser {
                 Udp2RawInputConfig(
                     name = map["name"] as? String ?: return@mapNotNull null,
                     dsn = map["dsn"] as? String,
-                    args = (map["args"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                    args = parseStringOrList(map["args"]),
                     enabled = map["enabled"] as? Boolean ?: true,
                     whenCondition = map["when"] as? String,
                     deny = map["deny"] as? String,

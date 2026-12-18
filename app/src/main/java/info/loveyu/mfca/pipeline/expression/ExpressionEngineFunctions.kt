@@ -9,6 +9,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+private val sharedSecureRandom = SecureRandom()
+private const val MAX_RAND_STR_LEN = 4096
+private const val MAX_GZIP_DECODE_BYTES = 10 * 1024 * 1024 // 10MB
+
 internal fun ExpressionEngine.registerBuiltinFunctions() {
     builtinFunctions["contains"] = BuiltinFunction("contains", 2) { args ->
         val str = args.getOrNull(0)?.toString() ?: ""
@@ -162,17 +166,15 @@ internal fun ExpressionEngine.registerBuiltinFunctions() {
 
     builtinFunctions["uuidv7"] = BuiltinFunction("uuidv7", 0) { _ ->
         val ms = System.currentTimeMillis()
-        val rng = SecureRandom()
-        val hi = (ms shl 16) or (7L shl 12) or (rng.nextLong() and 0x0FFFL)
-        val lo = (rng.nextLong() and 0x3FFFFFFFFFFFFFFFL) or (2L shl 62)
+        val hi = (ms shl 16) or (7L shl 12) or (sharedSecureRandom.nextLong() and 0x0FFFL)
+        val lo = (sharedSecureRandom.nextLong() and 0x3FFFFFFFFFFFFFFFL) or (2L shl 62)
         UUID(hi, lo).toString()
     }
 
     builtinFunctions["randStr"] = BuiltinFunction("randStr", 1) { args ->
-        val n = (args.getOrNull(0) as? Number)?.toInt()?.coerceAtLeast(0) ?: 16
+        val n = (args.getOrNull(0) as? Number)?.toInt()?.coerceIn(0, MAX_RAND_STR_LEN) ?: 16
         val charset = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        val rng = SecureRandom()
-        (1..n).map { charset[rng.nextInt(charset.length)] }.joinToString("")
+        (1..n).map { charset[sharedSecureRandom.nextInt(charset.length)] }.joinToString("")
     }
 
     builtinFunctions["localIp"] = BuiltinFunction("localIp", 0) { _ ->
@@ -421,7 +423,19 @@ internal fun ExpressionEngine.registerBuiltinFunctions() {
             val compressed = android.util.Base64.decode(str, android.util.Base64.NO_WRAP)
             java.io.ByteArrayInputStream(compressed).use { bis ->
                 java.util.zip.GZIPInputStream(bis).use { gzip ->
-                    gzip.readBytes().toString(Charsets.UTF_8)
+                    val bos = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = gzip.read(buf)
+                        if (n == -1) break
+                        total += n
+                        if (total > MAX_GZIP_DECODE_BYTES) {
+                            throw java.io.IOException("gzDecode exceeded max size $MAX_GZIP_DECODE_BYTES bytes")
+                        }
+                        bos.write(buf, 0, n)
+                    }
+                    bos.toByteArray().toString(Charsets.UTF_8)
                 }
             }
         } catch (e: Exception) {

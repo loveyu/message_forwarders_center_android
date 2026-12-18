@@ -36,6 +36,10 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
 
     // 内存缓存: linkId -> (appid -> iconUrl)
     private val appIconCache = ConcurrentHashMap<String, Pair<Long, Map<Int, String>>>()
+    private val fetchLocks = Array(16) { java.util.concurrent.locks.ReentrantLock() }
+
+    private fun lockFor(key: String): java.util.concurrent.locks.ReentrantLock =
+        fetchLocks[(key.hashCode() and Int.MAX_VALUE) % fetchLocks.size]
 
     companion object {
         private const val CACHE_TTL_MS = 24 * 60 * 60 * 1000L // 24 hours
@@ -91,29 +95,46 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
         val apiConfig = resolveApiConfig(parameter) ?: return null
 
         return try {
-            val result = withContext(Dispatchers.IO) {
-                val url = "${apiConfig.baseUrl}/application"
-                val request = Request.Builder()
-                    .url(url)
-                    .addHeader("X-Gotify-Key", apiConfig.token)
-                    .get()
-                    .build()
+            withContext(Dispatchers.IO) {
+                val lock = lockFor(parameter)
+                lock.lock()
+                try {
+                    // 锁内双重检查缓存，防止并发击穿 /application 接口
+                    appIconCache[parameter]?.let { (cachedAt, iconMap) ->
+                        if (System.currentTimeMillis() - cachedAt < CACHE_TTL_MS) {
+                            return@withContext iconMap
+                        }
+                    }
+                    val url = "${apiConfig.baseUrl}/application"
+                    val request = Request.Builder()
+                        .url(url)
+                        .addHeader("X-Gotify-Key", apiConfig.token)
+                        .get()
+                        .build()
 
-                val response = client.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    LogManager.logWarn("ENRICH", "Gotify API returned ${response.code} for $url")
-                    return@withContext null
+                    val parsed =
+                        client.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) {
+                                LogManager.logWarn(
+                                    "ENRICH",
+                                    "Gotify API returned ${response.code} for ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url)}",
+                                )
+                                return@use null
+                            }
+                            val body = response.body?.string() ?: return@use null
+                            parseAppList(apiConfig.baseUrl, body)
+                        }
+                    if (parsed != null) {
+                        appIconCache[parameter] = System.currentTimeMillis() to parsed
+                        LogManager.logDebug("ENRICH", "Cached ${parsed.size} app icons for parameter=$parameter")
+                    }
+                    parsed
+                } finally {
+                    lock.unlock()
                 }
-
-                val body = response.body?.string() ?: return@withContext null
-                parseAppList(apiConfig.baseUrl, body)
             }
-
-            if (result != null) {
-                appIconCache[parameter] = System.currentTimeMillis() to result
-                LogManager.logDebug("ENRICH", "Cached ${result.size} app icons for parameter=$parameter")
-            }
-            result
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             LogManager.logWarn("ENRICH", "Failed to fetch Gotify apps: ${e.message}")
             null
@@ -150,9 +171,9 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
      * 解析 Gotify 应用列表 API 响应
      * 响应格式: [{"id":5, "image":"image/image.jpeg", "name":"MyApp", ...}, ...]
      */
-    private fun parseAppList(baseUrl: String, responseBody: String): Map<Int, String> {
+    private fun parseAppList(baseUrl: String, responseBody: String): Map<Int, String>? {
         val iconMap = mutableMapOf<Int, String>()
-        try {
+        return try {
             val apps = org.json.JSONArray(responseBody)
             for (i in 0 until apps.length()) {
                 val app = apps.getJSONObject(i)
@@ -162,10 +183,12 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
                     iconMap[id] = "$baseUrl/$image"
                 }
             }
+            iconMap
         } catch (e: Exception) {
             LogManager.logWarn("ENRICH", "Failed to parse Gotify app list: ${e.message}")
+            // 解析异常返回 null，禁止把空结果缓存 24 小时
+            null
         }
-        return iconMap
     }
 
     /**
@@ -174,5 +197,13 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
     fun clearCache() {
         appIconCache.clear()
         LogManager.logDebug("ENRICH", "GotifyIconEnricher cache cleared")
+    }
+
+    /** 释放 OkHttpClient 资源（供 RuleEngine.shutdown 调用）。 */
+    fun shutdown() {
+        runCatching {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
     }
 }

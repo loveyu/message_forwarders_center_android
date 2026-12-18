@@ -10,13 +10,18 @@ internal fun ExpressionEngine.evaluateDecodePipeline(expression: String, data: B
     if (steps.isEmpty()) return data
 
     var current: Any? = String(data, Charsets.UTF_8)
+    val debugEnabled = LogManager.isDebugEnabled()
 
-    LogManager.logDebug("RULE", "decode pipeline [$expression] start, input type=${current?.javaClass?.simpleName}, len=${(current as? String)?.length ?: -1}")
+    if (debugEnabled) {
+        LogManager.logDebug("RULE", "decode pipeline [$expression] start, input type=${current?.javaClass?.simpleName}, len=${(current as? String)?.length ?: -1}")
+    }
 
     for ((index, step) in steps.withIndex()) {
-        val inputType = current?.javaClass?.simpleName ?: "null"
-        val inputPreview = truncateForLog(current)
-        LogManager.logDebug("RULE", "decode pipeline step [$index/$${steps.size - 1}] func=$step, input type=$inputType, value=$inputPreview")
+        if (debugEnabled) {
+            val inputType = current?.javaClass?.simpleName ?: "null"
+            val inputPreview = truncateForLog(current)
+            LogManager.logDebug("RULE", "decode pipeline step [$index/$${steps.size - 1}] func=$step, input type=$inputType, value=$inputPreview")
+        }
 
         val result = callDecodeFunction(step, current)
         if (result == null) {
@@ -25,9 +30,11 @@ internal fun ExpressionEngine.evaluateDecodePipeline(expression: String, data: B
         }
         current = result
 
-        val outputType = current?.javaClass?.simpleName ?: "null"
-        val outputPreview = truncateForLog(current)
-        LogManager.logDebug("RULE", "decode pipeline step [$step] result type=$outputType, value=$outputPreview")
+        if (debugEnabled) {
+            val outputType = current?.javaClass?.simpleName ?: "null"
+            val outputPreview = truncateForLog(current)
+            LogManager.logDebug("RULE", "decode pipeline step [$step] result type=$outputType, value=$outputPreview")
+        }
     }
 
     val finalResult = when (current) {
@@ -39,7 +46,9 @@ internal fun ExpressionEngine.evaluateDecodePipeline(expression: String, data: B
         else -> current?.toString()?.toByteArray() ?: return null
     }
 
-    LogManager.logDebug("RULE", "decode pipeline [$expression] complete, output type=${current?.javaClass?.simpleName}, outputLen=${finalResult.size}")
+    if (debugEnabled) {
+        LogManager.logDebug("RULE", "decode pipeline [$expression] complete, output type=${current?.javaClass?.simpleName}, outputLen=${finalResult.size}")
+    }
     return finalResult
 }
 

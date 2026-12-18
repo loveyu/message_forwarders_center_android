@@ -7,6 +7,7 @@ class ExpressionEngine {
     internal val builtinFunctions = ConcurrentHashMap<String, BuiltinFunction>()
     internal val rawDataFunctions = ConcurrentHashMap<String, RawDataFunction>()
     internal val compiledFilters = ConcurrentHashMap<String, CompiledFilter>()
+    internal val maxCompiledFilters = 512
     var deviceIdValue: String = ""
     internal var clipboardUpdateBeforeFn: ((String) -> Long)? = null
 

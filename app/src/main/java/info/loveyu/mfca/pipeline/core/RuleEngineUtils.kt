@@ -75,14 +75,41 @@ internal fun isJson(data: ByteArray): Boolean {
 
 internal fun isText(data: ByteArray): Boolean {
     if (data.isEmpty()) return true
+    val sampleLen = data.size.coerceAtMost(512)
+    // 含 NUL 字节直接视为二进制
+    for (i in 0 until sampleLen) {
+        if (data[i].toInt() == 0) return false
+    }
+    // 使用严格 UTF-8 解码校验（支持中文等多字节 UTF-8 文本，同时避开截断末尾残缺多字节序列）
+    val decoder =
+        Charsets.UTF_8
+            .newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+    val endIdx =
+        if (sampleLen < data.size) {
+            // 回退掉末尾可能被截断的 UTF-8 续字节
+            var idx = sampleLen
+            while (idx > 0 && (data[idx - 1].toInt() and 0xC0) == 0x80) idx--
+            if (idx > 0 && (data[idx - 1].toInt() and 0x80) != 0) idx - 1 else idx
+        } else {
+            sampleLen
+        }
+    if (endIdx <= 0) return true
+    val text =
+        try {
+            decoder.decode(java.nio.ByteBuffer.wrap(data, 0, endIdx)).toString()
+        } catch (_: Exception) {
+            return false
+        }
+    if (text.isEmpty()) return true
     var printable = 0
-    for (b in data.take(100)) {
-        val byte = b.toInt() and 0xFF
-        if (byte in 32..126 || byte in 9..10 || byte == 13) {
+    for (ch in text) {
+        if (ch == '\t' || ch == '\n' || ch == '\r' || !Character.isISOControl(ch)) {
             printable++
         }
     }
-    return printable > (data.size.coerceAtMost(100)) * 0.85
+    return printable > text.length * 0.85
 }
 
 internal fun resolveCallArgs(

@@ -18,12 +18,49 @@ internal fun tokenize(expr: String): List<FilterToken> {
                 i++
             }
             c == '"' || c == '\'' -> {
-                val end = expr.indexOf(c, i + 1)
-                if (end > i) {
-                    tokens.add(FilterToken(FilterTokenType.STRING, expr.substring(i + 1, end)))
-                    i = end + 1
+                val sb = StringBuilder()
+                var j = i + 1
+                var closed = false
+                while (j < expr.length) {
+                    val ch = expr[j]
+                    if (ch == '\\' && j + 1 < expr.length) {
+                        val next = expr[j + 1]
+                        when (next) {
+                            '"', '\'', '\\' -> {
+                                sb.append(next)
+                                j += 2
+                            }
+                            'n' -> {
+                                sb.append('\n')
+                                j += 2
+                            }
+                            'r' -> {
+                                sb.append('\r')
+                                j += 2
+                            }
+                            't' -> {
+                                sb.append('\t')
+                                j += 2
+                            }
+                            else -> {
+                                sb.append(ch)
+                                j++
+                            }
+                        }
+                    } else if (ch == c) {
+                        closed = true
+                        j++
+                        break
+                    } else {
+                        sb.append(ch)
+                        j++
+                    }
+                }
+                if (closed) {
+                    tokens.add(FilterToken(FilterTokenType.STRING, sb.toString()))
+                    i = j
                 } else {
-                    i++
+                    throw IllegalArgumentException("Unterminated string literal in filter expression")
                 }
             }
             expr.substring(i).startsWith(">=") -> {
@@ -41,6 +78,10 @@ internal fun tokenize(expr: String): List<FilterToken> {
             expr.substring(i).startsWith("!=") -> {
                 tokens.add(FilterToken(FilterTokenType.OPERATOR, "!="))
                 i += 2
+            }
+            c == '!' -> {
+                tokens.add(FilterToken(FilterTokenType.NOT, "!"))
+                i++
             }
             c == '>' || c == '<' -> {
                 tokens.add(FilterToken(FilterTokenType.OPERATOR, c.toString()))

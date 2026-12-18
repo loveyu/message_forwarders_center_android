@@ -1,18 +1,27 @@
 package info.loveyu.mfca.pipeline.expression
 
+private const val MAX_PARSE_DEPTH = 64
+
 internal fun parseExpression(tokens: List<FilterToken>): ParsedFilter {
     if (tokens.isEmpty()) return ParsedFilter(ParsedNodeType.CONSTANT, true)
 
-    val result = parseOr(tokens, mutableListOf())
+    val result = parseOr(tokens, mutableListOf(), 0)
     return result.first
 }
 
-internal fun parseOr(tokens: List<FilterToken>, accumulated: MutableList<FilterToken>): Pair<ParsedFilter, List<FilterToken>> {
-    var (left, remaining) = parseAnd(tokens, accumulated)
+internal fun parseOr(
+    tokens: List<FilterToken>,
+    accumulated: MutableList<FilterToken>,
+    depth: Int = 0,
+): Pair<ParsedFilter, List<FilterToken>> {
+    if (depth > MAX_PARSE_DEPTH) {
+        throw IllegalArgumentException("Filter expression nesting depth exceeds $MAX_PARSE_DEPTH")
+    }
+    var (left, remaining) = parseAnd(tokens, accumulated, depth + 1)
 
     while (remaining.isNotEmpty() && remaining.first().type == FilterTokenType.LOGICAL && remaining.first().value == "||") {
         remaining = remaining.drop(1)
-        val (right, newRemaining) = parseAnd(remaining, mutableListOf())
+        val (right, newRemaining) = parseAnd(remaining, mutableListOf(), depth + 1)
         left = ParsedFilter(type = ParsedNodeType.OR, left = left, right = right)
         remaining = newRemaining
     }
@@ -20,12 +29,19 @@ internal fun parseOr(tokens: List<FilterToken>, accumulated: MutableList<FilterT
     return Pair(left, remaining)
 }
 
-internal fun parseAnd(tokens: List<FilterToken>, accumulated: MutableList<FilterToken>): Pair<ParsedFilter, List<FilterToken>> {
-    var (left, remaining) = parsePrimary(tokens, accumulated)
+internal fun parseAnd(
+    tokens: List<FilterToken>,
+    accumulated: MutableList<FilterToken>,
+    depth: Int = 0,
+): Pair<ParsedFilter, List<FilterToken>> {
+    if (depth > MAX_PARSE_DEPTH) {
+        throw IllegalArgumentException("Filter expression nesting depth exceeds $MAX_PARSE_DEPTH")
+    }
+    var (left, remaining) = parsePrimary(tokens, accumulated, depth + 1)
 
     while (remaining.isNotEmpty() && remaining.first().type == FilterTokenType.LOGICAL && remaining.first().value == "&&") {
         remaining = remaining.drop(1)
-        val (right, newRemaining) = parsePrimary(remaining, mutableListOf())
+        val (right, newRemaining) = parsePrimary(remaining, mutableListOf(), depth + 1)
         left = ParsedFilter(type = ParsedNodeType.AND, left = left, right = right)
         remaining = newRemaining
     }
@@ -33,7 +49,14 @@ internal fun parseAnd(tokens: List<FilterToken>, accumulated: MutableList<Filter
     return Pair(left, remaining)
 }
 
-internal fun parsePrimary(tokens: List<FilterToken>, accumulated: MutableList<FilterToken>): Pair<ParsedFilter, List<FilterToken>> {
+internal fun parsePrimary(
+    tokens: List<FilterToken>,
+    accumulated: MutableList<FilterToken>,
+    depth: Int = 0,
+): Pair<ParsedFilter, List<FilterToken>> {
+    if (depth > MAX_PARSE_DEPTH) {
+        throw IllegalArgumentException("Filter expression nesting depth exceeds $MAX_PARSE_DEPTH")
+    }
     if (tokens.isEmpty()) return Pair(ParsedFilter(ParsedNodeType.CONSTANT, true), emptyList())
 
     val token = tokens.first()
@@ -41,15 +64,15 @@ internal fun parsePrimary(tokens: List<FilterToken>, accumulated: MutableList<Fi
 
     return when {
         token.type == FilterTokenType.PAREN && token.value == "(" -> {
-            val (expr, rest) = parseOr(remaining, mutableListOf())
+            val (expr, rest) = parseOr(remaining, mutableListOf(), depth + 1)
             if (rest.isNotEmpty() && rest.first().type == FilterTokenType.PAREN && rest.first().value == ")") {
                 Pair(expr, rest.drop(1))
             } else {
-                Pair(expr, remaining)
+                Pair(expr, rest)
             }
         }
         token.type == FilterTokenType.NOT -> {
-            val (operand, rest) = parsePrimary(remaining, mutableListOf())
+            val (operand, rest) = parsePrimary(remaining, mutableListOf(), depth + 1)
             Pair(ParsedFilter(ParsedNodeType.NOT, left = operand), rest)
         }
         token.type == FilterTokenType.IDENT -> {
@@ -64,7 +87,7 @@ internal fun parsePrimary(tokens: List<FilterToken>, accumulated: MutableList<Fi
         token.type == FilterTokenType.BOOLEAN -> {
             Pair(ParsedFilter(ParsedNodeType.CONSTANT, token.value.toBoolean()), remaining)
         }
-        else -> Pair(ParsedFilter(ParsedNodeType.CONSTANT, true), remaining)
+        else -> Pair(ParsedFilter(ParsedNodeType.CONSTANT, false), remaining)
     }
 }
 
@@ -78,21 +101,14 @@ internal fun parseComparison(path: String, tokens: List<FilterToken>): Pair<Pars
         val remaining = tokens.drop(1)
         if (remaining.isNotEmpty()) {
             val value = remaining.first()
-            val valueStr = when (value.type) {
-                FilterTokenType.STRING -> value.value
-                FilterTokenType.NUMBER -> value.value
-                FilterTokenType.BOOLEAN -> value.value
-                FilterTokenType.IDENT -> value.value
-                else -> value.value
-            }
             return Pair(
                 ParsedFilter(
                     ParsedNodeType.COMPARISON,
                     path = path,
                     operator = op.value,
-                    value = valueStr
+                    value = value.value,
                 ),
-                remaining.drop(1)
+                remaining.drop(1),
             )
         }
     }
@@ -119,21 +135,14 @@ internal fun parseLiteralComparison(literalValue: String, tokens: List<FilterTok
         val remaining = tokens.drop(1)
         if (remaining.isNotEmpty()) {
             val value = remaining.first()
-            val valueStr = when (value.type) {
-                FilterTokenType.STRING -> value.value
-                FilterTokenType.NUMBER -> value.value
-                FilterTokenType.BOOLEAN -> value.value
-                FilterTokenType.IDENT -> value.value
-                else -> value.value
-            }
             return Pair(
                 ParsedFilter(
                     ParsedNodeType.LITERAL_COMPARISON,
                     path = literalValue,
                     operator = op.value,
-                    value = valueStr
+                    value = value.value,
                 ),
-                remaining.drop(1)
+                remaining.drop(1),
             )
         }
     }
@@ -149,12 +158,20 @@ internal fun parseLiteralComparison(literalValue: String, tokens: List<FilterTok
 internal fun parseFunctionCall(name: String, tokens: List<FilterToken>): Pair<ParsedFilter, List<FilterToken>> {
     var remaining = tokens.drop(1)
     val args = mutableListOf<String>()
+    val argIsLiteral = mutableListOf<Boolean>()
 
     while (remaining.isNotEmpty() && !(remaining.first().type == FilterTokenType.PAREN && remaining.first().value == ")")) {
-        if (remaining.first().type == FilterTokenType.IDENT) {
-            args.add(remaining.first().value)
-        } else if (remaining.first().type == FilterTokenType.STRING || remaining.first().type == FilterTokenType.NUMBER) {
-            args.add(remaining.first().value)
+        val tok = remaining.first()
+        when (tok.type) {
+            FilterTokenType.IDENT -> {
+                args.add(tok.value)
+                argIsLiteral.add(false)
+            }
+            FilterTokenType.STRING, FilterTokenType.NUMBER, FilterTokenType.BOOLEAN -> {
+                args.add(tok.value)
+                argIsLiteral.add(true)
+            }
+            else -> Unit
         }
         remaining = remaining.drop(1)
         if (remaining.isNotEmpty() && remaining.first().type == FilterTokenType.COMMA) {
@@ -166,12 +183,27 @@ internal fun parseFunctionCall(name: String, tokens: List<FilterToken>): Pair<Pa
         remaining = remaining.drop(1)
     }
 
+    // 支持函数调用后紧跟比较运算符（例如 length(items) > 2）
+    var operator: String? = null
+    var valueStr: String? = null
+    if (remaining.isNotEmpty() && remaining.first().type == FilterTokenType.OPERATOR) {
+        val afterOp = remaining.drop(1)
+        if (afterOp.isNotEmpty()) {
+            operator = remaining.first().value
+            valueStr = afterOp.first().value
+            remaining = afterOp.drop(1)
+        }
+    }
+
     return Pair(
         ParsedFilter(
             ParsedNodeType.FUNCTION,
             path = name,
-            args = args
+            operator = operator,
+            value = valueStr,
+            args = args,
+            argIsLiteral = argIsLiteral,
         ),
-        remaining
+        remaining,
     )
 }

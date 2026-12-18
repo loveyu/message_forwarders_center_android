@@ -246,6 +246,15 @@ internal fun parsePathParts(path: String): List<PathPart> {
     while (remaining.isNotEmpty()) {
         val arrayMatch = PATH_PART_REGEX.find(remaining)
         if (arrayMatch != null) {
+            // 保留数组片段前的全部路径前缀（例如 a.b.items[0] 中的 a、b）
+            val prefix = remaining.substring(0, arrayMatch.range.first).trim('.')
+            if (prefix.isNotEmpty()) {
+                prefix.split('.').forEach { segment ->
+                    if (segment.isNotEmpty()) {
+                        parts.add(PathPart(path = segment, isArrayAccess = false))
+                    }
+                }
+            }
             val objectPath = arrayMatch.groupValues[1]
             val arrayIndex = arrayMatch.groupValues[2].toIntOrNull()
             val after = remaining.substring(arrayMatch.range.last + 1)
@@ -255,8 +264,8 @@ internal fun parsePathParts(path: String): List<PathPart> {
                     path = objectPath,
                     isArrayAccess = true,
                     arrayIndex = arrayIndex,
-                    objectPath = objectPath
-                )
+                    objectPath = objectPath,
+                ),
             )
 
             remaining = after.trimStart('.')

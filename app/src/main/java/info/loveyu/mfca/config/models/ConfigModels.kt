@@ -83,11 +83,26 @@ data class Duration(
         }
 
     private fun parseDuration(d: String): Long {
+        val trimmed = d.trim()
+        if (trimmed.isEmpty()) return 0L
+        if (trimmed == "0") return 0L
         return try {
-            val isMillis = d.endsWith("ms")
-            val numStr = if (isMillis) d.dropLast(2) else d.dropLast(1)
-            val num = numStr.toDoubleOrNull() ?: 0.0
-            val unit = if (isMillis) "ms" else d.takeLast(1)
+            val isMillis = trimmed.endsWith("ms")
+            val lastChar = trimmed.last()
+            val hasUnit = isMillis || lastChar in charArrayOf('s', 'm', 'h', 'd')
+            val numStr =
+                when {
+                    isMillis -> trimmed.dropLast(2)
+                    hasUnit -> trimmed.dropLast(1)
+                    else -> trimmed
+                }
+            val num = numStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: return 0L
+            val unit =
+                when {
+                    isMillis -> "ms"
+                    hasUnit -> lastChar.toString()
+                    else -> "s"
+                }
             when (unit) {
                 "ms" -> num.toLong()
                 "s" -> (num * 1_000).toLong()
@@ -96,8 +111,8 @@ data class Duration(
                 "d" -> (num * 86_400_000).toLong()
                 else -> (num * 1_000).toLong()
             }
-        } catch (e: Exception) {
-            5000
+        } catch (_: Exception) {
+            5000L
         }
     }
 }

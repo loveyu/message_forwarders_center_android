@@ -996,7 +996,7 @@ Data transformation to apply
 | `enrich` | string |  |  | Enrichment spec, e.g. 'gotifyIcon:linkId' |
 | `filter` | string |  |  | Filter expression, e.g. 'data.type == "alert"' |
 | `extract` | string |  |  | GJSON path or '$raw', e.g. 'data.temperature' |
-| `format` | string |  |  | Template string, e.g. '{data.title}: {data.message}' |
+| `format` | any |  |  | Template string (e.g. '{data.title}: {data.message}') or structured format step list |
 | `formatSteps` | list[string] |  |  | Structured format steps (mutually exclusive with format) |
 | `call` | any |  |  | List of call invocations: [{varName: 'callName(arg1, arg2)'}]. Executed sequentially; later entries may use vars from earlier ones. |
 | `breakOnReject` | boolean |  | `false` | Abort pipeline when filter rejects |

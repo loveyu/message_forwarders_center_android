@@ -14,10 +14,12 @@ object QueueNodes {
                 int("capacity") {
                     description = "Maximum queue capacity"
                     default = 1000
+                    min = 1
                 }
                 int("workers") {
                     description = "Number of consumer coroutines"
                     default = 1
+                    min = 1
                 }
                 enum("overflow", listOf("dropOldest", "dropNew", "block")) {
                     description = "Overflow strategy when queue is full"
@@ -54,12 +56,14 @@ object QueueNodes {
 
                 string("path") {
                     required()
+                    minLength = 1
                     description =
                         "Database path. Protocols: data:// | sdcard:// | file:// | cache://"
                 }
                 int("batchSize") {
                     description = "Messages to dequeue per tick"
                     default = 20
+                    min = 1
                 }
                 duration("retryInterval") {
                     description = "Minimum interval between retry attempts"

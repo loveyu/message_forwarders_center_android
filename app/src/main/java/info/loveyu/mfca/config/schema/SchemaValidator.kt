@@ -260,7 +260,7 @@ object SchemaValidator {
                 )
             return
         }
-        if (!DURATION_PATTERN.matches(str)) {
+        if (str != "0" && !DURATION_PATTERN.matches(str)) {
             errors +=
                 SchemaError(
                     path,

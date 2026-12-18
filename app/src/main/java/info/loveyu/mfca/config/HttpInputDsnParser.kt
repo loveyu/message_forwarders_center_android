@@ -45,8 +45,8 @@ object HttpInputDsnParser {
         val listen = uri.host ?: "0.0.0.0"
         val port = if (uri.port > 0) uri.port else 8080
 
-        // Parse userinfo for basic auth
-        val basicAuth = uri.userInfo?.let { userinfo ->
+        // 使用 rawUserInfo / rawQuery 避免 URI 与 URLDecoder 双重解码破坏含 %/:/&/= 的凭据
+        val basicAuth = uri.rawUserInfo?.let { userinfo ->
             val parts = userinfo.split(":", limit = 2)
             if (parts.size == 2) {
                 BasicAuth(
@@ -56,8 +56,7 @@ object HttpInputDsnParser {
             } else null
         }
 
-        // Parse query parameters
-        val params = parseQueryParams(uri.query)
+        val params = parseQueryParams(uri.rawQuery)
         return buildFromParams(params, listen, port, basicAuth)
     }
 
