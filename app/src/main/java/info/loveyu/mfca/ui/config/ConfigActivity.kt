@@ -20,9 +20,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +39,9 @@ import info.loveyu.mfca.util.config.ConfigDownloader
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ConfigActivity : ComponentActivity() {
 
@@ -59,12 +64,17 @@ fun ConfigScreenContent(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val preferences = remember { Preferences(context) }
 
     var configUrl by remember { mutableStateOf(preferences.configFilePath) }
     var isLoading by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
-    var backupList by remember { mutableStateOf(ConfigBackupManager.listBackups(context)) }
+    var backupList by remember { mutableStateOf<List<ConfigBackupManager.BackupInfo>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        backupList = withContext(Dispatchers.IO) { ConfigBackupManager.listBackups(context) }
+    }
 
     fun openFileWithEditor(file: File) {
         try {
@@ -84,17 +94,22 @@ fun ConfigScreenContent(
     }
 
     fun openCurrentConfigInEditor() {
-        val currentConfig = preferences.loadFullConfig()
-        if (currentConfig.isNullOrBlank()) {
-            Toast.makeText(context, R.string.config_not_found, Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            val tempFile = File(context.getExternalFilesDir(null) ?: context.cacheDir, "current_config.yaml")
-            tempFile.writeText(currentConfig)
-            openFileWithEditor(tempFile)
-        } catch (e: Exception) {
-            Toast.makeText(context, "无法打开文件: ${e.message}", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val currentConfig = withContext(Dispatchers.IO) { preferences.loadFullConfig() }
+            if (currentConfig.isNullOrBlank()) {
+                Toast.makeText(context, R.string.config_not_found, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tempFile = File(context.getExternalFilesDir(null) ?: context.cacheDir, "current_config.yaml")
+                    tempFile.writeText(currentConfig)
+                    tempFile
+                }
+            }
+            result
+                .onSuccess { openFileWithEditor(it) }
+                .onFailure { e -> Toast.makeText(context, "无法打开文件: ${e.message}", Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -115,38 +130,46 @@ fun ConfigScreenContent(
             return
         }
 
+        val targetUrl = configUrl
         isLoading = true
-        LogManager.logDebug("CONFIG", "开始下载配置: $configUrl")
+        LogManager.logDebug("CONFIG", "开始下载配置: $targetUrl")
 
-        ConfigDownloader.downloadConfig(context, configUrl, insecure = preferences.insecureConfigDownload) { result ->
-            isLoading = false
+        ConfigDownloader.downloadConfig(context, targetUrl, insecure = preferences.insecureConfigDownload) { result ->
             result.fold(
                 onSuccess = { content ->
                     LogManager.logDebug("CONFIG", "配置下载成功，开始解析...")
+                    scope.launch {
+                        val applyResult = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val config = ConfigLoader.loadConfig(content)
+                                LogManager.logDebug("CONFIG", "配置解析成功，版本: ${config.version}")
 
-                    try {
-                        val config = ConfigLoader.loadConfig(content)
-                        LogManager.logDebug("CONFIG", "配置解析成功，版本: ${config.version}")
+                                val currentConfig = preferences.loadFullConfig()
+                                if (currentConfig != null) {
+                                    ConfigBackupManager.backupCurrentConfig(context, currentConfig)
+                                    LogManager.logDebug("CONFIG", "原配置已备份")
+                                }
 
-                        val currentConfig = preferences.loadFullConfig()
-                        if (currentConfig != null) {
-                            ConfigBackupManager.backupCurrentConfig(context, currentConfig)
-                            LogManager.logDebug("CONFIG", "原配置已备份")
+                                preferences.saveFullConfig(content)
+                                preferences.configFilePath = targetUrl
+                            }
                         }
-
-                        preferences.saveFullConfig(content)
-                        preferences.configFilePath = configUrl
-
-                        ForwardService.currentConfigUrl = configUrl
-                        restartService()
-                        LogManager.logInfo("CONFIG", "YAML配置应用成功")
-                        Toast.makeText(context, R.string.config_download_success, Toast.LENGTH_SHORT).show()
-                    } catch (e: Exception) {
-                        LogManager.logError("CONFIG", "配置解析失败: ${e.message}")
-                        Toast.makeText(context, R.string.config_validate_failed, Toast.LENGTH_SHORT).show()
+                        isLoading = false
+                        applyResult
+                            .onSuccess {
+                                ForwardService.currentConfigUrl = targetUrl
+                                restartService()
+                                LogManager.logInfo("CONFIG", "YAML配置应用成功")
+                                Toast.makeText(context, R.string.config_download_success, Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { e ->
+                                LogManager.logError("CONFIG", "配置解析失败: ${e.message}")
+                                Toast.makeText(context, R.string.config_validate_failed, Toast.LENGTH_SHORT).show()
+                            }
                     }
                 },
                 onFailure = { error ->
+                    isLoading = false
                     LogManager.logError("CONFIG", "配置下载失败: ${error.message}")
                     Toast.makeText(context, R.string.config_download_failed, Toast.LENGTH_SHORT).show()
                 }
@@ -155,60 +178,85 @@ fun ConfigScreenContent(
     }
 
     fun handleReloadConfig() {
-        val savedConfig = preferences.loadFullConfig()
-        if (savedConfig != null) {
-            try {
-                ConfigLoader.loadConfig(savedConfig)
-                LogManager.logDebug("CONFIG", "配置解析成功")
-
-                restartService()
-                LogManager.logInfo("CONFIG", "配置重载成功")
-                Toast.makeText(context, R.string.config_reload_success, Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                LogManager.logError("CONFIG", "配置重载失败: ${e.message}")
-                Toast.makeText(context, R.string.config_reload_failed, Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val savedConfig = preferences.loadFullConfig() ?: return@withContext null
+                runCatching {
+                    ConfigLoader.loadConfig(savedConfig)
+                    LogManager.logDebug("CONFIG", "配置解析成功")
+                }
             }
-        } else {
-            LogManager.logWarn("CONFIG", "无保存的配置")
-            Toast.makeText(context, R.string.config_reload_failed, Toast.LENGTH_SHORT).show()
+            if (outcome == null) {
+                LogManager.logWarn("CONFIG", "无保存的配置")
+                Toast.makeText(context, R.string.config_reload_failed, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            outcome
+                .onSuccess {
+                    restartService()
+                    LogManager.logInfo("CONFIG", "配置重载成功")
+                    Toast.makeText(context, R.string.config_reload_success, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { e ->
+                    LogManager.logError("CONFIG", "配置重载失败: ${e.message}")
+                    Toast.makeText(context, R.string.config_reload_failed, Toast.LENGTH_SHORT).show()
+                }
         }
     }
 
     fun handleRestoreBackup(backup: ConfigBackupManager.BackupInfo) {
-        val content = ConfigBackupManager.restoreBackup(backup)
-        if (content != null) {
-            val currentConfig = preferences.loadFullConfig()
-            if (currentConfig != null) {
-                ConfigBackupManager.backupCurrentConfig(context, currentConfig)
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val content = ConfigBackupManager.restoreBackup(backup) ?: return@withContext null
+                runCatching {
+                    ConfigLoader.loadConfig(content)
+                    val currentConfig = preferences.loadFullConfig()
+                    if (currentConfig != null) {
+                        ConfigBackupManager.backupCurrentConfig(context, currentConfig)
+                    }
+                    preferences.saveFullConfig(content)
+                }
             }
-
-            try {
-                ConfigLoader.loadConfig(content)
-                preferences.saveFullConfig(content)
-
-                restartService()
-                LogManager.logInfo("CONFIG", "已恢复备份: ${backup.displayName}")
-                Toast.makeText(context, R.string.config_restore_success, Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                LogManager.logError("CONFIG", "备份恢复失败: ${e.message}")
+            if (outcome == null) {
                 Toast.makeText(context, R.string.config_restore_failed, Toast.LENGTH_SHORT).show()
+                return@launch
             }
-        } else {
-            Toast.makeText(context, R.string.config_restore_failed, Toast.LENGTH_SHORT).show()
+            outcome
+                .onSuccess {
+                    restartService()
+                    LogManager.logInfo("CONFIG", "已恢复备份: ${backup.displayName}")
+                    Toast.makeText(context, R.string.config_restore_success, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { e ->
+                    LogManager.logError("CONFIG", "备份恢复失败: ${e.message}")
+                    Toast.makeText(context, R.string.config_restore_failed, Toast.LENGTH_SHORT).show()
+                }
         }
     }
 
     fun handleDeleteBackup(backup: ConfigBackupManager.BackupInfo) {
-        if (ConfigBackupManager.deleteBackup(backup)) {
-            backupList = ConfigBackupManager.listBackups(context)
-            LogManager.logInfo("CONFIG", "已删除备份: ${backup.displayName}")
+        scope.launch {
+            val deletedAndList = withContext(Dispatchers.IO) {
+                val deleted = ConfigBackupManager.deleteBackup(backup)
+                val updated = if (deleted) ConfigBackupManager.listBackups(context) else null
+                deleted to updated
+            }
+            if (deletedAndList.first && deletedAndList.second != null) {
+                backupList = deletedAndList.second!!
+                LogManager.logInfo("CONFIG", "已删除备份: ${backup.displayName}")
+            }
         }
     }
 
     fun handleClearAllBackups() {
-        ConfigBackupManager.clearAllBackups(context)
-        backupList = ConfigBackupManager.listBackups(context)
-        LogManager.logInfo("CONFIG", "已清空所有备份")
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                ConfigBackupManager.clearAllBackups(context)
+                ConfigBackupManager.listBackups(context)
+            }
+            backupList = updated
+            LogManager.logInfo("CONFIG", "已清空所有备份")
+        }
     }
 
     Scaffold(
@@ -251,8 +299,10 @@ fun ConfigScreenContent(
                 onDownload = { handleDownloadConfig() },
                 onReload = { handleReloadConfig() },
                 onShowBackups = {
-                    backupList = ConfigBackupManager.listBackups(context)
                     showBackupDialog = true
+                    scope.launch {
+                        backupList = withContext(Dispatchers.IO) { ConfigBackupManager.listBackups(context) }
+                    }
                 },
             )
 

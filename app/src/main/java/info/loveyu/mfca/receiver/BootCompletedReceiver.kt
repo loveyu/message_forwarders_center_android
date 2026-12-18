@@ -14,8 +14,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
         when (action) {
             Intent.ACTION_BOOT_COMPLETED,
-            "android.intent.action.USER_UNLOCKED",
-            "android.intent.action.QUICKBOOT_POWERON" -> {
+            "android.intent.action.USER_UNLOCKED" -> {
                 // 开机自启：仅当用户开启了 autoStart 时才启动
                 if (status.autoStart) {
                     LogManager.logInfo("BOOT", "Boot completed ($action), auto-starting service")

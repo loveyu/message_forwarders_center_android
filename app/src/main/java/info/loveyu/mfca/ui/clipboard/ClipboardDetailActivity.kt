@@ -80,14 +80,14 @@ class ClipboardDetailActivity : ComponentActivity() {
 private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dbHelper = remember { ClipboardHistoryDbHelper(context) }
+    val dbHelper = remember { ClipboardHistoryDbHelper.getInstance(context) }
     var record by remember { mutableStateOf<ClipboardRecord?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMetaExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(recordId) {
         if (recordId > 0) {
-            record = dbHelper.queryById(recordId)
+            record = kotlinx.coroutines.withContext(Dispatchers.IO) { dbHelper.queryById(recordId) }
         }
     }
 

@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import info.loveyu.mfca.ui.webview.WebViewScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class HelpActivity : ComponentActivity() {
 
@@ -66,7 +68,7 @@ fun HelpScreenContent(
     var sampleFiles by remember { mutableStateOf<List<SampleFile>>(emptyList()) }
 
     LaunchedEffect(Unit) {
-        sampleFiles = loadSampleFiles(context)
+        sampleFiles = withContext(Dispatchers.IO) { loadSampleFiles(context) }
     }
 
     if (selectedFile != null) {
@@ -146,9 +148,15 @@ fun SampleDetailScreen(
     val isDarkTheme = isSystemInDarkTheme()
     val context = LocalContext.current
 
-    val htmlTemplate = remember { context.assets.open("sample_viewer.html").bufferedReader().use { it.readText() } }
-    val htmlContent = remember(sampleFile.content, isDarkTheme) {
-        buildHtmlContent(htmlTemplate, sampleFile.content, sampleFile.name, isDarkTheme)
+    var htmlTemplate by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        htmlTemplate = withContext(Dispatchers.IO) {
+            context.assets.open("sample_viewer.html").bufferedReader().use { it.readText() }
+        }
+    }
+    val htmlContent = remember(htmlTemplate, sampleFile.content, isDarkTheme) {
+        val tpl = htmlTemplate ?: return@remember ""
+        buildHtmlContent(tpl, sampleFile.content, sampleFile.name, isDarkTheme)
     }
 
     Scaffold(
@@ -180,11 +188,13 @@ fun SampleDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            WebViewScreen(
-                title = sampleFile.name,
-                content = htmlContent,
-                onBack = onBack,
-            )
+            if (htmlContent.isNotEmpty()) {
+                WebViewScreen(
+                    title = sampleFile.name,
+                    content = htmlContent,
+                    onBack = onBack,
+                )
+            }
         }
     }
 }

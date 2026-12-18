@@ -202,16 +202,41 @@ class ClipboardCaptureActivity : ComponentActivity() {
     }
 
     private fun readUriImageAsBase64(uri: Uri): Pair<String, String>? {
+        var decoded: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
-            val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
-            val scaled = scaleIfNeeded(bmp)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                ?: return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sampleSize = 1
+            while (
+                bounds.outWidth / (sampleSize * 2) >= MAX_IMAGE_DIM ||
+                    bounds.outHeight / (sampleSize * 2) >= MAX_IMAGE_DIM
+            ) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            decoded =
+                contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, decodeOpts)
+                } ?: return null
+            scaled = scaleIfNeeded(decoded)
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
             Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP) to "image/jpeg"
         } catch (e: Exception) {
             LogManager.logWarn("ACTION_INPUT", "Decode image uri failed: ${e.message}")
             null
+        } finally {
+            if (scaled != null && scaled !== decoded && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+            if (decoded != null && !decoded.isRecycled) {
+                decoded.recycle()
+            }
         }
     }
 

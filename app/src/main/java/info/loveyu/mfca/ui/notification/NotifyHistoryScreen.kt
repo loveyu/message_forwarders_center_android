@@ -75,7 +75,8 @@ fun NotifyHistoryContent(
     var highlightId by remember { mutableStateOf<Long?>(null) }
     var linkPickerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    val dbHelper = remember { NotifyHistoryDbHelper(context) }
+    val dbHelper = remember { NotifyHistoryDbHelper.getInstance(context) }
+    var loadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     val activeFilterCount =
         (if (selectedSourceRule != null) 1 else 0) +
@@ -90,31 +91,37 @@ fun NotifyHistoryContent(
         val rule = selectedSourceRule
         val output = selectedOutputName
         val range = selectedTimeRange
-        scope.launch(Dispatchers.IO) {
-            val result =
-                dbHelper.query(
-                    keyword = kw,
-                    sourceRule = rule,
-                    outputName = output,
-                    timeRange = range,
-                    limit = 200,
-                )
-            val count =
-                dbHelper.count(
-                    keyword = kw,
-                    sourceRule = rule,
-                    outputName = output,
-                    timeRange = range,
-                )
-            val rules = dbHelper.getDistinctSourceRules()
-            val outputs = dbHelper.getDistinctOutputNames()
-            launch(Dispatchers.Main) {
-                records = result
-                totalCount = count
-                sourceRuleOptions = rules
-                outputNameOptions = outputs
-                isLoading = false
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val result =
+                    dbHelper.query(
+                        keyword = kw,
+                        sourceRule = rule,
+                        outputName = output,
+                        timeRange = range,
+                        limit = 200,
+                        includeRawData = false,
+                    )
+                val count =
+                    dbHelper.count(
+                        keyword = kw,
+                        sourceRule = rule,
+                        outputName = output,
+                        timeRange = range,
+                    )
+                val rules = dbHelper.getDistinctSourceRules()
+                val outputs = dbHelper.getDistinctOutputNames()
+                listOf(result, count, rules, outputs)
             }
+            @Suppress("UNCHECKED_CAST")
+            records = loaded[0] as List<NotifyRecord>
+            totalCount = loaded[1] as Int
+            @Suppress("UNCHECKED_CAST")
+            sourceRuleOptions = loaded[2] as List<String>
+            @Suppress("UNCHECKED_CAST")
+            outputNameOptions = loaded[3] as List<String>
+            isLoading = false
         }
     }
 
@@ -134,11 +141,14 @@ fun NotifyHistoryContent(
     }
     LaunchedEffect(highlightNotifyId) {
         if (highlightNotifyId != null) {
-            val position = dbHelper.getPositionByNotifyId(highlightNotifyId)
+            val (position, record) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val pos = dbHelper.getPositionByNotifyId(highlightNotifyId)
+                val rec = if (pos >= 0) dbHelper.queryByNotifyId(highlightNotifyId) else null
+                pos to rec
+            }
             if (position >= 0) {
                 delay(300)
                 listState.animateScrollToItem(position)
-                val record = dbHelper.queryByNotifyId(highlightNotifyId)
                 if (record != null) {
                     highlightId = record.id
                     delay(2000)

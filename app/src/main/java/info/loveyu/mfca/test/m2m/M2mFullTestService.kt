@@ -176,8 +176,9 @@ class M2mFullTestService : VpnService() {
         closeTun()
         M2mProcessManager.stop()
         try {
-            stopForeground(STOP_FOREGROUND_DETACH)
+            stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {}
+        stopSelf()
     }
 
     private fun establishTun(includeSelf: Boolean): ParcelFileDescriptor? {

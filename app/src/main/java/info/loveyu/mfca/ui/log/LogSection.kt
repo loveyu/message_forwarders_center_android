@@ -30,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,11 +63,13 @@ fun LogSection(
     var isAllLogcatEnabled by remember { mutableStateOf(LogManager.isAllLogcatEnabled()) }
 
     val logs by LogManager.logs.collectAsState()
+    val currentLogs by rememberUpdatedState(logs)
     val currentLogLevel by LogManager.logLevelFlow.collectAsState()
 
     var expandedLogLevel by remember { mutableStateOf(false) }
 
-    LaunchedEffect(logs.size) {
+    val lastLogId = logs.lastOrNull()?.id
+    LaunchedEffect(lastLogId) {
         if (logs.isNotEmpty()) {
             listState.animateScrollToItem(logs.size - 1)
         }
@@ -188,7 +191,7 @@ fun LogSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp)
-                            .pointerInput(logs) {
+                            .pointerInput(entry.id) {
                                 detectTapGestures(
                                     onTap = {
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -196,11 +199,12 @@ fun LogSection(
                                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                                     },
                                     onDoubleTap = {
-                                        if (logs.isEmpty()) {
+                                        val snapshot = currentLogs
+                                        if (snapshot.isEmpty()) {
                                             Toast.makeText(context, "暂无日志", Toast.LENGTH_SHORT).show()
                                             return@detectTapGestures
                                         }
-                                        val allLogs = logs.joinToString(separator = "\n") { it.formatted }
+                                        val allLogs = snapshot.joinToString(separator = "\n") { it.formatted }
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         clipboard.setPrimaryClip(ClipData.newPlainText("logs_all", allLogs))
                                         Toast.makeText(context, "已复制全部日志", Toast.LENGTH_SHORT).show()

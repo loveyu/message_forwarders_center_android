@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.test.input_plugin.InputPluginTestActivity
 import info.loveyu.mfca.test.m2m.M2mFullTestActivity
+import info.loveyu.mfca.test.m2m.M2mTestActivity
 import info.loveyu.mfca.test.output_plugin.OutputPluginTestActivity
 import info.loveyu.mfca.test.udp2raw.Udp2RawTestActivity
 import info.loveyu.mfca.ui.theme.MfcaTheme
@@ -81,7 +82,7 @@ private fun TestHubScreen(onBack: () -> Unit) {
                 title = stringResource(R.string.test_m2m_title),
                 description = stringResource(R.string.test_m2m_description),
                 icon = Icons.Default.Language,
-                action = { ctx -> ctx.startActivity(Intent(ctx, M2mFullTestActivity::class.java)) },
+                action = { ctx -> ctx.startActivity(Intent(ctx, M2mTestActivity::class.java)) },
             ),
             TestModule(
                 title = stringResource(R.string.test_m2m_vpn_title),

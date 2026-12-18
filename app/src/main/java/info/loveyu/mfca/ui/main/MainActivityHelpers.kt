@@ -22,11 +22,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import info.loveyu.mfca.ui.main.MainActivity
 import info.loveyu.mfca.R
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.AppStatusManager
 import info.loveyu.mfca.util.Preferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class BottomTab(
     val icon: ImageVector,
@@ -40,12 +44,18 @@ enum class BottomTab(
 
 fun MainActivity.ensureServiceRunning() {
     if (!ForwardService.isServiceAlive()) {
-        val status = AppStatusManager.loadStatus(this)
-        val intent = Intent(this, ForwardService::class.java).apply {
-            action =
-                if (status.isRunning) ForwardService.ACTION_START else ForwardService.ACTION_INIT
+        val appCtx = applicationContext
+        lifecycleScope.launch {
+            val isRunning = withContext(Dispatchers.IO) {
+                AppStatusManager.loadStatus(appCtx).isRunning
+            }
+            if (!ForwardService.isServiceAlive()) {
+                val intent = Intent(appCtx, ForwardService::class.java).apply {
+                    action = if (isRunning) ForwardService.ACTION_START else ForwardService.ACTION_INIT
+                }
+                appCtx.startForegroundService(intent)
+            }
         }
-        startForegroundService(intent)
     } else {
         ForwardService.refreshNotification()
     }

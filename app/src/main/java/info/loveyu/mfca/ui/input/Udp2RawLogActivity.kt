@@ -47,6 +47,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import info.loveyu.mfca.input.Udp2RawInput
+import java.io.File
+import java.io.RandomAccessFile
+
+private const val MAX_UDP2RAW_LOG_TAIL_BYTES = 512 * 1024L
+private const val MAX_UDP2RAW_CLIPBOARD_CHARS = 400_000
+
+private fun readTailLines(file: File, maxBytes: Long = MAX_UDP2RAW_LOG_TAIL_BYTES): List<String> {
+    if (!file.exists()) return emptyList()
+    return runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            val start = (length - maxBytes).coerceAtLeast(0L)
+            raf.seek(start)
+            val bytes = ByteArray((length - start).toInt())
+            raf.readFully(bytes)
+            val text = String(bytes, Charsets.UTF_8)
+            val rawLines = text.lines()
+            val trimmed = if (start > 0L && rawLines.size > 1) rawLines.drop(1) else rawLines
+            trimmed.filter { it.isNotBlank() }
+        }
+    }.getOrDefault(emptyList())
+}
 
 class Udp2RawLogActivity : ComponentActivity() {
 
@@ -79,23 +101,30 @@ private fun Udp2RawLogScreen(name: String, onBack: () -> Unit) {
     val listState = rememberLazyListState()
 
     LaunchedEffect(name) {
+        var lastModified = -1L
+        var lastLength = -1L
         while (isActive) {
-            val logFile = withContext(Dispatchers.IO) { Udp2RawInput.getLogFile(name) }
-            hasEverStarted = logFile != null
-            isRunning = logFile != null && run {
-                val now = System.currentTimeMillis()
-                logFile.lastModified() > now - 5_000
-            }
-
-            if (logFile != null) {
-                val combined = mutableListOf<LogLine>()
-                withContext(Dispatchers.IO) {
-                    runCatching { logFile.readLines() }.getOrDefault(emptyList())
-                        .filter { it.isNotBlank() }
-                        .mapTo(combined) { LogLine(it, isStderr = false) }
+            val pollResult = withContext(Dispatchers.IO) {
+                val logFile = Udp2RawInput.getLogFile(name)
+                if (logFile == null) {
+                    Triple(false, false, null as List<LogLine>?)
+                } else {
+                    val mod = logFile.lastModified()
+                    val len = logFile.length()
+                    val running = mod > System.currentTimeMillis() - 5_000
+                    val updatedLines = if (mod != lastModified || len != lastLength) {
+                        lastModified = mod
+                        lastLength = len
+                        readTailLines(logFile).map { LogLine(it, isStderr = false) }
+                    } else {
+                        null
+                    }
+                    Triple(true, running, updatedLines)
                 }
-                lines = combined
             }
+            hasEverStarted = pollResult.first
+            isRunning = pollResult.second
+            pollResult.third?.let { lines = it }
             delay(1000)
         }
     }
@@ -137,10 +166,22 @@ private fun Udp2RawLogScreen(name: String, onBack: () -> Unit) {
                                 Toast.makeText(context, "暂无日志", Toast.LENGTH_SHORT).show()
                                 return@TextButton
                             }
-                            val text = lines.joinToString("\n") { it.text }
+                            val fullText = lines.joinToString("\n") { it.text }
+                            val clipped =
+                                if (fullText.length > MAX_UDP2RAW_CLIPBOARD_CHARS) {
+                                    fullText.takeLast(MAX_UDP2RAW_CLIPBOARD_CHARS)
+                                } else {
+                                    fullText
+                                }
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("udp2raw_logs_$name", text))
-                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            cm.setPrimaryClip(ClipData.newPlainText("udp2raw_logs_$name", clipped))
+                            val tip =
+                                if (fullText.length > MAX_UDP2RAW_CLIPBOARD_CHARS) {
+                                    "日志过长，已复制末尾约 400KB"
+                                } else {
+                                    "已复制"
+                                }
+                            Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                         },
                     ) {
                         Text("复制")

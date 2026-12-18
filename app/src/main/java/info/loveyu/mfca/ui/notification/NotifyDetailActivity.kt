@@ -59,6 +59,7 @@ import info.loveyu.mfca.ui.component.extractUrls
 import info.loveyu.mfca.ui.component.openUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -94,14 +95,14 @@ class NotifyDetailActivity : ComponentActivity() {
 private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dbHelper = remember { NotifyHistoryDbHelper(context) }
+    val dbHelper = remember { NotifyHistoryDbHelper.getInstance(context) }
     var record by remember { mutableStateOf<NotifyRecord?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var linkPickerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(recordId) {
         if (recordId > 0) {
-            record = dbHelper.queryById(recordId)
+            record = withContext(Dispatchers.IO) { dbHelper.queryById(recordId) }
         }
     }
 
@@ -245,13 +246,14 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
             }
 
             if (showRawData && !r.rawData.isNullOrBlank()) {
+                val formattedRawData = remember(r.rawData) { formatRawData(r.rawData) }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = formatRawData(r.rawData),
+                        text = formattedRawData,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.padding(12.dp)
                     )
@@ -285,7 +287,7 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
                     Text("复制")
                 }
 
-                val urls = extractUrls(r.content)
+                val urls = remember(r.content) { extractUrls(r.content) }
                 if (urls.isNotEmpty()) {
                     OutlinedButton(
                         onClick = {
@@ -342,10 +344,12 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
                 TextButton(
                     onClick = {
                         showDeleteDialog = false
-                        scope.launch(Dispatchers.IO) {
-                            dbHelper.deleteById(recordId)
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                dbHelper.deleteById(recordId)
+                            }
+                            onBack()
                         }
-                        onBack()
                     }
                 ) {
                     Text("删除", color = MaterialTheme.colorScheme.error)

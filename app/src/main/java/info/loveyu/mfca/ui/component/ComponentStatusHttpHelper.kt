@@ -4,8 +4,29 @@ import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.HttpInputDsnParser
 import info.loveyu.mfca.config.models.HttpInputParsedConfig
 import info.loveyu.mfca.config.models.LinkConfig
+import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.net.URI
+
+private object LocalIpv4AddressCache {
+    private const val TTL_MS = 5_000L
+    @Volatile private var cachedVersion: Int = -1
+    @Volatile private var cachedAtMs: Long = 0L
+    @Volatile private var cachedAddresses: List<String> = emptyList()
+
+    fun get(): List<String> {
+        val version = LinkManager.networkStateVersion.value
+        val now = System.currentTimeMillis()
+        if (version == cachedVersion && now - cachedAtMs < TTL_MS) {
+            return cachedAddresses
+        }
+        val fresh = NetworkChecker.getAllLocalIpv4Addresses()
+        cachedAddresses = fresh
+        cachedVersion = version
+        cachedAtMs = now
+        return fresh
+    }
+}
 
 internal fun getLinkTypeString(config: LinkConfig): String {
     return when {
@@ -45,7 +66,7 @@ internal fun resolveHttpHosts(listenHost: String): List<String> {
     return when {
         normalizedHost.isEmpty() -> listOf("0.0.0.0")
         isWildcardHost(normalizedHost) ->
-            NetworkChecker.getAllLocalIpv4Addresses().ifEmpty { listOf(normalizedHost) }
+            LocalIpv4AddressCache.get().ifEmpty { listOf(normalizedHost) }
         normalizedHost.equals("localhost", ignoreCase = true) -> listOf("127.0.0.1")
         else -> listOf(normalizedHost)
     }

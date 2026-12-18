@@ -39,12 +39,12 @@ suspend fun runUdp2RawTest(
     var clientBound = false
     var cleanedUp = false
 
-    val testLogDir =
-        File(context.getExternalFilesDir(null), "udp2raw_test_logs").also { it.mkdirs() }
-            ?: File(context.cacheDir, "udp2raw_test_logs").also { it.mkdirs() }
-    testLogDir.listFiles()?.forEach { it.delete() }
-    val serverLogFile = File(testLogDir, "server.log")
-    val clientLogFile = File(testLogDir, "client.log")
+    val (serverLogFile, clientLogFile) = withContext(Dispatchers.IO) {
+        val baseDir = context.getExternalFilesDir(null) ?: context.cacheDir
+        val testLogDir = File(baseDir, "udp2raw_test_logs").apply { mkdirs() }
+        testLogDir.listFiles()?.forEach { it.delete() }
+        File(testLogDir, "server.log") to File(testLogDir, "client.log")
+    }
 
     try {
         setStep(0, StepStatus.RUNNING)
@@ -465,21 +465,29 @@ private fun doCleanup(
     }
 }
 
-private fun captureNativeCrashLogs(addLog: (String) -> Unit) {
-    try {
-        val process =
-            Runtime.getRuntime().exec("logcat -d -t 200 -s AndroidRuntime:E DEBUG:V")
-        val output = process.inputStream.bufferedReader().readText().trim()
-        if (output.isNotBlank()) {
-            addLog("--- 原生日志 (logcat) ---")
-            output.lines().take(50).forEach { line ->
-                if (line.isNotBlank()) addLog(line)
+private suspend fun captureNativeCrashLogs(addLog: (String) -> Unit) {
+    withContext(Dispatchers.IO) {
+        var process: Process? = null
+        try {
+            process =
+                ProcessBuilder("logcat", "-d", "-t", "200", "-s", "AndroidRuntime:E", "DEBUG:V")
+                    .redirectErrorStream(true)
+                    .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            if (output.isNotBlank()) {
+                addLog("--- 原生日志 (logcat) ---")
+                output.lines().take(50).forEach { line ->
+                    if (line.isNotBlank()) addLog(line)
+                }
+                addLog("--- 原生日志结束 ---")
+            } else {
+                addLog("原生日志 (logcat) 为空，无崩溃信息")
             }
-            addLog("--- 原生日志结束 ---")
-        } else {
-            addLog("原生日志 (logcat) 为空，无崩溃信息")
+        } catch (e: Exception) {
+            addLog("捕获原生日志失败: ${e.message}")
+        } finally {
+            process?.destroyForcibly()
         }
-    } catch (e: Exception) {
-        addLog("捕获原生日志失败: ${e.message}")
     }
 }

@@ -141,7 +141,7 @@ kbd {
 </head>
 <body>
 <div class="topbar">
-    <div class="topbar-title">$title</div>
+    <div class="topbar-title">${escapeHtml(title)}</div>
     <button class="topbar-btn" onclick="toggleTheme()">🌓</button>
 </div>
 <div class="content" id="content">${renderContent(content)}</div>
@@ -186,11 +186,12 @@ document.querySelectorAll('div.\\"language-').forEach(function(div) {
 private fun renderContent(content: String): String {
     if (content.isBlank()) return "<p>（空内容）</p>"
     val lower = content.lowercase().trimStart()
-    return if (lower.startsWith("<") && !lower.startsWith("<!") &&
-        (lower.contains(">") || lower.startsWith("<pre") || lower.startsWith("<div") ||
-                lower.startsWith("<table") || lower.startsWith("<h") ||
-                lower.startsWith("<p") || lower.startsWith("<ul") || lower.startsWith("<ol") ||
-                lower.startsWith("<blockquote"))
+    return if (lower.startsWith("<") &&
+        (lower.startsWith("<!doctype") || lower.startsWith("<html") ||
+            lower.contains(">") || lower.startsWith("<pre") || lower.startsWith("<div") ||
+            lower.startsWith("<table") || lower.startsWith("<h") ||
+            lower.startsWith("<p") || lower.startsWith("<ul") || lower.startsWith("<ol") ||
+            lower.startsWith("<blockquote"))
     ) {
         content
     } else {
@@ -199,10 +200,12 @@ private fun renderContent(content: String): String {
 <script>
 var md = document.getElementById('md-content');
 if (md) {
-    var html = marked.parse(decodeHTMLEntities(md.innerHTML));
-    md.outerHTML = '<div>' + html + '</div>';
+    var html = marked.parse(md.textContent || '');
+    var container = document.createElement('div');
+    container.innerHTML = html;
+    md.replaceWith(container);
     hljs.highlightAll();
-    md.querySelectorAll('pre code').forEach(function(block) {
+    container.querySelectorAll('pre code').forEach(function(block) {
         var btn = document.createElement('button');
         btn.className = 'copy-btn';
         btn.textContent = 'Copy';

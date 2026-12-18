@@ -3,6 +3,8 @@
 package info.loveyu.mfca.ui.main
 
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -71,16 +73,22 @@ fun MainScreen(
     var selectedComponentKey by remember { mutableStateOf<ComponentSelectionKey?>(null) }
     val listState = rememberLazyListState()
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
     LaunchedEffect(Unit) {
         isRunning = ForwardService.isRunning
         isStarting = ForwardService.isStarting
         ForwardService.onStatsChanged = {
-            isRunning = ForwardService.isRunning
-            isStarting = ForwardService.isStarting
-            componentStateVersion++
+            mainHandler.post {
+                isRunning = ForwardService.isRunning
+                isStarting = ForwardService.isStarting
+                componentStateVersion++
+            }
         }
         ForwardService.onStartFailed = { errorMsg ->
-            Toast.makeText(context, errorMsg, Toast.LENGTH_LONG).show()
+            mainHandler.post {
+                Toast.makeText(context, errorMsg, Toast.LENGTH_LONG).show()
+            }
         }
     }
 

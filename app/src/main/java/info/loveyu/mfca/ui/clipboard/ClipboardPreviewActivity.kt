@@ -30,6 +30,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
 import info.loveyu.mfca.clipboard.ClipboardRecord
 import info.loveyu.mfca.ui.theme.MfcaTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class ClipboardPreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,12 +62,12 @@ class ClipboardPreviewActivity : ComponentActivity() {
 @Composable
 private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
     val context = LocalContext.current
-    val dbHelper = remember { ClipboardHistoryDbHelper(context) }
+    val dbHelper = remember { ClipboardHistoryDbHelper.getInstance(context) }
     var record by remember { mutableStateOf<ClipboardRecord?>(null) }
 
     LaunchedEffect(recordId) {
         if (recordId > 0) {
-            record = dbHelper.queryById(recordId)
+            record = withContext(Dispatchers.IO) { dbHelper.queryById(recordId) }
         }
     }
 
@@ -94,11 +96,13 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
     }
 
     val isDark = isSystemInDarkTheme()
-    val previewHtml = when (r.contentType) {
-        "html" -> htmlToPreviewHtml(r.content, isDark)
-        "json" -> codeToHtml(prettifyJson(r.content), "json", isDark)
-        "yaml" -> codeToHtml(r.content, "yaml", isDark)
-        else -> markdownToHtml(r.content, isDark)
+    val previewHtml = remember(r.content, r.contentType, isDark) {
+        when (r.contentType) {
+            "html" -> htmlToPreviewHtml(r.content, isDark)
+            "json" -> codeToHtml(prettifyJson(r.content), "json", isDark)
+            "yaml" -> codeToHtml(r.content, "yaml", isDark)
+            else -> markdownToHtml(r.content, isDark)
+        }
     }
 
     val enableJs = r.contentType in setOf("json", "yaml")
@@ -131,6 +135,10 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
         AndroidView(
             factory = { ctx ->
                 createPreviewWebView(ctx, previewHtml, enableJs)
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.destroy()
             },
             modifier = Modifier
                 .fillMaxSize()

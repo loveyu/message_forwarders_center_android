@@ -98,8 +98,9 @@ class CapturedNotificationsActivity : ComponentActivity() {
 private fun CapturedNotificationsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dbHelper = remember { CapturedNotificationDbHelper(context) }
+    val dbHelper = remember { CapturedNotificationDbHelper.getInstance(context) }
     val dbVersion by CapturedNotificationDbHelper.changeVersion.collectAsState()
+    var loadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     var records by remember { mutableStateOf<List<CapturedNotificationRecord>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -127,30 +128,32 @@ private fun CapturedNotificationsScreen(onBack: () -> Unit) {
         val status = selectedStatus
         val pkg = selectedPackage
         val range = selectedTimeRange
-        scope.launch(Dispatchers.IO) {
-            val list =
-                dbHelper.query(
-                    keyword = kw,
-                    status = status,
-                    packageName = pkg,
-                    timeRange = range,
-                    limit = 200,
-                )
-            val count =
-                dbHelper.count(
-                    keyword = kw,
-                    status = status,
-                    packageName = pkg,
-                    timeRange = range,
-                )
-            val apps = dbHelper.getDistinctApps()
-            launch(Dispatchers.Main) {
-                records = list
-                totalCount = count
-                appOptions = apps
-                hasAccess = NotificationCaptureService.isNotificationAccessEnabled(context)
-                isLoading = false
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val list =
+                    dbHelper.query(
+                        keyword = kw,
+                        status = status,
+                        packageName = pkg,
+                        timeRange = range,
+                        limit = 200,
+                    )
+                val count =
+                    dbHelper.count(
+                        keyword = kw,
+                        status = status,
+                        packageName = pkg,
+                        timeRange = range,
+                    )
+                val apps = dbHelper.getDistinctApps()
+                Triple(list, count, apps)
             }
+            records = loaded.first
+            totalCount = loaded.second
+            appOptions = loaded.third
+            hasAccess = NotificationCaptureService.isNotificationAccessEnabled(context)
+            isLoading = false
         }
     }
 

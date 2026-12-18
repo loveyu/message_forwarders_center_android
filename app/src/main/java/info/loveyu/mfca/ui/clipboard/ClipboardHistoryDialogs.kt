@@ -2,16 +2,8 @@
 
 package info.loveyu.mfca.ui.clipboard
 
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
@@ -33,20 +25,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.clipboard.ClipboardCleanerConfig
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 private data class TimeOption(val label: String, val days: Long?)
 
 @Composable
 fun TimeCleanDialog(
     dbHelper: ClipboardHistoryDbHelper,
+    scope: CoroutineScope,
     onDismiss: () -> Unit,
     onDeleted: (Int) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     var selectedTimeOption by remember { mutableIntStateOf(0) }
     val timeOptions = remember {
         listOf(
@@ -100,20 +92,23 @@ fun TimeCleanDialog(
         },
         confirmButton = {
             TextButton(onClick = {
+                val chosenIndex = selectedTimeOption
                 onDismiss()
-                scope.launch(Dispatchers.IO) {
-                    val deleted = if (selectedTimeOption == timeOptions.size) {
-                        dbHelper.deleteAllUnpinned()
-                    } else {
-                        val opt = timeOptions[selectedTimeOption]
-                        val cutoffMs = if (opt.days != null) {
-                            System.currentTimeMillis() - opt.days * 24 * 60 * 60 * 1000L
+                scope.launch {
+                    val deleted = withContext(Dispatchers.IO) {
+                        if (chosenIndex == timeOptions.size) {
+                            dbHelper.deleteAllUnpinned()
                         } else {
-                            System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                            val opt = timeOptions[chosenIndex]
+                            val cutoffMs = if (opt.days != null) {
+                                System.currentTimeMillis() - opt.days * 24 * 60 * 60 * 1000L
+                            } else {
+                                System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                            }
+                            dbHelper.deleteOlderThan(cutoffMs)
                         }
-                        dbHelper.deleteOlderThan(cutoffMs)
                     }
-                    launch(Dispatchers.Main) { onDeleted(deleted) }
+                    onDeleted(deleted)
                 }
             }) {
                 Text("确认")
@@ -130,40 +125,33 @@ fun TimeCleanDialog(
 @Composable
 fun PasswordCleanDialog(
     dbHelper: ClipboardHistoryDbHelper,
+    scope: CoroutineScope,
     onDismiss: () -> Unit,
     onDeleted: (Int) -> Unit,
 ) {
-    var show by remember { mutableStateOf(true) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    if (!show) return
 
     AlertDialog(
-        onDismissRequest = {
-            show = false
-            onDismiss()
-        },
+        onDismissRequest = onDismiss,
         title = { Text("清理密码") },
         text = { Text("确定要清理所有疑似包含密码的剪贴板记录吗？置顶记录不会被清理。") },
         confirmButton = {
             TextButton(onClick = {
-                show = false
                 onDismiss()
-                scope.launch(Dispatchers.IO) {
-                    val patterns = ClipboardCleanerConfig.loadPasswordPatterns(context)
-                    val deleted = dbHelper.deleteByPattern(patterns)
-                    launch(Dispatchers.Main) { onDeleted(deleted) }
+                val appCtx = context.applicationContext
+                scope.launch {
+                    val deleted = withContext(Dispatchers.IO) {
+                        val patterns = ClipboardCleanerConfig.loadPasswordPatterns(appCtx)
+                        dbHelper.deleteByPattern(patterns)
+                    }
+                    onDeleted(deleted)
                 }
             }) {
                 Text("确认")
             }
         },
         dismissButton = {
-            TextButton(onClick = {
-                show = false
-                onDismiss()
-            }) {
+            TextButton(onClick = onDismiss) {
                 Text("取消")
             }
         },
@@ -173,41 +161,33 @@ fun PasswordCleanDialog(
 @Composable
 fun VerificationCodeCleanDialog(
     dbHelper: ClipboardHistoryDbHelper,
+    scope: CoroutineScope,
     onDismiss: () -> Unit,
     onDeleted: (Int) -> Unit,
 ) {
-    var show by remember { mutableStateOf(true) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    if (!show) return
 
     AlertDialog(
-        onDismissRequest = {
-            show = false
-            onDismiss()
-        },
+        onDismissRequest = onDismiss,
         title = { Text("清理验证码") },
         text = { Text("确定要清理所有疑似包含验证码的剪贴板记录吗？置顶记录不会被清理。") },
         confirmButton = {
             TextButton(onClick = {
-                show = false
                 onDismiss()
-                scope.launch(Dispatchers.IO) {
-                    val patterns =
-                        ClipboardCleanerConfig.loadVerificationCodePatterns(context)
-                    val deleted = dbHelper.deleteByPattern(patterns)
-                    launch(Dispatchers.Main) { onDeleted(deleted) }
+                val appCtx = context.applicationContext
+                scope.launch {
+                    val deleted = withContext(Dispatchers.IO) {
+                        val patterns = ClipboardCleanerConfig.loadVerificationCodePatterns(appCtx)
+                        dbHelper.deleteByPattern(patterns)
+                    }
+                    onDeleted(deleted)
                 }
             }) {
                 Text("确认")
             }
         },
         dismissButton = {
-            TextButton(onClick = {
-                show = false
-                onDismiss()
-            }) {
+            TextButton(onClick = onDismiss) {
                 Text("取消")
             }
         },

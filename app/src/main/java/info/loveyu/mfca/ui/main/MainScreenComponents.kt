@@ -44,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import info.loveyu.mfca.BuildConfig
 import info.loveyu.mfca.R
 import info.loveyu.mfca.ui.component.ComponentStatus
 import info.loveyu.mfca.ui.component.ComponentType
@@ -139,16 +140,18 @@ fun MainTopBar() {
                             context.startActivity(Intent(context, HelpActivity::class.java))
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.test_hub_menu)) },
-                        leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
-                        onClick = {
-                            showOverflowMenu = false
-                            context.startActivity(
-                                Intent(context, TestHubActivity::class.java)
-                            )
-                        }
-                    )
+                    if (BuildConfig.DEBUG) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.test_hub_menu)) },
+                            leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                context.startActivity(
+                                    Intent(context, TestHubActivity::class.java)
+                                )
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.system_settings)) },
                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },

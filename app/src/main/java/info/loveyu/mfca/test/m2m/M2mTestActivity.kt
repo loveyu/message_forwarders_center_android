@@ -162,8 +162,14 @@ private fun M2mTestScreen(onBack: () -> Unit) {
         if (logs.isNotEmpty()) logListState.animateScrollToItem(logs.size - 1)
     }
 
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
     fun addLog(text: String) {
-        logs.add(text)
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            logs.add(text)
+        } else {
+            mainHandler.post { logs.add(text) }
+        }
     }
 
     fun setStep(idx: Int, status: M2mStepStatus) {

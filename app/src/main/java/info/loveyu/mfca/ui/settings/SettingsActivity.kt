@@ -109,14 +109,17 @@ fun SettingsScreenContent(
     var showClearLogsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        backupCount = ConfigBackupManager.listBackups(context).size
-        val status = AppStatusManager.loadStatus(context)
-        autoStart = status.autoStart
-        val iconCacheManager = IconCacheManager.getInstance(context)
-        val (count, size) = iconCacheManager.getCacheStats()
-        iconCacheCount = count
-        iconCacheSize = size
-        DebugApiManager.refreshNetworkAddresses()
+        val loaded = withContext(Dispatchers.IO) {
+            val backups = ConfigBackupManager.listBackups(context).size
+            val status = AppStatusManager.loadStatus(context)
+            val stats = IconCacheManager.getInstance(context).getCacheStats()
+            DebugApiManager.refreshNetworkAddresses()
+            Triple(backups, status.autoStart, stats)
+        }
+        backupCount = loaded.first
+        autoStart = loaded.second
+        iconCacheCount = loaded.third.first
+        iconCacheSize = loaded.third.second
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -245,12 +248,14 @@ fun SettingsScreenContent(
                     autoStart = autoStart,
                     onAutoStartChange = { enabled ->
                         autoStart = enabled
-                        val currentStatus = AppStatusManager.loadStatus(context)
-                        AppStatusManager.saveStatus(context, currentStatus.copy(autoStart = enabled))
-                        LogManager.logInfo(
-                            "SETTINGS",
-                            "Auto-start ${if (enabled) "enabled" else "disabled"}"
-                        )
+                        scope.launch(Dispatchers.IO) {
+                            val currentStatus = AppStatusManager.loadStatus(context)
+                            AppStatusManager.saveStatus(context, currentStatus.copy(autoStart = enabled))
+                            LogManager.logInfo(
+                                "SETTINGS",
+                                "Auto-start ${if (enabled) "enabled" else "disabled"}"
+                            )
+                        }
                     }
                 )
             }
@@ -285,25 +290,30 @@ fun SettingsScreenContent(
                 DebugApiSettingsCard(
                     state = debugApiState,
                     onToggle = { enabled ->
-                        if (enabled) {
-                            DebugApiManager.enable(context)
-                                .onSuccess { started ->
-                                    Toast.makeText(
-                                        context,
-                                        "调试 API 已开启，端口 ${started.port}（1 小时后自动关闭）",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                        scope.launch {
+                            if (enabled) {
+                                val res = withContext(Dispatchers.IO) { DebugApiManager.enable(context) }
+                                res
+                                    .onSuccess { started ->
+                                        Toast.makeText(
+                                            context,
+                                            "调试 API 已开启，端口 ${started.port}（1 小时后自动关闭）",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "启动调试 API 失败: ${err.message}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                            } else {
+                                withContext(Dispatchers.IO) {
+                                    DebugApiManager.disable(reason = "settings_toggle")
                                 }
-                                .onFailure { err ->
-                                    Toast.makeText(
-                                        context,
-                                        "启动调试 API 失败: ${err.message}",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                        } else {
-                            DebugApiManager.disable(reason = "settings_toggle")
-                            Toast.makeText(context, "调试 API 已关闭", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "调试 API 已关闭", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     onExtend = {
@@ -311,8 +321,10 @@ fun SettingsScreenContent(
                         Toast.makeText(context, "已延长 1 小时", Toast.LENGTH_SHORT).show()
                     },
                     onRegenerateToken = {
-                        DebugApiManager.regenerateToken(context)
-                        Toast.makeText(context, "Token 已重新生成", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            withContext(Dispatchers.IO) { DebugApiManager.regenerateToken(context) }
+                            Toast.makeText(context, "Token 已重新生成", Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             }
@@ -439,9 +451,11 @@ fun SettingsScreenContent(
         ClearLogsDialog(
             onConfirm = {
                 showClearLogsDialog = false
-                LogManager.clearAllLogs(context)
-                Toast.makeText(context, "日志已清空", Toast.LENGTH_SHORT).show()
-                LogManager.logInfo("SETTINGS", "All logs cleared")
+                scope.launch {
+                    withContext(Dispatchers.IO) { LogManager.clearAllLogs(context) }
+                    Toast.makeText(context, "日志已清空", Toast.LENGTH_SHORT).show()
+                    LogManager.logInfo("SETTINGS", "All logs cleared")
+                }
             },
             onDismiss = { showClearLogsDialog = false }
         )

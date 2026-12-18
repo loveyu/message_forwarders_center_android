@@ -101,6 +101,18 @@ suspend fun runVpnTest(
         setStep(3, M2mFullStepStatus.SUCCESS)
 
         setStep(4, M2mFullStepStatus.RUNNING)
+        val vpnReady = CompletableDeferred<Unit>()
+        M2mFullTestService.callback = { event ->
+            when (event) {
+                is M2mFullTestService.Event.Log -> addLog(event.message)
+                is M2mFullTestService.Event.Ready -> vpnReady.complete(Unit)
+                is M2mFullTestService.Event.Error -> {
+                    if (!vpnReady.isCompleted) {
+                        vpnReady.completeExceptionally(Exception(event.message))
+                    }
+                }
+            }
+        }
         try {
             startVpnService(
                 context, soPath, configFile.absolutePath, mixedPort, includeSelf = false
@@ -118,18 +130,6 @@ suspend fun runVpnTest(
 
         setStep(5, M2mFullStepStatus.RUNNING)
         try {
-            val vpnReady = CompletableDeferred<Unit>()
-            M2mFullTestService.callback = { event ->
-                when (event) {
-                    is M2mFullTestService.Event.Log -> addLog(event.message)
-                    is M2mFullTestService.Event.Ready -> vpnReady.complete(Unit)
-                    is M2mFullTestService.Event.Error -> {
-                        if (!vpnReady.isCompleted) {
-                            vpnReady.completeExceptionally(Exception(event.message))
-                        }
-                    }
-                }
-            }
             withTimeout(30_000) { vpnReady.await() }
         } catch (e: CancellationException) {
             throw e
@@ -187,11 +187,6 @@ suspend fun runVpnTest(
             vpnStarted = false
             addLog("已停止排除模式 m2m，正在重建（仅本应用模式）…")
             delay(1000)
-            startVpnService(
-                context, soPath, configFile.absolutePath, mixedPort, includeSelf = true
-            )
-            vpnStarted = true
-            addLog("m2m 服务已启动（仅本应用模式）")
             val vpnReady2 = CompletableDeferred<Unit>()
             M2mFullTestService.callback = { event ->
                 when (event) {
@@ -204,6 +199,11 @@ suspend fun runVpnTest(
                     }
                 }
             }
+            startVpnService(
+                context, soPath, configFile.absolutePath, mixedPort, includeSelf = true
+            )
+            vpnStarted = true
+            addLog("m2m 服务已启动（仅本应用模式）")
             withTimeout(30_000) { vpnReady2.await() }
         } catch (e: CancellationException) {
             throw e
@@ -291,9 +291,6 @@ private fun startVpnService(
 }
 
 fun stopVpnService(context: Context) {
-    val intent = Intent(context, M2mFullTestService::class.java).apply {
-        action = M2mFullTestService.ACTION_STOP
-    }
-    ContextCompat.startForegroundService(context, intent)
     M2mFullTestService.callback = null
+    context.stopService(Intent(context, M2mFullTestService::class.java))
 }

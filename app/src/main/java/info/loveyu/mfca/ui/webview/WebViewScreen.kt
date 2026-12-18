@@ -2,6 +2,8 @@ package info.loveyu.mfca.ui.webview
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -21,9 +23,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 
 class WebViewInterface(private val onBack: () -> Unit) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     @android.webkit.JavascriptInterface
     fun onLinkClick(url: String) {
-        if (url == "__back__") { onBack(); return }
+        if (url == "__back__") {
+            mainHandler.post { onBack() }
+            return
+        }
     }
 
     @android.webkit.JavascriptInterface
@@ -81,7 +88,12 @@ fun WebViewScreen(
                     null
                 )
             }
-        }
+        },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.removeJavascriptInterface("Android")
+            webView.destroy()
+        },
     )
 
     if (isLoading) {

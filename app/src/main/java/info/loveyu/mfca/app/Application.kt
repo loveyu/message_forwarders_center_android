@@ -57,13 +57,20 @@ class Application : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         LogManager.logWarn("APP", "onTrimMemory(level=$level)")
-        LogManager.flushAndSync()
+        flushLogsAsync()
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         LogManager.logWarn("APP", "onLowMemory()")
-        LogManager.flushAndSync()
+        flushLogsAsync()
+    }
+
+    private fun flushLogsAsync() {
+        Thread({ LogManager.flushAndSync() }, "mfca-memory-flush").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun installCrashLogging() {

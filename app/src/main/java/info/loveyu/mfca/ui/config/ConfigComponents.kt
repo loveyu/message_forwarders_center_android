@@ -15,10 +15,15 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -35,6 +40,10 @@ fun ConfigBackupDialog(
     onDelete: (ConfigBackupManager.BackupInfo) -> Unit,
     onClearAll: () -> Unit,
 ) {
+    var pendingRestore by remember { mutableStateOf<ConfigBackupManager.BackupInfo?>(null) }
+    var pendingDelete by remember { mutableStateOf<ConfigBackupManager.BackupInfo?>(null) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_list_title)) },
@@ -53,8 +62,8 @@ fun ConfigBackupDialog(
                         ) {
                             Text(text = backup.displayName, modifier = Modifier.weight(1f))
                             TextButton(onClick = { onOpenFile(backup) }) { Text("打开") }
-                            TextButton(onClick = { onRestore(backup) }) { Text(stringResource(R.string.backup_restore)) }
-                            TextButton(onClick = { onDelete(backup) }) { Text(stringResource(R.string.backup_delete)) }
+                            TextButton(onClick = { pendingRestore = backup }) { Text(stringResource(R.string.backup_restore)) }
+                            TextButton(onClick = { pendingDelete = backup }) { Text(stringResource(R.string.backup_delete)) }
                         }
                     }
                 }
@@ -62,13 +71,64 @@ fun ConfigBackupDialog(
         },
         confirmButton = {
             if (backupList.isNotEmpty()) {
-                TextButton(onClick = onClearAll) { Text(stringResource(R.string.backup_clear_all)) }
+                TextButton(onClick = { confirmClearAll = true }) { Text(stringResource(R.string.backup_clear_all)) }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
+
+    pendingRestore?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            title = { Text("确认恢复备份") },
+            text = { Text("确定要使用备份 ${target.displayName} 覆盖当前配置并重启转发服务吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRestore = null
+                    onRestore(target)
+                }) { Text("确认恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestore = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("确认删除备份") },
+            text = { Text("确定要删除备份 ${target.displayName} 吗？删除后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    onDelete(target)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            title = { Text("确认清空全部备份") },
+            text = { Text("确定要删除全部 ${backupList.size} 份配置备份吗？此操作不可撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearAll = false
+                    onClearAll()
+                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
 }
 
 @Composable

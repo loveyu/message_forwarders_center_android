@@ -151,17 +151,17 @@
 
         <activity
             android:name=".test.udp2raw.Udp2RawTestActivity"
-
+            android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 
         <activity
             android:name=".test.m2m.M2mTestActivity"
-
+            android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 
         <activity
             android:name=".test.m2m.M2mFullTestActivity"
-
+            android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 
         <activity
@@ -269,7 +269,6 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.USER_UNLOCKED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
 

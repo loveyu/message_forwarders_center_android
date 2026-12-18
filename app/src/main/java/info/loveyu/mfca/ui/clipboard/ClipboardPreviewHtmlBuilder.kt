@@ -22,6 +22,8 @@ fun createPreviewWebView(
         settings.apply {
             javaScriptEnabled = enableJs
             domStorageEnabled = false
+            allowFileAccess = false
+            allowContentAccess = false
         }
         setBackgroundColor(Color.TRANSPARENT)
         loadDataWithBaseURL(null, htmlContent, "text/html", "UTF-8", null)

@@ -28,7 +28,7 @@ suspend fun runM2mTest(
     addLog: (String) -> Unit,
     setStep: (Int, M2mStepStatus) -> Unit,
 ) {
-    val workDir = File(context.filesDir, "m2m_test").apply { mkdirs() }
+    val workDir = withContext(Dispatchers.IO) { File(context.filesDir, "m2m_test").apply { mkdirs() } }
     var core: M2mPluginCore? = null
 
     try {
@@ -117,7 +117,7 @@ suspend fun runM2mTest(
             throw e
         } catch (e: Exception) {
             addLog("启动代理失败: ${e.message}")
-            dumpM2mLogFile(logFile, addLog)
+            withContext(Dispatchers.IO) { dumpM2mLogFile(logFile, addLog) }
             setStep(3, M2mStepStatus.FAILED)
             return
         }
@@ -148,7 +148,7 @@ suspend fun runM2mTest(
             throw e
         } catch (e: Exception) {
             addLog("代理就绪检查失败: ${e.message}")
-            dumpM2mLogFile(logFile, addLog)
+            withContext(Dispatchers.IO) { dumpM2mLogFile(logFile, addLog) }
             setStep(4, M2mStepStatus.FAILED)
             return
         }
@@ -222,9 +222,11 @@ suspend fun runM2mTest(
         }
         setStep(6, M2mStepStatus.SUCCESS)
     } finally {
-        try {
-            core?.stop()
-        } catch (_: Exception) {}
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            try {
+                core?.stop()
+            } catch (_: Exception) {}
+        }
     }
 }
 

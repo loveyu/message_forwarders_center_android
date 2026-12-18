@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,9 +46,11 @@ import info.loveyu.mfca.ui.component.openUrl
 import info.loveyu.mfca.ui.notification.FloatingSearchBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ClipboardHistoryContent(
@@ -70,20 +74,23 @@ fun ClipboardHistoryContent(
     var showTimeCleanDialog by remember { mutableStateOf(false) }
     var showPasswordCleanDialog by remember { mutableStateOf(false) }
     var showVerificationCodeCleanDialog by remember { mutableStateOf(false) }
+    var pendingDeleteRecord by remember { mutableStateOf<ClipboardRecord?>(null) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
 
-    val dbHelper = remember { ClipboardHistoryDbHelper(context) }
+    val dbHelper = remember { ClipboardHistoryDbHelper.getInstance(context) }
 
     fun loadRecords() {
-        scope.launch(Dispatchers.IO) {
-            val result = dbHelper.query(
-                keyword = searchKeyword.ifBlank { null }, limit = 200
-            )
-            val count = dbHelper.count(keyword = searchKeyword.ifBlank { null })
-            launch(Dispatchers.Main) {
-                records = result
-                totalCount = count
-                isLoading = false
+        val kw = searchKeyword.ifBlank { null }
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val (result, count) = withContext(Dispatchers.IO) {
+                val list = dbHelper.query(keyword = kw, limit = 200)
+                val total = dbHelper.count(keyword = kw)
+                list to total
             }
+            records = result
+            totalCount = count
+            isLoading = false
         }
     }
 
@@ -206,19 +213,7 @@ fun ClipboardHistoryContent(
                                     else -> linkPickerUrls = urls
                                 }
                             },
-                            onDelete = {
-                                scope.launch(Dispatchers.IO) {
-                                    if (record.notificationPinned) {
-                                        record.notificationId?.let { nid ->
-                                            ClipboardNotificationHelper.unpinNotification(
-                                                context, nid
-                                            )
-                                        }
-                                    }
-                                    dbHelper.deleteById(record.id)
-                                    launch(Dispatchers.Main) { loadRecords() }
-                                }
-                            },
+                            onDelete = { pendingDeleteRecord = record },
                             onClick = {
                                 if (isPureUrl && urls.size == 1) {
                                     openUrl(context, urls.first())
@@ -261,9 +256,43 @@ fun ClipboardHistoryContent(
         )
     }
 
+    pendingDeleteRecord?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRecord = null },
+            title = { Text("确认删除") },
+            text = { Text("确定要删除这条剪贴板历史记录吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteRecord = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                if (target.notificationPinned) {
+                                    target.notificationId?.let { nid ->
+                                        ClipboardNotificationHelper.unpinNotification(context, nid)
+                                    }
+                                }
+                                dbHelper.deleteById(target.id)
+                            }
+                            loadRecords()
+                        }
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRecord = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
     if (showTimeCleanDialog) {
         TimeCleanDialog(
             dbHelper = dbHelper,
+            scope = scope,
             onDismiss = { showTimeCleanDialog = false },
             onDeleted = { deleted ->
                 Toast.makeText(context, "已清理 $deleted 条记录", Toast.LENGTH_SHORT).show()
@@ -274,6 +303,7 @@ fun ClipboardHistoryContent(
     if (showPasswordCleanDialog) {
         PasswordCleanDialog(
             dbHelper = dbHelper,
+            scope = scope,
             onDismiss = { showPasswordCleanDialog = false },
             onDeleted = { deleted ->
                 Toast.makeText(context, "已清理 $deleted 条记录", Toast.LENGTH_SHORT).show()
@@ -284,6 +314,7 @@ fun ClipboardHistoryContent(
     if (showVerificationCodeCleanDialog) {
         VerificationCodeCleanDialog(
             dbHelper = dbHelper,
+            scope = scope,
             onDismiss = { showVerificationCodeCleanDialog = false },
             onDeleted = { deleted ->
                 Toast.makeText(context, "已清理 $deleted 条记录", Toast.LENGTH_SHORT).show()

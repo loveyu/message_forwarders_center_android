@@ -63,7 +63,6 @@ fun NotifyIcon(record: NotifyRecord, size: Dp) {
     }
 }
 
-@Composable
 fun formatRawData(rawData: String): String {
     return try {
         val trimmed = rawData.trimStart()
