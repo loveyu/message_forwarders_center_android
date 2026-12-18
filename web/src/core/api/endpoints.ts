@@ -17,6 +17,7 @@ import type {
   NotificationDeleteResult,
   NotificationTimeRange,
   NotifyHistoryData,
+  PluginConfigContentData,
   PluginConfigRefreshData,
   PluginsData,
   RuleTraceDetail,
@@ -169,6 +170,12 @@ export const debugApi = {
 
   getPlugins: (opt?: SignalOpt) =>
     debugRequest<PluginsData>("/api/debug/plugins", { signal: opt?.signal }),
+
+  getPluginConfig: (params: { kind: "input" | "output"; slot: number }, opt?: SignalOpt) =>
+    debugRequest<PluginConfigContentData>("/api/debug/plugins/config", {
+      query: params,
+      signal: opt?.signal,
+    }),
 
   refreshPluginConfigs: (params?: { kind?: "input" | "output"; slot?: number }) =>
     debugRequest<PluginConfigRefreshData>("/api/debug/action", {

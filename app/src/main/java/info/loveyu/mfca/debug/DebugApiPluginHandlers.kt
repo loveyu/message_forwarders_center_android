@@ -11,6 +11,7 @@ import info.loveyu.mfca.plugin.core.PluginEngine
 import info.loveyu.mfca.plugin.core.SlotConfigRefreshResult
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.SensitiveRedactor
+import fi.iki.elonen.NanoHTTPD.Response.Status
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.round
@@ -76,6 +77,51 @@ internal class DebugApiPluginHandlers(
                 )
                 put("input", inputItems)
                 put("output", outputItems)
+            }
+        return ApiResult.ok(data)
+    }
+
+    /**
+     * 读取指定插件槽位当前缓存的配置文件内容与元信息。
+     */
+    fun handleGetPluginConfig(query: Map<String, String>): ApiResult {
+        val kind = query["kind"]?.trim()?.lowercase()
+        if (kind != "input" && kind != "output") {
+            return ApiResult.error(Status.BAD_REQUEST, "参数 kind 必须为 input 或 output")
+        }
+        val slot = query["slot"]?.trim()?.toIntOrNull()
+        if (slot == null || slot !in 0 until PluginEngine.MAX_SLOTS) {
+            return ApiResult.error(Status.BAD_REQUEST, "参数 slot 必须在 0..9 之间")
+        }
+
+        val prefix = if (kind == "input") "Input" else "Output"
+        val pluginName = "${prefix}_plugin_slot_$slot"
+        val config = ForwardService.currentConfig
+        val slotConfigs = if (kind == "input") config?.plugin?.input.orEmpty() else config?.plugin?.output.orEmpty()
+        val slotConfig = slotConfigs.firstOrNull { it.slot == slot }
+        val engine = if (kind == "input") InputManager.getInputPluginEngine() else OutputManager.getOutputPluginEngine()
+
+        val configFile = PluginManager.getConfigPath(context, pluginName)
+        val content = PluginManager.readCachedConfig(context, pluginName)
+        val cached = content != null && configFile.exists()
+
+        val data =
+            JSONObject().apply {
+                put("kind", kind)
+                put("slot", slot)
+                put("pluginName", pluginName)
+                put("loaded", engine?.isLoaded(slot) == true)
+                put(
+                    "configUrl",
+                    slotConfig?.configUrl?.takeIf { it.isNotBlank() }?.let { SensitiveRedactor.redactUrl(it) } ?: "",
+                )
+                put("hasConfigHeaders", slotConfig?.configHeaders?.isNotEmpty() == true)
+                put("cached", cached)
+                put("cachePath", configFile.absolutePath)
+                put("sizeBytes", if (cached) configFile.length() else 0L)
+                put("updatedMs", if (cached) configFile.lastModified() else 0L)
+                put("error", engine?.getSlotConfigError(slot) ?: JSONObject.NULL)
+                put("content", content ?: JSONObject.NULL)
             }
         return ApiResult.ok(data)
     }

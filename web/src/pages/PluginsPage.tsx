@@ -1,11 +1,12 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { Alert, App as AntdApp, Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from "antd"
 import type { ColumnsType } from "antd/es/table"
-import { CloudDownloadOutlined, ReloadOutlined } from "@ant-design/icons"
+import { CloudDownloadOutlined, EyeOutlined, ReloadOutlined } from "@ant-design/icons"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { PluginSlotItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
+import { PluginConfigDrawer } from "./plugins/PluginConfigDrawer"
 import { PluginLogsCard } from "./plugins/PluginLogsCard"
 
 function formatBytes(bytes: number): string {
@@ -15,10 +16,23 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+function formatUpdatedTime(ms?: number): string {
+  if (!ms) return ""
+  return new Date(ms).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  })
+}
+
 export default function PluginsPage() {
   const { message } = AntdApp.useApp()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
+  const [viewingSlotKey, setViewingSlotKey] = useState<string | null>(null)
 
   const pluginsQuery = useQuery({
     queryKey: ["plugins"],
@@ -53,6 +67,11 @@ export default function PluginsPage() {
   }, [pluginsQuery.data])
 
   const hasRemoteConfigSlot = useMemo(() => allSlots.some((s) => Boolean(s.configUrl)), [allSlots])
+
+  const viewingSlot = useMemo(
+    () => allSlots.find((s) => `${s.kind}-${s.slot}` === viewingSlotKey) ?? null,
+    [allSlots, viewingSlotKey],
+  )
 
   const columns: ColumnsType<PluginSlotItem> = [
     {
@@ -134,34 +153,54 @@ export default function PluginsPage() {
       title: "来源 / 配置 / 错误",
       key: "source",
       render: (_, r) => (
-        <div className="space-y-0.5 text-xs">
+        <div className="space-y-1 text-xs">
           {r.configuredUrl && (
             <Tooltip title={r.configuredUrl}>
-              <div className="max-w-xs truncate opacity-80">{r.configuredUrl}</div>
+              <div className="max-w-lg truncate opacity-85">{r.configuredUrl}</div>
             </Tooltip>
           )}
-          {r.configUrl && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Tooltip title={r.configUrl}>
-                <Tag color={r.configCached ? "processing" : "default"} className="!m-0 !text-[10px]">
+          {(r.configUrl || r.configCached) && (
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Tag color={r.configCached ? "processing" : "default"} className="!m-0 !text-[11px]">
                   {r.configCached
                     ? `配置已缓存 (${formatBytes(r.configSizeBytes ?? 0)})`
                     : "配置未缓存"}
                 </Tag>
-              </Tooltip>
-              <Button
-                size="small"
-                type="link"
-                className="!h-auto !p-0 !text-xs"
-                loading={refreshConfigMutation.isPending}
-                onClick={() => refreshConfigMutation.mutate({ kind: r.kind, slot: r.slot })}
-              >
-                更新配置
-              </Button>
+                {r.configUpdatedMs ? (
+                  <span className="opacity-60">更新于 {formatUpdatedTime(r.configUpdatedMs)}</span>
+                ) : null}
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<EyeOutlined />}
+                  className="!h-auto !p-0 !text-xs"
+                  onClick={() => setViewingSlotKey(`${r.kind}-${r.slot}`)}
+                >
+                  查看配置
+                </Button>
+                {r.configUrl && (
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<CloudDownloadOutlined />}
+                    className="!h-auto !p-0 !text-xs"
+                    loading={refreshConfigMutation.isPending}
+                    onClick={() => refreshConfigMutation.mutate({ kind: r.kind, slot: r.slot })}
+                  >
+                    更新配置
+                  </Button>
+                )}
+              </div>
+              {r.configUrl && (
+                <Tooltip title={r.configUrl}>
+                  <div className="max-w-lg truncate opacity-65">configUrl: {r.configUrl}</div>
+                </Tooltip>
+              )}
             </div>
           )}
           <Tooltip title={r.installedPath}>
-            <div className="max-w-xs truncate opacity-50">{r.installedPath}</div>
+            <div className="max-w-lg truncate opacity-50">{r.installedPath}</div>
           </Tooltip>
           {r.error && <Typography.Text type="danger">{r.error}</Typography.Text>}
           {r.configError && <Typography.Text type="danger">{r.configError}</Typography.Text>}
@@ -284,6 +323,15 @@ export default function PluginsPage() {
       </Card>
 
       <PluginLogsCard slots={allSlots} />
+
+      <PluginConfigDrawer
+        slotItem={viewingSlot}
+        refreshing={refreshConfigMutation.isPending}
+        onClose={() => setViewingSlotKey(null)}
+        onRefreshRemote={async (item) => {
+          await refreshConfigMutation.mutateAsync({ kind: item.kind, slot: item.slot })
+        }}
+      />
     </div>
   )
 }

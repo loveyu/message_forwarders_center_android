@@ -267,6 +267,8 @@ internal class DebugApiServer(
                 logFileHandlers.handleDeleteLogFile(body)
             uri == "/api/debug/plugins" && method == Method.GET ->
                 pluginHandlers.handlePlugins()
+            uri == "/api/debug/plugins/config" && method == Method.GET ->
+                pluginHandlers.handleGetPluginConfig(query)
             uri == "/api/debug/notifications/history" && method == Method.GET ->
                 notificationHandlers.handleListNotifyHistory(query)
             uri == "/api/debug/notifications/history/delete" && method == Method.POST ->

@@ -50,6 +50,21 @@ export interface PluginConfigRefreshData {
   items: PluginConfigRefreshItem[]
 }
 
+export interface PluginConfigContentData {
+  kind: "input" | "output"
+  slot: number
+  pluginName: string
+  loaded: boolean
+  configUrl: string
+  hasConfigHeaders: boolean
+  cached: boolean
+  cachePath: string
+  sizeBytes: number
+  updatedMs: number
+  error: string | null
+  content: string | null
+}
+
 export interface PluginsData {
   abi: string
   downloadProxy: string
