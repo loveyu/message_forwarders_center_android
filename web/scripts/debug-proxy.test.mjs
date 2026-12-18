@@ -16,16 +16,30 @@ import {
 } from "./debug-proxy-http.mjs"
 import { sanitizeDebugPackage } from "./debug-target-resolver.mjs"
 
-test("validateProxyAdminRequest 拦截局域网、跨站与非 JSON POST", () => {
-  // 非 loopback IP 直接拒绝
-  assert.equal(
-    validateProxyAdminRequest({
-      method: "GET",
-      headers: { host: "192.168.1.10:17325" },
-      socket: { remoteAddress: "192.168.1.20" },
-    }).statusCode,
-    403,
-  )
+test("validateProxyAdminRequest 放行本机与 RFC1918，拦截公网、跨站与非 JSON POST", () => {
+  // 公网与非 RFC1918 IP 直接拒绝
+  for (const remoteAddress of ["203.0.113.10", "172.32.0.1", "100.64.0.1"]) {
+    assert.equal(
+      validateProxyAdminRequest({
+        method: "GET",
+        headers: { host: "10.11.11.8:17325" },
+        socket: { remoteAddress },
+      }).statusCode,
+      403,
+    )
+  }
+
+  // RFC1918 私网 IP 放行
+  for (const remoteAddress of ["10.11.11.20", "172.16.0.5", "172.31.255.254", "::ffff:192.168.1.20"]) {
+    assert.equal(
+      validateProxyAdminRequest({
+        method: "GET",
+        headers: { host: "10.11.11.8:17325" },
+        socket: { remoteAddress },
+      }).ok,
+      true,
+    )
+  }
 
   // 跨站 Sec-Fetch-Site 拒绝
   assert.equal(

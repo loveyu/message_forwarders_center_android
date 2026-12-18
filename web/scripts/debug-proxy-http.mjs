@@ -39,6 +39,16 @@ export function isLoopbackIp(ip) {
   )
 }
 
+export function isRfc1918Ip(ip) {
+  const normalized = normalizeIp(ip)
+  const parts = normalized.split(".")
+  if (parts.length !== 4) return false
+  const octets = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1))
+  if (octets.some((n) => n < 0 || n > 255)) return false
+  const [a, b] = octets
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
 export function isLinkLocalIp(ip) {
   const normalized = normalizeIp(ip).toLowerCase()
   return normalized.startsWith("169.254.") || normalized.startsWith("fe80:")
@@ -235,15 +245,15 @@ export function isProxyRequestPath(reqUrl) {
 }
 
 /**
- * 校验 `/__fg_proxy/config` 管理端点来源安全边界：
- * - 仅允许本机 loopback IP 访问，防止局域网未授权修改 ADB 目标
+ * 校验 `/__fg_proxy/*` 管理端点来源安全边界：
+ * - 仅允许本机 loopback 或局域网 RFC1918 私网 IP 访问，阻断公网未授权调用
  * - 拒绝跨站 `Sec-Fetch-Site: cross-site` 或非同源 `Origin`
  * - POST 强制 `Content-Type: application/json`，阻断简单请求 CSRF
  */
 export function validateProxyAdminRequest(req) {
   const remoteIp = normalizeIp(req.socket?.remoteAddress)
-  if (!remoteIp || !isLoopbackIp(remoteIp)) {
-    return { ok: false, statusCode: 403, error: "仅允许本机访问开发代理配置接口" }
+  if (!remoteIp || (!isLoopbackIp(remoteIp) && !isRfc1918Ip(remoteIp))) {
+    return { ok: false, statusCode: 403, error: "仅允许本机或局域网（RFC1918）访问开发代理配置接口" }
   }
 
   const secFetchSite = String(req.headers?.["sec-fetch-site"] || "").toLowerCase()
