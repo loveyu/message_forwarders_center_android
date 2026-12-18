@@ -71,16 +71,6 @@ internal class DebugApiControlHandlers(private val context: Context) {
             return ApiResult.error(Status.BAD_REQUEST, "配置校验失败", validation.toJson())
         }
 
-        if (persist) {
-            preferences.saveFullConfig(yamlText)
-            if (!configUrl.isNullOrBlank()) {
-                preferences.configFilePath = configUrl
-            }
-        }
-        if (!configUrl.isNullOrBlank()) {
-            ForwardService.currentConfigUrl = configUrl
-        }
-
         val startNs = System.nanoTime()
         val service =
             ensureForwardServiceAlive()
@@ -91,6 +81,19 @@ internal class DebugApiControlHandlers(private val context: Context) {
         val applyError = service.applyConfigAndAwait(parsedConfig)
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
+        val persisted = applyError == null && persist
+        if (applyError == null) {
+            if (persist) {
+                preferences.saveFullConfig(yamlText)
+                if (!configUrl.isNullOrBlank()) {
+                    preferences.configFilePath = configUrl
+                }
+            }
+            if (!configUrl.isNullOrBlank()) {
+                ForwardService.currentConfigUrl = configUrl
+            }
+        }
+
         val components = getAllComponentStatuses(context)
         val errorComponents = components.filter { !it.error.isNullOrBlank() }
 
@@ -98,7 +101,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
             JSONObject().apply {
                 put("applied", applyError == null)
                 if (applyError != null) put("applyError", applyError)
-                put("persisted", persist)
+                put("persisted", persisted)
                 put("isRunning", ForwardService.isRunning)
                 put("elapsedMs", elapsedMs)
                 put("warnings", JSONArray(validation.warnings))
@@ -259,8 +262,11 @@ internal class DebugApiControlHandlers(private val context: Context) {
                         JSONObject().apply {
                             put("temporaryConfig", false)
                             put("source", source)
+                            put("dryRun", dryRun)
+                            put("executeCalls", executeCalls)
+                            put("elapsedMs", 0L)
                             put("droppedByInputPlugin", true)
-                            put("matchedRules", 0)
+                            put("matchedRuleCount", 0)
                             put("rules", JSONArray())
                         },
                     )

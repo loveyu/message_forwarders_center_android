@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Outlet, useLocation, useNavigate } from "react-router"
 import {
   ClockCircleOutlined,
@@ -11,8 +11,9 @@ import {
 } from "@ant-design/icons"
 import { App as AntdApp, Button, Layout, Space, Tag, Tooltip, Typography } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { getDebugApiConnectionHint } from "@/core/api/client"
+import { getDebugApiConnectionHint, type DebugApiConnectionHint } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
+import type { DebugStatusData } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore, type ThemePreference } from "@/core/store/app"
 import { AdminNav } from "./AdminNav"
@@ -36,13 +37,76 @@ const NAV_TITLES: Record<string, string> = {
 
 const AUTO_EXTEND_THRESHOLD_SEC = 10 * 60
 const AUTO_EXTEND_MINUTES = 60
-const AUTO_EXTEND_CHECK_INTERVAL_MS = 60_000
+const AUTO_EXTEND_MAX_IDLE_MS = 60 * 60 * 1000
 
 function formatRemain(sec: number): string {
   const safe = Math.max(0, Math.floor(sec))
   const m = Math.floor(safe / 60)
   const s = safe % 60
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+}
+
+/**
+ * 隔离 1 秒倒计时刷新状态，避免顶栏每秒触发 AdminLayout 与子路由页面整树重渲染。
+ */
+function DebugApiCountdownControls({
+  isMobile,
+  status,
+  dataUpdatedAt,
+  isError,
+  hasToken,
+  errorHint,
+  extending,
+  onExtend,
+}: {
+  isMobile: boolean
+  status?: DebugStatusData
+  dataUpdatedAt: number
+  isError: boolean
+  hasToken: boolean
+  errorHint: DebugApiConnectionHint | null
+  extending: boolean
+  onExtend: () => void
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const serverSec = status?.debugApi.remainingSec
+  const remainingSec =
+    serverSec == null
+      ? 0
+      : Math.max(0, serverSec - Math.max(0, Math.floor((nowMs - dataUpdatedAt) / 1000)))
+  const formattedRemain = formatRemain(remainingSec)
+
+  return (
+    <>
+      {isMobile && (status || (isError && hasToken)) && (
+        <MobileStatusPopover
+          status={status}
+          isError={isError}
+          errorHint={errorHint}
+          formattedRemain={formattedRemain}
+          extending={extending}
+          onExtend={onExtend}
+        />
+      )}
+      {status && (
+        <Tooltip title="页面活跃且剩余不足 10 分钟时自动续期，也可点击手动延长 60 分钟">
+          <Button
+            size="small"
+            icon={<ClockCircleOutlined />}
+            loading={extending}
+            onClick={onExtend}
+          >
+            {isMobile ? formattedRemain : `剩余 ${formattedRemain} (+1h)`}
+          </Button>
+        </Tooltip>
+      )}
+    </>
+  )
 }
 
 export function AdminLayout() {
@@ -70,19 +134,6 @@ export function AdminLayout() {
     retry: false,
   })
 
-  const [nowMs, setNowMs] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => window.clearInterval(timer)
-  }, [])
-
-  const remainingSec = useMemo(() => {
-    const serverSec = statusQuery.data?.debugApi.remainingSec
-    if (serverSec == null) return 0
-    const elapsedSec = Math.max(0, Math.floor((nowMs - statusQuery.dataUpdatedAt) / 1000))
-    return Math.max(0, serverSec - elapsedSec)
-  }, [statusQuery.data, statusQuery.dataUpdatedAt, nowMs])
-
   const extendMutation = useMutation({
     mutationFn: ({ minutes }: { minutes: number; auto?: boolean }) =>
       debugApi.runAction("extendDebugApi", { minutes }),
@@ -103,39 +154,38 @@ export function AdminLayout() {
   })
 
   const autoExtendBusyRef = useRef(false)
+  const lastActivityMsRef = useRef<number>(Date.now())
   const { mutateAsync: runExtendAsync } = extendMutation
 
   useEffect(() => {
-    if (!token || authPromptOpen) return
-    let cancelled = false
-
-    const checkAndAutoExtend = async () => {
-      if (cancelled || autoExtendBusyRef.current) return
-      autoExtendBusyRef.current = true
-      try {
-        const status = await debugApi.getStatus()
-        if (cancelled) return
-        const remain = status.debugApi.remainingSec
-        if (remain > 0 && remain <= AUTO_EXTEND_THRESHOLD_SEC) {
-          await runExtendAsync({ minutes: AUTO_EXTEND_MINUTES, auto: true })
-        }
-      } catch {
-        // 静默忽略，等待下次每分钟巡检
-      } finally {
-        autoExtendBusyRef.current = false
-      }
+    const markActive = () => {
+      lastActivityMsRef.current = Date.now()
     }
-
-    void checkAndAutoExtend()
-    const timer = window.setInterval(() => {
-      void checkAndAutoExtend()
-    }, AUTO_EXTEND_CHECK_INTERVAL_MS)
-
+    window.addEventListener("pointerdown", markActive, { passive: true })
+    window.addEventListener("keydown", markActive, { passive: true })
     return () => {
-      cancelled = true
-      window.clearInterval(timer)
+      window.removeEventListener("pointerdown", markActive)
+      window.removeEventListener("keydown", markActive)
     }
-  }, [token, authPromptOpen, runExtendAsync])
+  }, [])
+
+  // 复用 statusQuery 的轮询结果触发自动续期；页面隐藏或长时间无操作时暂停续期，保留 1 小时自动关闭安全边界
+  const serverRemainingSec = statusQuery.data?.debugApi.remainingSec
+  useEffect(() => {
+    if (!token || authPromptOpen || serverRemainingSec == null) return
+    if (document.hidden || Date.now() - lastActivityMsRef.current > AUTO_EXTEND_MAX_IDLE_MS) return
+    if (serverRemainingSec <= 0 || serverRemainingSec > AUTO_EXTEND_THRESHOLD_SEC) return
+    if (autoExtendBusyRef.current) return
+
+    autoExtendBusyRef.current = true
+    void runExtendAsync({ minutes: AUTO_EXTEND_MINUTES, auto: true })
+      .catch(() => {
+        // 静默忽略，等待下次状态轮询重试
+      })
+      .finally(() => {
+        autoExtendBusyRef.current = false
+      })
+  }, [token, authPromptOpen, serverRemainingSec, runExtendAsync])
 
   const cycleTheme = () => {
     const order: ThemePreference[] = ["auto", "light", "dark"]
@@ -148,7 +198,6 @@ export function AdminLayout() {
   const statusErrorHint = statusQuery.isError ? getDebugApiConnectionHint(statusQuery.error) : null
   const selectedNavKey = location.pathname === "" ? "/" : location.pathname
   const currentNavLabel = NAV_TITLES[selectedNavKey] ?? "FlowGate"
-  const formattedRemain = formatRemain(remainingSec)
 
   const handleMenuSelect = (key: string) => {
     navigate(key)
@@ -208,28 +257,16 @@ export function AdminLayout() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-            {isMobile && (statusQuery.data || (statusQuery.isError && token)) && (
-              <MobileStatusPopover
-                status={statusQuery.data}
-                isError={statusQuery.isError}
-                errorHint={statusErrorHint}
-                formattedRemain={formattedRemain}
-                extending={extendMutation.isPending}
-                onExtend={() => extendMutation.mutate({ minutes: AUTO_EXTEND_MINUTES })}
-              />
-            )}
-            {statusQuery.data && (
-              <Tooltip title="剩余不足 10 分钟时自动续期，也可点击手动延长 60 分钟">
-                <Button
-                  size="small"
-                  icon={<ClockCircleOutlined />}
-                  loading={extendMutation.isPending}
-                  onClick={() => extendMutation.mutate({ minutes: AUTO_EXTEND_MINUTES })}
-                >
-                  {isMobile ? formattedRemain : `剩余 ${formattedRemain} (+1h)`}
-                </Button>
-              </Tooltip>
-            )}
+            <DebugApiCountdownControls
+              isMobile={isMobile}
+              status={statusQuery.data}
+              dataUpdatedAt={statusQuery.dataUpdatedAt}
+              isError={statusQuery.isError}
+              hasToken={Boolean(token)}
+              errorHint={statusErrorHint}
+              extending={extendMutation.isPending}
+              onExtend={() => extendMutation.mutate({ minutes: AUTO_EXTEND_MINUTES })}
+            />
             <Tooltip title={`切换主题（当前：${themeLabel}）`}>
               <Button
                 type="text"

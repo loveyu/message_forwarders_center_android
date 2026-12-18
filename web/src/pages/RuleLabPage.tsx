@@ -8,6 +8,7 @@ import {
   Checkbox,
   Col,
   Input,
+  Popconfirm,
   Row,
   Space,
   Switch,
@@ -72,7 +73,11 @@ export default function RuleLabPage() {
     },
     onSuccess: (res) => {
       setTraceResult(res)
-      message.success(`规则演练完成：命中 ${res.matchedRuleCount} 条规则 (${res.elapsedMs}ms)`)
+      if (res.droppedByInputPlugin) {
+        message.warning("消息已被前置 Input 插件丢弃")
+      } else {
+        message.success(`规则演练完成：命中 ${res.matchedRuleCount ?? 0} 条规则 (${res.elapsedMs ?? 0}ms)`)
+      }
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "注入失败"),
   })
@@ -165,15 +170,32 @@ export default function RuleLabPage() {
                 />
               )}
 
-              <Button
-                type="primary"
-                icon={<BugOutlined />}
-                loading={injectMutation.isPending}
-                onClick={() => injectMutation.mutate()}
-                block
-              >
-                执行规则追踪
-              </Button>
+              {!dryRun && !useTempYaml ? (
+                <Popconfirm
+                  title="当前已关闭 Dry-Run，将向目标 Output 真实发送消息，确认执行？"
+                  onConfirm={() => injectMutation.mutate()}
+                >
+                  <Button
+                    type="primary"
+                    danger
+                    icon={<BugOutlined />}
+                    loading={injectMutation.isPending}
+                    block
+                  >
+                    执行规则追踪（真实发送）
+                  </Button>
+                </Popconfirm>
+              ) : (
+                <Button
+                  type="primary"
+                  icon={<BugOutlined />}
+                  loading={injectMutation.isPending}
+                  onClick={() => injectMutation.mutate()}
+                  block
+                >
+                  执行规则追踪
+                </Button>
+              )}
             </div>
           </Card>
         </Col>
@@ -192,8 +214,9 @@ export default function RuleLabPage() {
                     {traceResult.dryRun ? "Dry-Run" : "真实发送"}
                   </Tag>
                   {traceResult.temporaryConfig && <Tag color="purple">离线临时 YAML</Tag>}
-                  <Tag>命中规则: {traceResult.matchedRuleCount}</Tag>
-                  <Tag>耗时: {traceResult.elapsedMs}ms</Tag>
+                  {traceResult.droppedByInputPlugin && <Tag color="warning">前置插件已丢弃</Tag>}
+                  <Tag>命中规则: {traceResult.matchedRuleCount ?? 0}</Tag>
+                  <Tag>耗时: {traceResult.elapsedMs ?? 0}ms</Tag>
                 </Space>
 
                 <RuleTraceViewer rules={traceResult.rules} />

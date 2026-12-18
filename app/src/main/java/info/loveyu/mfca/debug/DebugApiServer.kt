@@ -3,6 +3,7 @@ package info.loveyu.mfca.debug
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.http.BoundedNanoHttpdRunner
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -150,6 +151,10 @@ internal class DebugApiServer(
 
     @Volatile private var authToken: String = initialToken
 
+    init {
+        setAsyncRunner(BoundedNanoHttpdRunner("debug-api", maxThreads = 16))
+    }
+
     private val handlers = DebugApiHandlers(context.applicationContext)
     private val controlHandlers = DebugApiControlHandlers(context.applicationContext)
     private val settingsHandlers =
@@ -203,6 +208,8 @@ internal class DebugApiServer(
             if (method == Method.POST || method == Method.PUT) {
                 try {
                     readRequestBody(session)
+                } catch (e: LengthRequiredException) {
+                    return jsonError(Response.Status.LENGTH_REQUIRED, e.message ?: "length required")
                 } catch (e: PayloadTooLargeException) {
                     return jsonError(Response.Status.PAYLOAD_TOO_LARGE, e.message ?: "body too large")
                 } catch (e: Exception) {
@@ -416,8 +423,19 @@ internal class DebugApiServer(
     }
 
     private fun readRequestBody(session: IHTTPSession): String {
-        val contentLength = session.headers["content-length"]?.toLongOrNull() ?: 0L
-        if (contentLength <= 0L) return ""
+        val rawLength = session.headers["content-length"]?.trim()
+        val transferEncoding = session.headers["transfer-encoding"]?.trim()
+        if (rawLength == null && transferEncoding?.contains("chunked", ignoreCase = true) == true) {
+            throw LengthRequiredException("暂不支持 chunked 编码，请提供 Content-Length")
+        }
+        val contentLength =
+            if (rawLength == null) {
+                0L
+            } else {
+                rawLength.toLongOrNull()?.takeIf { it >= 0L }
+                    ?: throw IOException("无效的 Content-Length: $rawLength")
+            }
+        if (contentLength == 0L) return ""
         if (contentLength > MAX_BODY_BYTES) {
             throw PayloadTooLargeException("请求体超过限制 (${MAX_BODY_BYTES} bytes)")
         }
@@ -451,6 +469,8 @@ internal class DebugApiServer(
     }
 
     private class PayloadTooLargeException(message: String) : IOException(message)
+
+    private class LengthRequiredException(message: String) : IOException(message)
 }
 
 internal data class ApiResult(

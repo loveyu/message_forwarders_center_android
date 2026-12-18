@@ -33,7 +33,7 @@ class NotificationInput(
     @Volatile
     private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
-    private val dbHelper by lazy { CapturedNotificationDbHelper(context.applicationContext) }
+    private val dbHelper by lazy { CapturedNotificationDbHelper.getInstance(context) }
 
     private val captureCallback: (CapturedNotificationEvent, Boolean, Int) -> Unit =
         { event, isSelf, _ -> handleCapturedEvent(event, isSelf) }

@@ -14,12 +14,21 @@ import kotlinx.coroutines.flow.StateFlow
  * 存储通过 NotifyOutput 发送的通知记录
  */
 class NotifyHistoryDbHelper(context: Context) :
-    SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+    SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
         const val DATABASE_NAME = "notify_history.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
         const val TABLE_NAME = "notify_records"
+
+        @Volatile
+        private var instance: NotifyHistoryDbHelper? = null
+
+        fun getInstance(context: Context): NotifyHistoryDbHelper {
+            return instance ?: synchronized(this) {
+                instance ?: NotifyHistoryDbHelper(context.applicationContext).also { instance = it }
+            }
+        }
 
         private val _changeVersion = MutableStateFlow(0)
         val changeVersion: StateFlow<Int> = _changeVersion
@@ -43,6 +52,29 @@ class NotifyHistoryDbHelper(context: Context) :
 
         // 默认最大保留记录数
         const val DEFAULT_MAX_RECORDS = 1000
+
+        private val SUMMARY_COLUMNS =
+            arrayOf(
+                COL_ID,
+                COL_NOTIFY_ID,
+                COL_TITLE,
+                COL_CONTENT,
+                COL_OUTPUT_NAME,
+                COL_CHANNEL,
+                COL_TAG,
+                COL_GROUP,
+                COL_ICON_URL,
+                COL_SOURCE_RULE,
+                COL_SOURCE_INPUT,
+                COL_POPUP,
+                COL_PERSISTENT,
+                COL_CREATED_AT,
+            )
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -66,14 +98,16 @@ class NotifyHistoryDbHelper(context: Context) :
             )
         """.trimIndent())
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notify_created_at ON $TABLE_NAME($COL_CREATED_AT DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_notify_notify_id ON $TABLE_NAME($COL_NOTIFY_ID)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notify_output_name ON $TABLE_NAME($COL_OUTPUT_NAME)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notify_source_rule ON $TABLE_NAME($COL_SOURCE_RULE)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notify_channel ON $TABLE_NAME($COL_CHANNEL)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_NAME")
-        onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_notify_notify_id ON $TABLE_NAME($COL_NOTIFY_ID)")
+        }
     }
 
     /**
@@ -111,7 +145,8 @@ class NotifyHistoryDbHelper(context: Context) :
         outputName: String? = null,
         timeRange: TimeRange = TimeRange.ALL,
         limit: Int = 100,
-        offset: Int = 0
+        offset: Int = 0,
+        includeRawData: Boolean = true,
     ): List<NotifyRecord> {
         val db = readableDatabase
         val selection = buildSelection(keyword, sourceRule, outputName, timeRange)
@@ -119,14 +154,14 @@ class NotifyHistoryDbHelper(context: Context) :
 
         val cursor = db.query(
             TABLE_NAME,
-            null,
+            if (includeRawData) null else SUMMARY_COLUMNS,
             selection,
             selectionArgs,
             null, null,
             "$COL_CREATED_AT DESC",
             "$limit OFFSET $offset"
         )
-        return cursorToList(cursor)
+        return cursorToList(cursor, includeRawData = includeRawData)
     }
 
     /**
@@ -176,16 +211,12 @@ class NotifyHistoryDbHelper(context: Context) :
         val baseArgs = buildSelectionArgs(keyword, null, null, TimeRange.ALL)
         val args = baseArgs.toList() + target.createdAt.toString()
 
-        val cursor = db.rawQuery(
+        return db.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_NAME WHERE $fullSelection",
             args.toTypedArray()
-        )
-        var position = -1
-        if (cursor.moveToFirst()) {
-            position = cursor.getInt(0)
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else -1
         }
-        cursor.close()
-        return position
     }
 
     /**
@@ -201,16 +232,12 @@ class NotifyHistoryDbHelper(context: Context) :
         val selection = buildSelection(keyword, sourceRule, outputName, timeRange)
         val selectionArgs = buildSelectionArgs(keyword, sourceRule, outputName, timeRange)
 
-        val cursor = db.rawQuery(
+        return db.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_NAME${if (selection.isNullOrEmpty()) "" else " WHERE $selection"}",
             selectionArgs
-        )
-        var count = 0
-        if (cursor.moveToFirst()) {
-            count = cursor.getInt(0)
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
-        cursor.close()
-        return count
     }
 
     /**
@@ -218,18 +245,18 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun getDistinctSourceRules(): List<String> {
         val db = readableDatabase
-        val cursor = db.query(
+        val result = mutableListOf<String>()
+        db.query(
             true, TABLE_NAME,
             arrayOf(COL_SOURCE_RULE),
             "$COL_SOURCE_RULE IS NOT NULL AND $COL_SOURCE_RULE != ''",
             null, null, null,
             COL_SOURCE_RULE, null
-        )
-        val result = mutableListOf<String>()
-        while (cursor.moveToNext()) {
-            result.add(cursor.getString(0))
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(0))
+            }
         }
-        cursor.close()
         return result
     }
 
@@ -238,17 +265,17 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun getDistinctOutputNames(): List<String> {
         val db = readableDatabase
-        val cursor = db.query(
+        val result = mutableListOf<String>()
+        db.query(
             true, TABLE_NAME,
             arrayOf(COL_OUTPUT_NAME),
             null, null, null, null,
             COL_OUTPUT_NAME, null
-        )
-        val result = mutableListOf<String>()
-        while (cursor.moveToNext()) {
-            result.add(cursor.getString(0))
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(0))
+            }
         }
-        cursor.close()
         return result
     }
 
@@ -315,18 +342,13 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun cleanupOldRecords(maxRecords: Int = DEFAULT_MAX_RECORDS): Int {
         val db = writableDatabase
-        val cursor = db.rawQuery(
-            "SELECT COUNT(*) FROM $TABLE_NAME", null
-        )
-        var total = 0
-        if (cursor.moveToFirst()) {
-            total = cursor.getInt(0)
-        }
-        cursor.close()
+        val total =
+            db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getInt(0) else 0
+            }
 
         if (total <= maxRecords) return 0
 
-        val toDelete = total - maxRecords
         val deleted = db.delete(
             TABLE_NAME,
             "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME ORDER BY $COL_CREATED_AT DESC LIMIT -1 OFFSET $maxRecords)",
@@ -388,22 +410,23 @@ class NotifyHistoryDbHelper(context: Context) :
         return args.toTypedArray()
     }
 
-    private fun cursorToList(cursor: Cursor): List<NotifyRecord> {
+    private fun cursorToList(cursor: Cursor, includeRawData: Boolean = true): List<NotifyRecord> {
         val records = mutableListOf<NotifyRecord>()
-        while (cursor.moveToNext()) {
-            records.add(cursorToRecord(cursor))
+        cursor.use {
+            while (it.moveToNext()) {
+                records.add(cursorToRecord(it, includeRawData))
+            }
         }
-        cursor.close()
         return records
     }
 
-    private fun cursorToRecord(cursor: Cursor): NotifyRecord {
+    private fun cursorToRecord(cursor: Cursor, includeRawData: Boolean = true): NotifyRecord {
         return NotifyRecord(
             id = cursor.getLong(cursor.getColumnIndexOrThrow(COL_ID)),
             notifyId = cursor.getInt(cursor.getColumnIndexOrThrow(COL_NOTIFY_ID)),
             title = cursor.getString(cursor.getColumnIndexOrThrow(COL_TITLE)),
             content = cursor.getString(cursor.getColumnIndexOrThrow(COL_CONTENT)),
-            rawData = cursor.getString(cursor.getColumnIndexOrThrow(COL_RAW_DATA)),
+            rawData = if (includeRawData) cursor.getString(cursor.getColumnIndexOrThrow(COL_RAW_DATA)) else null,
             outputName = cursor.getString(cursor.getColumnIndexOrThrow(COL_OUTPUT_NAME)),
             channel = cursor.getString(cursor.getColumnIndexOrThrow(COL_CHANNEL)),
             tag = cursor.getString(cursor.getColumnIndexOrThrow(COL_TAG)),

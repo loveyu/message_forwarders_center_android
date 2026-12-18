@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Alert, Form, Input, Modal, Typography } from "antd"
 import { KeyOutlined } from "@ant-design/icons"
 import { useQueryClient } from "@tanstack/react-query"
@@ -16,32 +16,43 @@ export function TokenModal() {
   const [inputToken, setInputToken] = useState(currentToken)
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const verifyEpochRef = useRef(0)
 
   useEffect(() => {
+    verifyEpochRef.current += 1
     if (open) {
       setInputToken(currentToken)
       setErrorMsg(null)
+      setSubmitting(false)
     }
   }, [open, currentToken])
 
   const handleConfirm = async () => {
+    if (submitting) return
     const trimmed = inputToken.trim()
     if (!trimmed) {
       setErrorMsg("请输入调试 Token")
       return
     }
+    const epoch = ++verifyEpochRef.current
     setSubmitting(true)
     setErrorMsg(null)
     try {
       await debugApi.getStatus(trimmed)
+      if (verifyEpochRef.current !== epoch) return
       setToken(trimmed)
       await queryClient.invalidateQueries()
     } catch (err) {
+      if (verifyEpochRef.current !== epoch) return
       setErrorMsg(err instanceof Error ? err.message : "校验失败")
     } finally {
-      setSubmitting(false)
+      if (verifyEpochRef.current === epoch) {
+        setSubmitting(false)
+      }
     }
   }
+
+  const canDismiss = Boolean(currentToken) && !submitting
 
   return (
     <Modal
@@ -54,12 +65,16 @@ export function TokenModal() {
       open={open}
       onOk={handleConfirm}
       onCancel={() => {
-        if (currentToken) setAuthPromptOpen(false)
+        if (canDismiss) setAuthPromptOpen(false)
       }}
       okText="验证并连接"
-      cancelButtonProps={{ style: { display: currentToken ? undefined : "none" } }}
-      maskClosable={Boolean(currentToken)}
-      closable={Boolean(currentToken)}
+      cancelButtonProps={{
+        disabled: submitting,
+        style: { display: currentToken ? undefined : "none" },
+      }}
+      maskClosable={canDismiss}
+      closable={canDismiss}
+      keyboard={canDismiss}
       confirmLoading={submitting}
       destroyOnHidden
     >

@@ -116,11 +116,14 @@ internal class DebugApiSettingsHandlers(
         if (json.has("receivingEnabled")) {
             val target = json.optBoolean("receivingEnabled")
             if (ForwardService.isReceivingEnabled != target) {
-                if (ForwardService.isServiceAlive()) {
-                    controlHandlers.sendServiceAction(ForwardService.ACTION_TOGGLE_RECEIVE)
+                val service = ForwardService.serviceInstance
+                if (service != null) {
+                    service.setReceivingEnabled(target)
                 } else {
                     ForwardService.isReceivingEnabled = target
                     preferences.receivingEnabled = target
+                    val currentStatus = AppStatusManager.loadStatus(context)
+                    AppStatusManager.saveStatus(context, currentStatus.copy(isReceivingEnabled = target))
                 }
             }
             updated.add("receivingEnabled")
@@ -129,11 +132,14 @@ internal class DebugApiSettingsHandlers(
         if (json.has("forwardingEnabled")) {
             val target = json.optBoolean("forwardingEnabled")
             if (ForwardService.isForwardingEnabled != target) {
-                if (ForwardService.isServiceAlive()) {
-                    controlHandlers.sendServiceAction(ForwardService.ACTION_TOGGLE_FORWARD)
+                val service = ForwardService.serviceInstance
+                if (service != null) {
+                    service.setForwardingEnabled(target)
                 } else {
                     ForwardService.isForwardingEnabled = target
                     preferences.forwardingEnabled = target
+                    val currentStatus = AppStatusManager.loadStatus(context)
+                    AppStatusManager.saveStatus(context, currentStatus.copy(isForwardingEnabled = target))
                 }
             }
             updated.add("forwardingEnabled")
@@ -142,10 +148,13 @@ internal class DebugApiSettingsHandlers(
         if (json.has("wakeLockEnabled")) {
             val target = json.optBoolean("wakeLockEnabled")
             if (ForwardService.isWakeLockEnabled != target) {
-                if (ForwardService.isServiceAlive()) {
-                    controlHandlers.sendServiceAction(ForwardService.ACTION_TOGGLE_WAKELOCK)
+                val service = ForwardService.serviceInstance
+                if (service != null) {
+                    service.setWakeLockEnabled(target)
                 } else {
                     ForwardService.isWakeLockEnabled = target
+                    val currentStatus = AppStatusManager.loadStatus(context)
+                    AppStatusManager.saveStatus(context, currentStatus.copy(isWakeLockEnabled = target))
                 }
             }
             updated.add("wakeLockEnabled")
@@ -154,10 +163,13 @@ internal class DebugApiSettingsHandlers(
         if (json.has("wifiLockEnabled")) {
             val target = json.optBoolean("wifiLockEnabled")
             if (ForwardService.isWifiLockEnabled != target) {
-                if (ForwardService.isServiceAlive()) {
-                    controlHandlers.sendServiceAction(ForwardService.ACTION_TOGGLE_WIFILOCK)
+                val service = ForwardService.serviceInstance
+                if (service != null) {
+                    service.setWifiLockEnabled(target)
                 } else {
                     ForwardService.isWifiLockEnabled = target
+                    val currentStatus = AppStatusManager.loadStatus(context)
+                    AppStatusManager.saveStatus(context, currentStatus.copy(isWifiLockEnabled = target))
                 }
             }
             updated.add("wifiLockEnabled")

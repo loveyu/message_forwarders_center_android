@@ -21,7 +21,7 @@ class ClipboardHistoryOutput(
     override val formatSteps get() = config.format
     override val queueRef get() = config.queue
 
-    private val historyDbHelper = ClipboardHistoryDbHelper(context)
+    private val historyDbHelper = ClipboardHistoryDbHelper.getInstance(context)
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
         try {

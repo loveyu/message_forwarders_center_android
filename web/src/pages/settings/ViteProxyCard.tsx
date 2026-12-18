@@ -70,7 +70,8 @@ export function ViteProxyCard() {
   const proxyQ = useQuery({
     queryKey: ["vite-proxy-config"],
     queryFn: fetchViteProxyConfig,
-    refetchInterval: 10_000,
+    enabled: import.meta.env.DEV,
+    refetchInterval: (query) => (query.state.data ? 10_000 : false),
     retry: false,
   })
 

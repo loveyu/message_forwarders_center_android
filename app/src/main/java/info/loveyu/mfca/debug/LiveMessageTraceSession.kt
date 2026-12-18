@@ -315,6 +315,8 @@ private fun describeFirstSkipReason(steps: List<StepTrace>): String? {
     return null
 }
 
+private const val MAX_DETAIL_JSON_CHARS = 256 * 1024
+
 internal fun buildDetailJson(
     traceId: String,
     source: String,
@@ -330,6 +332,28 @@ internal fun buildDetailJson(
     val hdrObj = JSONObject()
     inputHeaders.forEach { (k, v) -> hdrObj.put(k, v) }
 
+    val fullJson =
+        JSONObject()
+            .apply {
+                put("traceId", traceId)
+                put("source", source)
+                put("triggerType", triggerType)
+                put("createdAt", createdAt)
+                put("elapsedMs", elapsedMs)
+                put("inputSize", inputSize)
+                put("inputPreview", inputPreview)
+                put("inputHeaders", hdrObj)
+                put("matchedRuleCount", rules.size)
+                put("rules", JSONArray(rules.map { it.toJson() }))
+                put("events", JSONArray(events.map { it.toJson() }))
+            }
+            .toString()
+
+    if (fullJson.length <= MAX_DETAIL_JSON_CHARS) {
+        return fullJson
+    }
+
+    // 超出单行 SQLite 安全上限时，退化为精简合法 JSON，避免 SQLiteBlobTooBigException
     return JSONObject()
         .apply {
             put("traceId", traceId)
@@ -338,11 +362,13 @@ internal fun buildDetailJson(
             put("createdAt", createdAt)
             put("elapsedMs", elapsedMs)
             put("inputSize", inputSize)
-            put("inputPreview", inputPreview)
+            put("inputPreview", inputPreview.take(512))
             put("inputHeaders", hdrObj)
             put("matchedRuleCount", rules.size)
-            put("rules", JSONArray(rules.map { it.toJson() }))
-            put("events", JSONArray(events.map { it.toJson() }))
+            put("truncated", true)
+            put("originalDetailLength", fullJson.length)
+            put("rules", JSONArray())
+            put("events", JSONArray(events.takeLast(32).map { it.toJson() }))
         }
         .toString()
 }

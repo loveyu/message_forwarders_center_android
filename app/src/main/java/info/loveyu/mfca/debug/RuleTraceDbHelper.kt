@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import info.loveyu.mfca.notification.TimeRange
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 规则调用链持久化记录。
@@ -73,8 +74,9 @@ internal class RuleTraceDbHelper(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "rule_trace.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
         const val TABLE_NAME = "rule_traces"
+        private const val PRUNE_INTERVAL = 20
 
         private const val COL_ID = "id"
         private const val COL_TRACE_ID = "traceId"
@@ -107,6 +109,13 @@ internal class RuleTraceDbHelper(context: Context) :
             )
     }
 
+    private val insertCounter = AtomicInteger(0)
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -130,13 +139,19 @@ internal class RuleTraceDbHelper(context: Context) :
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_rule_traces_created_at ON $TABLE_NAME($COL_CREATED_AT DESC)",
         )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_rule_traces_created_id ON $TABLE_NAME($COL_CREATED_AT DESC, $COL_ID DESC)",
+        )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_rule_traces_source ON $TABLE_NAME($COL_SOURCE)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_rule_traces_status ON $TABLE_NAME($COL_STATUS)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_NAME")
-        onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_rule_traces_created_id ON $TABLE_NAME($COL_CREATED_AT DESC, $COL_ID DESC)",
+            )
+        }
     }
 
     // ── 写入与更新 ──
@@ -158,13 +173,21 @@ internal class RuleTraceDbHelper(context: Context) :
                 put(COL_INPUT_PREVIEW, record.inputPreview)
                 put(COL_DETAIL_JSON, record.detailJson ?: "{}")
             }
-        val rowId = db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
-        if (maxRecords > 0) {
-            db.delete(
-                TABLE_NAME,
-                "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME ORDER BY $COL_CREATED_AT DESC, $COL_ID DESC LIMIT -1 OFFSET ?)",
-                arrayOf(maxRecords.toString()),
-            )
+        val shouldPrune = maxRecords > 0 && insertCounter.incrementAndGet() % PRUNE_INTERVAL == 0
+        var rowId = -1L
+        db.beginTransaction()
+        try {
+            rowId = db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            if (shouldPrune) {
+                db.delete(
+                    TABLE_NAME,
+                    "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME ORDER BY $COL_CREATED_AT DESC, $COL_ID DESC LIMIT -1 OFFSET ?)",
+                    arrayOf(maxRecords.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         return rowId
     }

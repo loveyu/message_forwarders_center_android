@@ -47,7 +47,10 @@ export default function NotificationsPage() {
               </Space>
             ),
             children: (
-              <NotifyHistoryPanel autoRefresh={autoRefresh} onTotalChange={setHistoryTotal} />
+              <NotifyHistoryPanel
+                autoRefresh={autoRefresh && activeTab === "history"}
+                onTotalChange={setHistoryTotal}
+              />
             ),
           },
           {
@@ -60,7 +63,7 @@ export default function NotificationsPage() {
             ),
             children: (
               <CapturedNotificationsPanel
-                autoRefresh={autoRefresh}
+                autoRefresh={autoRefresh && activeTab === "captured"}
                 onTotalChange={setCapturedTotal}
               />
             ),

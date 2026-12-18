@@ -16,8 +16,8 @@ import org.json.JSONObject
  */
 internal class DebugApiNotificationHandlers(private val context: Context) {
 
-    private val historyDb by lazy { NotifyHistoryDbHelper(context.applicationContext) }
-    private val capturedDb by lazy { CapturedNotificationDbHelper(context.applicationContext) }
+    private val historyDb by lazy { NotifyHistoryDbHelper.getInstance(context) }
+    private val capturedDb by lazy { CapturedNotificationDbHelper.getInstance(context) }
 
     companion object {
         private const val DEFAULT_LIMIT = 50

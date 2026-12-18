@@ -5,6 +5,7 @@ import {
   Card,
   Col,
   Descriptions,
+  Popconfirm,
   Row,
   Space,
   Statistic,
@@ -113,16 +114,22 @@ export default function DashboardPage() {
           >
             启动服务
           </Button>
-          <Button
-            size={actionBtnSize}
-            danger
-            icon={<StopOutlined />}
+          <Popconfirm
+            title="确认停止 FlowGate 转发服务？"
+            description="停止后将中断消息接收与转发"
+            onConfirm={() => actionMutation.mutate("stop")}
             disabled={!status?.service.running}
-            loading={actionMutation.isPending && actionMutation.variables === "stop"}
-            onClick={() => actionMutation.mutate("stop")}
           >
-            停止服务
-          </Button>
+            <Button
+              size={actionBtnSize}
+              danger
+              icon={<StopOutlined />}
+              disabled={!status?.service.running}
+              loading={actionMutation.isPending && actionMutation.variables === "stop"}
+            >
+              停止服务
+            </Button>
+          </Popconfirm>
           <Button
             size={actionBtnSize}
             icon={<SyncOutlined />}

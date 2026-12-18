@@ -149,6 +149,36 @@ class RuleTraceAndTopologyTest {
         assertEquals("[binary 6 bytes]", RuleTraceRecorder.formatInputPreview(bin))
         assertEquals("hello", RuleTraceRecorder.formatInputPreview("hello".toByteArray()))
 
+        val largePayload = "a".repeat(20_000).toByteArray()
+        val preview = RuleTraceRecorder.formatInputPreview(largePayload)
+        assertTrue(preview.contains("truncated, total=20000 bytes"))
+        assertTrue(preview.length < 2200)
+
+        val hugeEvents =
+            (1..2000).map { idx ->
+                TraceTimelineEvent(
+                    atMs = idx.toLong(),
+                    stage = "step",
+                    status = "ok",
+                    detail = "x".repeat(256),
+                )
+            }
+        val detailJson =
+            buildDetailJson(
+                traceId = "trace-cap-test",
+                source = "http_in",
+                triggerType = RuleTraceRecord.TRIGGER_LIVE,
+                createdAt = 1L,
+                elapsedMs = 2L,
+                inputSize = 10,
+                inputPreview = "hello",
+                inputHeaders = emptyMap(),
+                rules = emptyList(),
+                events = hugeEvents,
+            )
+        assertTrue(detailJson.length <= 256 * 1024)
+        assertTrue(detailJson.contains("\"truncated\":true"))
+
         assertEquals("sent", DebugApiTraceHandlers.parseStatus("SENT"))
         assertEquals("", DebugApiTraceHandlers.parseStatus(""))
         assertNull(DebugApiTraceHandlers.parseStatus("invalid_status"))

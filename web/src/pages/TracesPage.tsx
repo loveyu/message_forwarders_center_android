@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import {
   Alert,
@@ -30,8 +30,10 @@ export default function TracesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const token = useAppStore((s) => s.token)
+  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
 
   const [keyword, setKeyword] = useState("")
+  const [debouncedKeyword, setDebouncedKeyword] = useState("")
   const [sourceFilter, setSourceFilter] = useState<string | undefined>(undefined)
   const [ruleFilter, setRuleFilter] = useState<string | undefined>(undefined)
   const [outputFilter, setOutputFilter] = useState<string | undefined>(undefined)
@@ -40,6 +42,11 @@ export default function TracesPage() {
   const [page, setPage] = useState(1)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([])
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedKeyword(keyword), 300)
+    return () => window.clearTimeout(t)
+  }, [keyword])
 
   const activeTraceId = searchParams.get("traceId")?.trim() || null
   const setActiveTraceId = useCallback(
@@ -62,7 +69,7 @@ export default function TracesPage() {
 
   const queryParams = useMemo(
     () => ({
-      q: keyword.trim() || undefined,
+      q: debouncedKeyword.trim() || undefined,
       source: sourceFilter,
       ruleName: ruleFilter,
       outputName: outputFilter,
@@ -71,14 +78,14 @@ export default function TracesPage() {
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
     }),
-    [keyword, sourceFilter, ruleFilter, outputFilter, statusFilter, timeRange, page],
+    [debouncedKeyword, sourceFilter, ruleFilter, outputFilter, statusFilter, timeRange, page],
   )
 
   const tracesQ = useQuery({
     queryKey: ["traces", queryParams],
     queryFn: () => debugApi.getTraces(queryParams),
-    enabled: Boolean(token),
-    refetchInterval: autoRefresh ? 3_000 : false,
+    enabled: Boolean(token) && !authPromptOpen,
+    refetchInterval: autoRefresh && !authPromptOpen ? 3_000 : false,
   })
 
   const toggleCaptureMutation = useMutation({
@@ -160,12 +167,9 @@ export default function TracesPage() {
             刷新
           </Button>
           {selectedRowKeys.length > 0 && (
-            <Button
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              loading={deleteMutation.isPending}
-              onClick={() => {
+            <Popconfirm
+              title={`确认删除选中的 ${selectedRowKeys.length} 条调用链记录？`}
+              onConfirm={() => {
                 const ids = selectedRowKeys.map(Number)
                 const idSet = new Set(ids)
                 const traceIds = (data?.items ?? [])
@@ -174,8 +178,15 @@ export default function TracesPage() {
                 deleteMutation.mutate({ mode: "ids", ids, traceIds })
               }}
             >
-              删除选中 ({selectedRowKeys.length})
-            </Button>
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                loading={deleteMutation.isPending}
+              >
+                删除选中 ({selectedRowKeys.length})
+              </Button>
+            </Popconfirm>
           )}
           <Popconfirm
             title="确认清空全部调用链 SQLite 记录？"

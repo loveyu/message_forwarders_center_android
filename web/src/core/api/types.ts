@@ -307,6 +307,9 @@ export interface InjectTraceData {
   elapsedMs: number
   matchedRuleCount: number
   temporaryConfig: boolean
+  droppedByInputPlugin?: boolean
+  inputPluginApplied?: boolean
+  afterInputPluginData?: string
   rules: RuleTraceItem[]
 }
 

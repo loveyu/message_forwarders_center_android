@@ -49,7 +49,7 @@ class NotifyOutput(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val iconCacheManager = IconCacheManager.getInstance(context)
-    private val historyDbHelper = NotifyHistoryDbHelper(context)
+    private val historyDbHelper = NotifyHistoryDbHelper.getInstance(context)
 
     // 每个 output name 对应最后通知的内容和时间（用于去重）
     private val lastNotify = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()

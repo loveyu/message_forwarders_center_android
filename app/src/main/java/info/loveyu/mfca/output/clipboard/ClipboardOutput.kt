@@ -31,7 +31,7 @@ class ClipboardOutput(
     private val clipboardManager: ClipboardManager? =
         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
-    private val historyDbHelper = ClipboardHistoryDbHelper(context)
+    private val historyDbHelper = ClipboardHistoryDbHelper.getInstance(context)
 
     // 熄屏延迟写入配置
     private val deferOnScreenOff: Boolean

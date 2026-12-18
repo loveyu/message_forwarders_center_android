@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useSearchParams } from "react-router"
-import { App as AntdApp, Button, Card, Input, Select, Space, Switch, Tabs, Tag, Typography } from "antd"
+import {
+  App as AntdApp,
+  Button,
+  Card,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
+  Switch,
+  Tabs,
+  Tag,
+  Typography,
+} from "antd"
 import {
   ClearOutlined,
   CodeOutlined,
@@ -28,6 +40,7 @@ export default function LogsPage() {
   const { message } = AntdApp.useApp()
   const [searchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
+  const authPromptOpen = useAppStore((s) => s.authPromptOpen)
 
   const [items, setItems] = useState<LogItem[]>([])
   const [activeTab, setActiveTab] = useState<string>("live")
@@ -40,23 +53,38 @@ export default function LogsPage() {
   const [minLevel, setMinLevel] = useState<string | undefined>(undefined)
   const [tagFilter, setTagFilter] = useState(() => searchParams.get("tag") || "")
   const [keyword, setKeyword] = useState(() => searchParams.get("q") || "")
+  const [debouncedTagFilter, setDebouncedTagFilter] = useState(tagFilter)
+  const [debouncedKeyword, setDebouncedKeyword] = useState(keyword)
   const [loading, setLoading] = useState(false)
 
   const lastIdRef = useRef<number>(0)
+  const fetchEpochRef = useRef<number>(0)
   const listRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedTagFilter(tagFilter), 300)
+    return () => window.clearTimeout(t)
+  }, [tagFilter])
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedKeyword(keyword), 300)
+    return () => window.clearTimeout(t)
+  }, [keyword])
 
   const fetchLogs = useCallback(
     async (reset: boolean) => {
-      if (!token) return
+      if (!token || authPromptOpen) return
+      const epoch = reset ? ++fetchEpochRef.current : fetchEpochRef.current
       if (reset) setLoading(true)
       try {
         const res = await debugApi.getLogs({
           sinceId: reset ? 0 : lastIdRef.current,
           level: minLevel,
-          tag: tagFilter.trim() || undefined,
-          q: keyword.trim() || undefined,
+          tag: debouncedTagFilter.trim() || undefined,
+          q: debouncedKeyword.trim() || undefined,
           limit: reset ? 300 : 200,
         })
+        if (fetchEpochRef.current !== epoch) return
         setAppLogLevel(res.logLevel)
         setTotalBuffered(res.totalBuffered)
         if (reset) {
@@ -71,28 +99,31 @@ export default function LogsPage() {
           lastIdRef.current = res.lastLogId
         }
       } catch (err) {
-        if (reset) message.error(err instanceof Error ? err.message : "加载日志失败")
+        if (reset && fetchEpochRef.current === epoch) {
+          message.error(err instanceof Error ? err.message : "加载日志失败")
+        }
       } finally {
-        if (reset) setLoading(false)
+        if (reset && fetchEpochRef.current === epoch) setLoading(false)
       }
     },
-    [token, minLevel, tagFilter, keyword, message],
+    [token, authPromptOpen, minLevel, debouncedTagFilter, debouncedKeyword, message],
   )
 
   useEffect(() => {
+    if (activeTab !== "live") return
     lastIdRef.current = 0
     void fetchLogs(true)
-  }, [fetchLogs])
+  }, [activeTab, fetchLogs])
 
   useEffect(() => {
-    if (!polling || !token) return
+    if (!polling || !token || authPromptOpen || activeTab !== "live") return
     const timer = window.setInterval(() => {
       if (!document.hidden) {
         void fetchLogs(false)
       }
     }, 2_000)
     return () => window.clearInterval(timer)
-  }, [polling, token, fetchLogs])
+  }, [polling, token, authPromptOpen, activeTab, fetchLogs])
 
   useEffect(() => {
     if (autoScroll && listRef.current) {
@@ -153,15 +184,19 @@ export default function LogsPage() {
             <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => fetchLogs(true)}>
               重新拉取
             </Button>
-            <Button
-              size="small"
-              danger
-              icon={<ClearOutlined />}
-              loading={clearMutation.isPending}
-              onClick={() => clearMutation.mutate()}
+            <Popconfirm
+              title="确认清空设备内存日志？"
+              onConfirm={() => clearMutation.mutate()}
             >
-              清空设备日志
-            </Button>
+              <Button
+                size="small"
+                danger
+                icon={<ClearOutlined />}
+                loading={clearMutation.isPending}
+              >
+                清空设备日志
+              </Button>
+            </Popconfirm>
           </Space>
         )}
       </div>

@@ -14,6 +14,7 @@ import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.service.MfcaM2mService
+import info.loveyu.mfca.notification.NotifyHistoryCleanup
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.queue.QueueManager
 import info.loveyu.mfca.util.LogManager
@@ -29,6 +30,7 @@ internal class ForwardServiceTickController(
         const val FAILURE_RESET_TICK_INTERVAL = 20
         const val MIN_TICK_INTERVAL_MS = 5_000L
         private const val NOTIFICATION_PRESENCE_CHECK_INTERVAL_MS = 10 * 60 * 1000L
+        private const val NOTIFY_HISTORY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000L
         private const val TICK_WAKEUP_WAKELOCK_TIMEOUT_MS = 5_000L
         private const val TICK_WAKEUP_RELEASE_GRACE_MS = 500L
         private const val TICK_WAKEUP_REQUEST_CODE = 10042
@@ -56,6 +58,9 @@ internal class ForwardServiceTickController(
 
     @Volatile
     var lastNotificationPresenceCheckMs: Long = 0L
+
+    @Volatile
+    private var lastNotifyHistoryCleanupMs: Long = 0L
 
     @Volatile
     var isCharging = false
@@ -272,6 +277,11 @@ internal class ForwardServiceTickController(
                 service.checkNotificationPresenceNow("periodic_10m")
                 service.invalidateNotificationStatsCache()
                 service.updateNotification()
+            }
+
+            if (now - lastNotifyHistoryCleanupMs >= NOTIFY_HISTORY_CLEANUP_INTERVAL_MS) {
+                lastNotifyHistoryCleanupMs = now
+                NotifyHistoryCleanup.onTick(service.applicationContext)
             }
 
             LogManager.logDebug("SERVICE", "Tick #$tickCount end, flushing logs")

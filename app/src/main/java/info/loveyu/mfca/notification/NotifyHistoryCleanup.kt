@@ -11,7 +11,7 @@ object NotifyHistoryCleanup {
 
     fun onTick(context: Context) {
         try {
-            val dbHelper = NotifyHistoryDbHelper(context)
+            val dbHelper = NotifyHistoryDbHelper.getInstance(context)
             val deleted = dbHelper.cleanupOldRecords(NotifyHistoryDbHelper.DEFAULT_MAX_RECORDS)
             if (deleted > 0) {
                 LogManager.logDebug("NOTIFY_HISTORY", "Auto cleaned up $deleted old records")

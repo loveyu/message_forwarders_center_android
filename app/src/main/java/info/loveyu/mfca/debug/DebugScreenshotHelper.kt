@@ -13,6 +13,8 @@ import java.lang.ref.WeakReference
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
@@ -58,6 +60,7 @@ internal object DebugScreenshotHelper {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val captureLock = Any()
 
     data class ScreenshotData(
         val activityName: String,
@@ -187,66 +190,75 @@ internal object DebugScreenshotHelper {
 
         var rawBitmap: Bitmap? = null
         var finalBitmap: Bitmap? = null
-        return try {
-            rawBitmap = captureBitmapFromActivity(activity)
-            val originalWidth = rawBitmap.width
-            val originalHeight = rawBitmap.height
-            val (targetWidth, targetHeight) =
-                computeTargetDimensions(originalWidth, originalHeight, size)
-            finalBitmap =
-                if (targetWidth != originalWidth || targetHeight != originalHeight) {
-                    Bitmap.createScaledBitmap(rawBitmap, targetWidth, targetHeight, true)
-                } else {
-                    rawBitmap
-                }
+        return synchronized(captureLock) {
+            try {
+                rawBitmap = captureBitmapFromActivity(activity)
+                val originalWidth = rawBitmap.width
+                val originalHeight = rawBitmap.height
+                val (targetWidth, targetHeight) =
+                    computeTargetDimensions(originalWidth, originalHeight, size)
+                finalBitmap =
+                    if (targetWidth != originalWidth || targetHeight != originalHeight) {
+                        Bitmap.createScaledBitmap(rawBitmap, targetWidth, targetHeight, true)
+                    } else {
+                        rawBitmap
+                    }
 
-            val out = ByteArrayOutputStream()
-            if (!finalBitmap.compress(compressFormat, clampedQuality, out)) {
-                return Result.failure(IllegalStateException("图片编码失败"))
+                val out = ByteArrayOutputStream()
+                if (!finalBitmap.compress(compressFormat, clampedQuality, out)) {
+                    return@synchronized Result.failure(IllegalStateException("图片编码失败"))
+                }
+                val bytes = out.toByteArray()
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                Result.success(
+                    ScreenshotData(
+                        activityName = activity::class.java.simpleName,
+                        isResumed = isResumed,
+                        size = size,
+                        format = if (effectiveFormat == "jpg") "jpeg" else effectiveFormat,
+                        mimeType = mimeType,
+                        originalWidth = originalWidth,
+                        originalHeight = originalHeight,
+                        width = finalBitmap.width,
+                        height = finalBitmap.height,
+                        bytes = bytes,
+                        elapsedMs = elapsedMs,
+                    ),
+                )
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                if (finalBitmap != null && finalBitmap !== rawBitmap && !finalBitmap.isRecycled) {
+                    finalBitmap.recycle()
+                }
+                if (rawBitmap != null && !rawBitmap.isRecycled) {
+                    rawBitmap.recycle()
+                }
             }
-            val bytes = out.toByteArray()
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            Result.success(
-                ScreenshotData(
-                    activityName = activity::class.java.simpleName,
-                    isResumed = isResumed,
-                    size = size,
-                    format = if (effectiveFormat == "jpg") "jpeg" else effectiveFormat,
-                    mimeType = mimeType,
-                    originalWidth = originalWidth,
-                    originalHeight = originalHeight,
-                    width = finalBitmap.width,
-                    height = finalBitmap.height,
-                    bytes = bytes,
-                    elapsedMs = elapsedMs,
-                ),
-            )
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            if (finalBitmap != null && finalBitmap !== rawBitmap) {
-                finalBitmap.recycle()
-            }
-            rawBitmap?.recycle()
         }
     }
 
     private fun captureBitmapFromActivity(activity: Activity): Bitmap {
         val latch = CountDownLatch(1)
-        var captured: Bitmap? = null
-        var error: Throwable? = null
+        val timedOut = AtomicBoolean(false)
+        val capturedRef = AtomicReference<Bitmap?>(null)
+        val errorRef = AtomicReference<Throwable?>(null)
 
         mainHandler.post {
             try {
+                if (timedOut.get()) {
+                    latch.countDown()
+                    return@post
+                }
                 if (activity.isFinishing || activity.isDestroyed) {
-                    error = IllegalStateException("页面正在关闭，无法截图")
+                    errorRef.set(IllegalStateException("页面正在关闭，无法截图"))
                     latch.countDown()
                     return@post
                 }
                 val window = activity.window
                 val decorView = window?.decorView
                 if (window == null || decorView == null || decorView.width <= 0 || decorView.height <= 0) {
-                    error = IllegalStateException("页面尚未完成布局，无法截图")
+                    errorRef.set(IllegalStateException("页面尚未完成布局，无法截图"))
                     latch.countDown()
                     return@post
                 }
@@ -258,21 +270,32 @@ internal object DebugScreenshotHelper {
                         window,
                         bitmap,
                         { copyResult ->
+                            if (timedOut.get()) {
+                                if (!bitmap.isRecycled) bitmap.recycle()
+                                latch.countDown()
+                                return@request
+                            }
                             if (copyResult == PixelCopy.SUCCESS) {
-                                captured = bitmap
+                                capturedRef.set(bitmap)
                                 latch.countDown()
                             } else {
                                 // 回退到主线程 DecorView 绘制
                                 mainHandler.post {
                                     try {
-                                        decorView.draw(Canvas(bitmap))
-                                        captured = bitmap
+                                        if (timedOut.get() || activity.isFinishing || activity.isDestroyed) {
+                                            if (!bitmap.isRecycled) bitmap.recycle()
+                                            errorRef.set(IllegalStateException("页面正在关闭，无法截图"))
+                                        } else {
+                                            decorView.draw(Canvas(bitmap))
+                                            capturedRef.set(bitmap)
+                                        }
                                     } catch (drawErr: Throwable) {
-                                        bitmap.recycle()
-                                        error =
+                                        if (!bitmap.isRecycled) bitmap.recycle()
+                                        errorRef.set(
                                             IllegalStateException(
                                                 "PixelCopy 失败 (code=$copyResult)，Canvas 回退也失败: ${drawErr.message}",
-                                            )
+                                            ),
+                                        )
                                     } finally {
                                         latch.countDown()
                                     }
@@ -284,25 +307,32 @@ internal object DebugScreenshotHelper {
                 } catch (e: Throwable) {
                     // 部分窗口 Surface 尚未就绪时直接回退 Canvas
                     try {
-                        decorView.draw(Canvas(bitmap))
-                        captured = bitmap
+                        if (timedOut.get() || activity.isFinishing || activity.isDestroyed) {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                            errorRef.set(IllegalStateException("页面正在关闭，无法截图"))
+                        } else {
+                            decorView.draw(Canvas(bitmap))
+                            capturedRef.set(bitmap)
+                        }
                     } catch (drawErr: Throwable) {
-                        bitmap.recycle()
-                        error = e
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        errorRef.set(e)
                     } finally {
                         latch.countDown()
                     }
                 }
             } catch (e: Throwable) {
-                error = e
+                errorRef.set(e)
                 latch.countDown()
             }
         }
 
         if (!latch.await(CAPTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            timedOut.set(true)
+            capturedRef.getAndSet(null)?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() }
             throw IllegalStateException("页面截图超时 (${CAPTURE_TIMEOUT_MS}ms)")
         }
-        error?.let { throw it }
-        return captured ?: throw IllegalStateException("未获取到截图位图")
+        errorRef.get()?.let { throw it }
+        return capturedRef.get() ?: throw IllegalStateException("未获取到截图位图")
     }
 }

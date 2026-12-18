@@ -9,14 +9,25 @@ import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class ClipboardHistoryDbHelper(context: Context) :
-    SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+    SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
         const val DATABASE_NAME = "clipboard_history.db"
         const val DATABASE_VERSION = 1
         const val TABLE_NAME = "clipboard_records"
+
+        @Volatile
+        private var instance: ClipboardHistoryDbHelper? = null
+
+        fun getInstance(context: Context): ClipboardHistoryDbHelper {
+            return instance ?: synchronized(this) {
+                instance ?: ClipboardHistoryDbHelper(context.applicationContext).also { instance = it }
+            }
+        }
 
         private val _changeVersion = MutableStateFlow(0)
         val changeVersion: StateFlow<Int> = _changeVersion
@@ -33,6 +44,7 @@ class ClipboardHistoryDbHelper(context: Context) :
         const val COL_UPDATED_AT = "updatedAt"
 
         const val DEFAULT_MAX_RECORDS = 1000
+        private const val CLEANUP_INTERVAL = 20
 
         private val sha1Digest by lazy { MessageDigest.getInstance("SHA-1") }
 
@@ -43,7 +55,7 @@ class ClipboardHistoryDbHelper(context: Context) :
          * 仅在过滤通过时更新，被拒绝的消息不会刷新此时间戳，
          * 避免被拒绝消息的历史写入（updatedAt 刷新）导致窗口无限延长。
          */
-        private val lastPassedTime = mutableMapOf<String, Long>()
+        private val lastPassedTime = ConcurrentHashMap<String, Long>()
 
         /**
          * 获取距上次更新（通过过滤）的秒数
@@ -63,28 +75,25 @@ class ClipboardHistoryDbHelper(context: Context) :
             }
 
             // 回退到数据库查询（应用重启后缓存丢失的场景）
-            val helper = ClipboardHistoryDbHelper(context.applicationContext)
+            val helper = getInstance(context)
             return try {
                 val db = helper.readableDatabase
-                val cursor = db.query(
+                db.query(
                     TABLE_NAME,
                     arrayOf(COL_UPDATED_AT),
                     "$COL_CONTENT_HASH = ?",
                     arrayOf(hash),
                     null, null, null, "1"
-                )
-                if (!cursor.moveToFirst()) {
-                    cursor.close()
-                    -1L // 不在历史中
-                } else {
-                    val updatedAt = cursor.getLong(0)
-                    cursor.close()
-                    (now - updatedAt) / 1000L
+                ).use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        -1L // 不在历史中
+                    } else {
+                        val updatedAt = cursor.getLong(0)
+                        (now - updatedAt) / 1000L
+                    }
                 }
             } catch (_: Exception) {
                 -1L
-            } finally {
-                helper.close()
             }
         }
 
@@ -120,28 +129,25 @@ class ClipboardHistoryDbHelper(context: Context) :
             }
 
             // 回退到数据库查询（应用重启后缓存丢失的场景）
-            val helper = ClipboardHistoryDbHelper(context.applicationContext)
+            val helper = getInstance(context)
             val result = try {
                 val db = helper.readableDatabase
-                val cursor = db.query(
+                db.query(
                     TABLE_NAME,
                     arrayOf(COL_UPDATED_AT),
                     "$COL_CONTENT_HASH = ?",
                     arrayOf(hash),
                     null, null, null, "1"
-                )
-                if (!cursor.moveToFirst()) {
-                    cursor.close()
-                    true // 不在历史中，属于新内容
-                } else {
-                    val updatedAt = cursor.getLong(0)
-                    cursor.close()
-                    (now - updatedAt) > maxAgeMs // 超过时间窗口才认为是新内容
+                ).use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        true // 不在历史中，属于新内容
+                    } else {
+                        val updatedAt = cursor.getLong(0)
+                        (now - updatedAt) > maxAgeMs // 超过时间窗口才认为是新内容
+                    }
                 }
             } catch (e: Exception) {
                 true // 查询失败时放行
-            } finally {
-                helper.close()
             }
 
             // 过滤通过时更新缓存
@@ -165,6 +171,13 @@ class ClipboardHistoryDbHelper(context: Context) :
             val hashBytes = digest.digest(text.toByteArray())
             return hashBytes.joinToString("") { "%02x".format(it) }
         }
+    }
+
+    private val insertCounter = AtomicInteger(0)
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -207,47 +220,53 @@ class ClipboardHistoryDbHelper(context: Context) :
         val now = System.currentTimeMillis()
         val detectedType = contentType ?: detectContentType(content)
 
-        val existing = db.query(
-            TABLE_NAME,
-            arrayOf(COL_ID),
-            "$COL_CONTENT_HASH = ?",
-            arrayOf(hash),
-            null, null, null, "1"
-        )
-        val existingId = if (existing.moveToFirst()) existing.getLong(0) else null
-        existing.close()
+        var resultId = -1L
+        var insertedNew = false
+        db.beginTransaction()
+        try {
+            val existingId =
+                db.query(
+                        TABLE_NAME,
+                        arrayOf(COL_ID),
+                        "$COL_CONTENT_HASH = ?",
+                        arrayOf(hash),
+                        null,
+                        null,
+                        null,
+                        "1",
+                    )
+                    .use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
 
-        if (existingId != null) {
-            val values = ContentValues().apply {
-                put(COL_UPDATED_AT, now)
+            if (existingId != null) {
+                val values = ContentValues().apply { put(COL_UPDATED_AT, now) }
+                val rows = db.update(TABLE_NAME, values, "$COL_CONTENT_HASH = ?", arrayOf(hash))
+                resultId = if (rows > 0) existingId else -1L
+            } else {
+                val values =
+                    ContentValues().apply {
+                        put(COL_CONTENT_HASH, hash)
+                        put(COL_CONTENT, content)
+                        put(COL_CONTENT_TYPE, detectedType)
+                        put(COL_PINNED, 0)
+                        put(COL_NOTIFICATION_PINNED, 0)
+                        put(COL_CREATED_AT, now)
+                        put(COL_UPDATED_AT, now)
+                    }
+                resultId = db.insert(TABLE_NAME, null, values)
+                insertedNew = resultId > 0
             }
-            val rows = db.update(
-                TABLE_NAME,
-                values,
-                "$COL_CONTENT_HASH = ?",
-                arrayOf(hash)
-            )
-            if (rows > 0) {
-                _changeVersion.value += 1
-            }
-            return if (rows > 0) existingId else -1L
-        } else {
-            val values = ContentValues().apply {
-                put(COL_CONTENT_HASH, hash)
-                put(COL_CONTENT, content)
-                put(COL_CONTENT_TYPE, detectedType)
-                put(COL_PINNED, 0)
-                put(COL_NOTIFICATION_PINNED, 0)
-                put(COL_CREATED_AT, now)
-                put(COL_UPDATED_AT, now)
-            }
-            val id = db.insert(TABLE_NAME, null, values)
-            if (id > 0) {
-                _changeVersion.value += 1
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        if (resultId > 0) {
+            _changeVersion.value += 1
+            if (insertedNew && insertCounter.incrementAndGet() % CLEANUP_INTERVAL == 0) {
                 cleanupOldRecords()
             }
-            return id
         }
+        return resultId
     }
 
     fun query(
@@ -288,16 +307,12 @@ class ClipboardHistoryDbHelper(context: Context) :
         val selection = if (!keyword.isNullOrBlank()) "$COL_CONTENT LIKE ?" else null
         val selectionArgs = if (!keyword.isNullOrBlank()) arrayOf("%$keyword%") else null
 
-        val cursor = db.rawQuery(
+        return db.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_NAME${if (selection != null) " WHERE $selection" else ""}",
             selectionArgs
-        )
-        var result = 0
-        if (cursor.moveToFirst()) {
-            result = cursor.getInt(0)
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
-        cursor.close()
-        return result
     }
 
     fun updatePinned(id: Long, pinned: Boolean): Boolean {
@@ -365,21 +380,34 @@ class ClipboardHistoryDbHelper(context: Context) :
     fun deleteByPattern(patterns: List<Regex>): Int {
         if (patterns.isEmpty()) return 0
         val db = readableDatabase
-        val cursor = db.query(
-            TABLE_NAME,
-            arrayOf(COL_ID, COL_CONTENT),
-            "$COL_PINNED = 0",
-            null, null, null, null
-        )
         val idsToDelete = mutableListOf<Long>()
-        while (cursor.moveToNext()) {
-            val id = cursor.getLong(0)
-            val content = cursor.getString(1)
-            if (patterns.any { it.containsMatchIn(content) }) {
-                idsToDelete.add(id)
-            }
+        var lastId = 0L
+        val pageSize = 200
+        while (true) {
+            var countInPage = 0
+            db.query(
+                    TABLE_NAME,
+                    arrayOf(COL_ID, COL_CONTENT),
+                    "$COL_PINNED = 0 AND $COL_ID > ?",
+                    arrayOf(lastId.toString()),
+                    null,
+                    null,
+                    "$COL_ID ASC",
+                    pageSize.toString(),
+                )
+                .use { cursor ->
+                    while (cursor.moveToNext()) {
+                        countInPage++
+                        val id = cursor.getLong(0)
+                        lastId = id
+                        val content = cursor.getString(1)
+                        if (patterns.any { it.containsMatchIn(content) }) {
+                            idsToDelete.add(id)
+                        }
+                    }
+                }
+            if (countInPage < pageSize) break
         }
-        cursor.close()
         if (idsToDelete.isEmpty()) return 0
         val dbw = writableDatabase
         var totalDeleted = 0
@@ -397,19 +425,13 @@ class ClipboardHistoryDbHelper(context: Context) :
 
     fun cleanupOldRecords(maxRecords: Int = DEFAULT_MAX_RECORDS): Int {
         val db = writableDatabase
-        val cursor = db.rawQuery(
-            "SELECT COUNT(*) FROM $TABLE_NAME WHERE $COL_PINNED = 0",
-            null
-        )
-        var unpinnedCount = 0
-        if (cursor.moveToFirst()) {
-            unpinnedCount = cursor.getInt(0)
-        }
-        cursor.close()
+        val unpinnedCount =
+            db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME WHERE $COL_PINNED = 0", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getInt(0) else 0
+            }
 
         if (unpinnedCount <= maxRecords) return 0
 
-        val toDelete = unpinnedCount - maxRecords
         val deleted = db.delete(
             TABLE_NAME,
             "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME WHERE $COL_PINNED = 0 ORDER BY $COL_UPDATED_AT DESC LIMIT -1 OFFSET $maxRecords)",
@@ -434,10 +456,11 @@ class ClipboardHistoryDbHelper(context: Context) :
 
     private fun cursorToList(cursor: Cursor): List<ClipboardRecord> {
         val records = mutableListOf<ClipboardRecord>()
-        while (cursor.moveToNext()) {
-            records.add(cursorToRecord(cursor))
+        cursor.use {
+            while (it.moveToNext()) {
+                records.add(cursorToRecord(it))
+            }
         }
-        cursor.close()
         return records
     }
 

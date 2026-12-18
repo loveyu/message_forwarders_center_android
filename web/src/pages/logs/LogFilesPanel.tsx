@@ -16,6 +16,7 @@ import { LogFileListCard } from "./LogFileListCard"
 import { formatLogBytes } from "./logFormatters"
 
 const CHUNK_LIMIT = 32 * 1024
+const MAX_VIEWER_CHARS = 512 * 1024
 
 export function LogFilesPanel() {
   const { message } = AntdApp.useApp()
@@ -34,6 +35,8 @@ export function LogFilesPanel() {
 
   const viewerRef = useRef<HTMLDivElement | null>(null)
   const loadingMoreRef = useRef(false)
+  const requestEpochRef = useRef(0)
+  const [contentTrimmed, setContentTrimmed] = useState(false)
 
   const listQuery = useQuery({
     queryKey: ["log-files"],
@@ -60,9 +63,13 @@ export function LogFilesPanel() {
 
   const loadTail = useCallback(
     async (id: string) => {
+      const epoch = ++requestEpochRef.current
+      loadingMoreRef.current = false
       setChunkLoading(true)
+      setContentTrimmed(false)
       try {
         const res = await debugApi.getLogFileContent({ id, direction: "tail", limit: CHUNK_LIMIT })
+        if (requestEpochRef.current !== epoch) return
         setContent(res.content)
         setFileSize(res.fileSize)
         setStartOffset(res.startOffset)
@@ -70,12 +77,18 @@ export function LogFilesPanel() {
         setHasMoreBefore(res.hasMoreBefore)
         setHasMoreAfter(res.hasMoreAfter)
         window.requestAnimationFrame(() => {
-          if (viewerRef.current) viewerRef.current.scrollTop = viewerRef.current.scrollHeight
+          if (requestEpochRef.current === epoch && viewerRef.current) {
+            viewerRef.current.scrollTop = viewerRef.current.scrollHeight
+          }
         })
       } catch (err) {
-        message.error(err instanceof Error ? err.message : "读取日志文件失败")
+        if (requestEpochRef.current === epoch) {
+          message.error(err instanceof Error ? err.message : "读取日志文件失败")
+        }
       } finally {
-        setChunkLoading(false)
+        if (requestEpochRef.current === epoch) {
+          setChunkLoading(false)
+        }
       }
     },
     [message],
@@ -89,7 +102,10 @@ export function LogFilesPanel() {
     if (selectedId) {
       void loadTail(selectedId)
     } else {
+      requestEpochRef.current += 1
+      loadingMoreRef.current = false
       setContent("")
+      setContentTrimmed(false)
       setFileSize(0)
       setStartOffset(0)
       setEndOffset(0)
@@ -100,6 +116,7 @@ export function LogFilesPanel() {
 
   const loadEarlier = useCallback(async () => {
     if (!selectedId || !hasMoreBefore || loadingMoreRef.current) return
+    const epoch = requestEpochRef.current
     loadingMoreRef.current = true
     setChunkLoading(true)
     const box = viewerRef.current
@@ -112,23 +129,38 @@ export function LogFilesPanel() {
         offset: startOffset,
         limit: CHUNK_LIMIT,
       })
-      setContent((prev) => res.content + prev)
+      if (requestEpochRef.current !== epoch) return
+      setContent((prev) => {
+        const merged = res.content + prev
+        if (merged.length > MAX_VIEWER_CHARS) {
+          setContentTrimmed(true)
+          return merged.slice(0, MAX_VIEWER_CHARS)
+        }
+        return merged
+      })
       setFileSize(res.fileSize)
       setStartOffset(res.startOffset)
       setHasMoreBefore(res.hasMoreBefore)
       window.requestAnimationFrame(() => {
-        if (box) box.scrollTop = box.scrollHeight - prevHeight + prevTop
+        if (requestEpochRef.current === epoch && box) {
+          box.scrollTop = box.scrollHeight - prevHeight + prevTop
+        }
       })
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "向前加载失败")
+      if (requestEpochRef.current === epoch) {
+        message.error(err instanceof Error ? err.message : "向前加载失败")
+      }
     } finally {
-      loadingMoreRef.current = false
-      setChunkLoading(false)
+      if (requestEpochRef.current === epoch) {
+        loadingMoreRef.current = false
+        setChunkLoading(false)
+      }
     }
   }, [selectedId, hasMoreBefore, startOffset, message])
 
   const loadNewer = useCallback(async () => {
     if (!selectedId || loadingMoreRef.current) return
+    const epoch = requestEpochRef.current
     loadingMoreRef.current = true
     setChunkLoading(true)
     try {
@@ -138,20 +170,36 @@ export function LogFilesPanel() {
         offset: endOffset,
         limit: CHUNK_LIMIT,
       })
-      if (res.content.length > 0) setContent((prev) => prev + res.content)
+      if (requestEpochRef.current !== epoch) return
+      if (res.content.length > 0) {
+        setContent((prev) => {
+          const merged = prev + res.content
+          if (merged.length > MAX_VIEWER_CHARS) {
+            setContentTrimmed(true)
+            return merged.slice(-MAX_VIEWER_CHARS)
+          }
+          return merged
+        })
+      }
       setFileSize(res.fileSize)
       setEndOffset(res.endOffset)
       setHasMoreAfter(res.hasMoreAfter)
       if (res.content.length > 0) {
         window.requestAnimationFrame(() => {
-          if (viewerRef.current) viewerRef.current.scrollTop = viewerRef.current.scrollHeight
+          if (requestEpochRef.current === epoch && viewerRef.current) {
+            viewerRef.current.scrollTop = viewerRef.current.scrollHeight
+          }
         })
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "拉取新增内容失败")
+      if (requestEpochRef.current === epoch) {
+        message.error(err instanceof Error ? err.message : "拉取新增内容失败")
+      }
     } finally {
-      loadingMoreRef.current = false
-      setChunkLoading(false)
+      if (requestEpochRef.current === epoch) {
+        loadingMoreRef.current = false
+        setChunkLoading(false)
+      }
     }
   }, [selectedId, endOffset, message])
 
@@ -167,9 +215,14 @@ export function LogFilesPanel() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => debugApi.deleteLogFile(id),
-    onSuccess: async (_, id) => {
-      message.success("日志文件已删除")
-      if (id === selectedId) setSelectedId(null)
+    onSuccess: async (res, id) => {
+      if (res.deletedCount > 0 && res.failed.length === 0) {
+        message.success("日志文件已删除")
+        if (id === selectedId) setSelectedId(null)
+      } else {
+        const errText = res.failed[0]?.error || "删除日志文件失败"
+        message.error(errText)
+      }
       await listQuery.refetch()
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "删除失败"),
@@ -293,6 +346,11 @@ export function LogFilesPanel() {
                     <Button size="small" type="link" onClick={() => void loadEarlier()}>
                       滚动到顶部或点击加载更早日志...
                     </Button>
+                  </div>
+                )}
+                {contentTrimmed && (
+                  <div className="mb-2 text-center text-[11px] opacity-60">
+                    已达到单页显示上限 (512 KB)，超出部分已自动裁剪，可点击「重载末尾」恢复最新内容
                   </div>
                 )}
                 <pre className={`m-0 ${wordWrap ? "break-all whitespace-pre-wrap" : "whitespace-pre"}`}>

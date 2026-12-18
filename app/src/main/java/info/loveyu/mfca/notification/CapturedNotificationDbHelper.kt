@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -43,6 +44,19 @@ class CapturedNotificationDbHelper(context: Context) :
         const val DATABASE_NAME = "captured_notify_history.db"
         const val DATABASE_VERSION = 1
         const val TABLE_NAME = "captured_notifications"
+        private const val PRUNE_INTERVAL = 20
+
+        @Volatile private var instance: CapturedNotificationDbHelper? = null
+
+        fun getInstance(context: Context): CapturedNotificationDbHelper {
+            return instance
+                ?: synchronized(this) {
+                    instance
+                        ?: CapturedNotificationDbHelper(context.applicationContext).also {
+                            instance = it
+                        }
+                }
+        }
 
         private val _changeVersion = MutableStateFlow(0)
         val changeVersion: StateFlow<Int> = _changeVersion
@@ -57,6 +71,13 @@ class CapturedNotificationDbHelper(context: Context) :
         private const val COL_ICON_MD5 = "iconMd5"
         private const val COL_STATUS = "status"
         private const val COL_POST_TIME = "postTime"
+    }
+
+    private val upsertCounter = AtomicInteger(0)
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -101,13 +122,20 @@ class CapturedNotificationDbHelper(context: Context) :
                 put(COL_STATUS, record.status)
                 put(COL_POST_TIME, record.postTime)
             }
-        db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
-        if (maxRecords > 0) {
-            db.delete(
-                TABLE_NAME,
-                "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME ORDER BY $COL_POST_TIME DESC LIMIT -1 OFFSET ?)",
-                arrayOf(maxRecords.toString()),
-            )
+        val shouldPrune = maxRecords > 0 && upsertCounter.incrementAndGet() % PRUNE_INTERVAL == 0
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            if (shouldPrune) {
+                db.delete(
+                    TABLE_NAME,
+                    "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME ORDER BY $COL_POST_TIME DESC LIMIT -1 OFFSET ?)",
+                    arrayOf(maxRecords.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         _changeVersion.value += 1
     }

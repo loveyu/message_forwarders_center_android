@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   Alert,
   App as AntdApp,
@@ -46,6 +46,9 @@ export default function ConfigPage() {
   const [validation, setValidation] = useState<ConfigValidationData | null>(null)
   const [lastApplyMsg, setLastApplyMsg] = useState<string | null>(null)
 
+  const yamlDirtyRef = useRef(false)
+  const urlInitializedRef = useRef(false)
+
   const configQ = useQuery({
     queryKey: ["config"],
     queryFn: () => debugApi.getConfig(),
@@ -58,13 +61,15 @@ export default function ConfigPage() {
   })
 
   useEffect(() => {
-    if (configQ.data) {
+    if (!configQ.data) return
+    if (!yamlDirtyRef.current) {
       setYamlText(configQ.data.yaml)
-      if (!downloadUrl && configQ.data.configUrl) {
-        setDownloadUrl(configQ.data.configUrl)
-      }
     }
-  }, [configQ.data, downloadUrl])
+    if (!urlInitializedRef.current && configQ.data.configUrl) {
+      urlInitializedRef.current = true
+      setDownloadUrl(configQ.data.configUrl)
+    }
+  }, [configQ.data])
 
   const validateMutation = useMutation({
     mutationFn: () => debugApi.validateConfig(yamlText),
@@ -87,6 +92,7 @@ export default function ConfigPage() {
         configUrl: downloadUrl.trim() || undefined,
       }),
     onSuccess: (res) => {
+      yamlDirtyRef.current = false
       setValidation(null)
       const summary = `热加载成功 (${res.elapsedMs}ms) · 运行组件 ${res.componentRunning}/${res.componentTotal} · 错误 ${res.componentErrors.length}`
       setLastApplyMsg(summary)
@@ -108,6 +114,7 @@ export default function ConfigPage() {
         backup: true,
       }),
     onSuccess: (res) => {
+      yamlDirtyRef.current = false
       message.success(`远程配置拉取并应用成功 (${res.elapsedMs ?? 0}ms)`)
       void queryClient.invalidateQueries({ queryKey: ["config"] })
       void queryClient.invalidateQueries({ queryKey: ["backups"] })
@@ -121,6 +128,7 @@ export default function ConfigPage() {
     mutationFn: (fileName: string) =>
       debugApi.restoreBackup({ fileName, apply: true, persist: true }),
     onSuccess: (_, fileName) => {
+      yamlDirtyRef.current = false
       message.success(`已恢复备份 ${fileName} 并热加载`)
       void queryClient.invalidateQueries({ queryKey: ["config"] })
       void queryClient.invalidateQueries({ queryKey: ["status"] })
@@ -143,7 +151,14 @@ export default function ConfigPage() {
             size={btnSize}
             icon={<ReloadOutlined />}
             loading={configQ.isFetching}
-            onClick={() => configQ.refetch().then((r) => r.data && setYamlText(r.data.yaml))}
+            onClick={() =>
+              configQ.refetch().then((r) => {
+                if (r.data) {
+                  yamlDirtyRef.current = false
+                  setYamlText(r.data.yaml)
+                }
+              })
+            }
           >
             重新读取设备配置
           </Button>
@@ -155,15 +170,23 @@ export default function ConfigPage() {
           >
             仅校验
           </Button>
-          <Button
-            size={btnSize}
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={applyMutation.isPending}
-            onClick={() => applyMutation.mutate()}
+          <Popconfirm
+            title={
+              persist
+                ? "确认校验、热加载并持久化覆盖设备配置？"
+                : "确认校验并临时热加载配置（不持久化）？"
+            }
+            onConfirm={() => applyMutation.mutate()}
           >
-            校验并热加载
-          </Button>
+            <Button
+              size={btnSize}
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={applyMutation.isPending}
+            >
+              校验并热加载
+            </Button>
+          </Popconfirm>
         </Space>
       </div>
 
@@ -222,7 +245,10 @@ export default function ConfigPage() {
           <Card size="small" title="YAML 配置内容">
             <CodeEditor
               value={yamlText}
-              onChange={setYamlText}
+              onChange={(val) => {
+                yamlDirtyRef.current = true
+                setYamlText(val)
+              }}
               language="yaml"
               height={isMobile ? "55vh" : "calc(100vh - 300px)"}
               showToolbar
@@ -246,15 +272,19 @@ export default function ConfigPage() {
                 >
                   忽略 HTTPS 证书
                 </Checkbox>
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<CloudDownloadOutlined />}
-                  loading={downloadMutation.isPending}
-                  onClick={() => downloadMutation.mutate()}
+                <Popconfirm
+                  title="确认从 URL 下载并热加载覆盖当前设备配置？（将自动备份当前配置）"
+                  onConfirm={() => downloadMutation.mutate()}
                 >
-                  下载并应用
-                </Button>
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<CloudDownloadOutlined />}
+                    loading={downloadMutation.isPending}
+                  >
+                    下载并应用
+                  </Button>
+                </Popconfirm>
               </div>
             </div>
           </Card>

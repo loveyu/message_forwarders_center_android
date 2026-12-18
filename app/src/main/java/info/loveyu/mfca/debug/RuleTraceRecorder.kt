@@ -5,10 +5,13 @@ import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
 import java.security.SecureRandom
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 private const val MAX_INPUT_PREVIEW_CHARS = 2048
+private const val MAX_INPUT_PREVIEW_BYTES = MAX_INPUT_PREVIEW_CHARS * 4
 
 /** 单次调用链中的关键时间线事件（用于详情页展示与排障）。 */
 internal data class TraceTimelineEvent(
@@ -45,9 +48,15 @@ internal object RuleTraceRecorder {
 
     private val random = SecureRandom()
     private val writerExecutor =
-        Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "rule-trace-writer").apply { isDaemon = true }
-        }
+        ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(256),
+            { runnable -> Thread(runnable, "rule-trace-writer").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardOldestPolicy(),
+        )
 
     @Volatile private var dbHelper: RuleTraceDbHelper? = null
     @Volatile private var captureEnabledFlag: Boolean = true
@@ -213,8 +222,9 @@ internal object RuleTraceRecorder {
                 return "[binary ${data.size} bytes]"
             }
         }
-        val text = String(data, Charsets.UTF_8)
-        return if (text.length <= MAX_INPUT_PREVIEW_CHARS) {
+        val sliceLen = minOf(data.size, MAX_INPUT_PREVIEW_BYTES)
+        val text = String(data, 0, sliceLen, Charsets.UTF_8)
+        return if (data.size <= MAX_INPUT_PREVIEW_BYTES && text.length <= MAX_INPUT_PREVIEW_CHARS) {
             text
         } else {
             text.take(MAX_INPUT_PREVIEW_CHARS) + "...(truncated, total=${data.size} bytes)"

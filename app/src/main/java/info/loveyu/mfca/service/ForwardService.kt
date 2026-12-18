@@ -219,51 +219,19 @@ class ForwardService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_RECEIVE -> {
-                isReceivingEnabled = !isReceivingEnabled
-                preferences.receivingEnabled = isReceivingEnabled
-                saveStatus()
-                notificationDelegate.invalidateStatsCache()
-                updateNotification()
-                onStatsChanged?.invoke()
-                LogManager.logInfo("SERVICE", if (isReceivingEnabled) "已恢复接收" else "已暂停接收")
+                setReceivingEnabled(!isReceivingEnabled)
                 return START_STICKY
             }
             ACTION_TOGGLE_FORWARD -> {
-                isForwardingEnabled = !isForwardingEnabled
-                preferences.forwardingEnabled = isForwardingEnabled
-                saveStatus()
-                notificationDelegate.invalidateStatsCache()
-                updateNotification()
-                onStatsChanged?.invoke()
-                LogManager.logInfo("SERVICE", if (isForwardingEnabled) "已恢复转发" else "已暂停转发")
+                setForwardingEnabled(!isForwardingEnabled)
                 return START_STICKY
             }
             ACTION_TOGGLE_WAKELOCK -> {
-                isWakeLockEnabled = !isWakeLockEnabled
-                if (isWakeLockEnabled) {
-                    acquireWakeLock()
-                } else {
-                    releaseWakeLock()
-                }
-                saveStatus()
-                notificationDelegate.invalidateStatsCache()
-                updateNotification()
-                onStatsChanged?.invoke()
-                LogManager.logInfo("SERVICE", if (isWakeLockEnabled) "已启用 WakeLock" else "已关闭 WakeLock")
+                setWakeLockEnabled(!isWakeLockEnabled)
                 return START_STICKY
             }
             ACTION_TOGGLE_WIFILOCK -> {
-                isWifiLockEnabled = !isWifiLockEnabled
-                if (isWifiLockEnabled) {
-                    acquireWifiLock()
-                } else {
-                    releaseWifiLock()
-                }
-                saveStatus()
-                notificationDelegate.invalidateStatsCache()
-                updateNotification()
-                onStatsChanged?.invoke()
-                LogManager.logInfo("SERVICE", if (isWifiLockEnabled) "已启用 WifiLock" else "已关闭 WifiLock")
+                setWifiLockEnabled(!isWifiLockEnabled)
                 return START_STICKY
             }
             ACTION_RELOAD_CONFIG -> {
@@ -431,6 +399,54 @@ class ForwardService : Service() {
             DeadLetterHandler.clear()
             LogManager.logInfo("SERVICE", "All components stopped")
         }
+    }
+
+    internal fun setReceivingEnabled(enabled: Boolean) {
+        isReceivingEnabled = enabled
+        preferences.receivingEnabled = enabled
+        saveStatus()
+        notificationDelegate.invalidateStatsCache()
+        updateNotification()
+        onStatsChanged?.invoke()
+        LogManager.logInfo("SERVICE", if (enabled) "已恢复接收" else "已暂停接收")
+    }
+
+    internal fun setForwardingEnabled(enabled: Boolean) {
+        isForwardingEnabled = enabled
+        preferences.forwardingEnabled = enabled
+        saveStatus()
+        notificationDelegate.invalidateStatsCache()
+        updateNotification()
+        onStatsChanged?.invoke()
+        LogManager.logInfo("SERVICE", if (enabled) "已恢复转发" else "已暂停转发")
+    }
+
+    internal fun setWakeLockEnabled(enabled: Boolean) {
+        isWakeLockEnabled = enabled
+        if (enabled) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock()
+        }
+        saveStatus()
+        notificationDelegate.invalidateStatsCache()
+        updateNotification()
+        onStatsChanged?.invoke()
+        LogManager.logInfo("SERVICE", if (enabled) "已启用 WakeLock" else "已关闭 WakeLock")
+    }
+
+    internal fun setWifiLockEnabled(enabled: Boolean) {
+        isWifiLockEnabled = enabled
+        if (enabled) {
+            acquireWifiLock()
+        } else {
+            releaseWifiLock()
+        }
+        saveStatus()
+        notificationDelegate.invalidateStatsCache()
+        updateNotification()
+        onStatsChanged?.invoke()
+        LogManager.logInfo("SERVICE", if (enabled) "已启用 WifiLock" else "已关闭 WifiLock")
     }
 
     internal fun onWakeLockAutoReleased() {
