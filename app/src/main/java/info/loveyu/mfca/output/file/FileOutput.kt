@@ -122,10 +122,21 @@ class FileOutput(
                 if (configuredMaxIdleMs == 5 * 60 * 1000L) configuredMaxIdleMs = maxIdleMs
 
                 val resolvedPath = file.absolutePath
-                val handle = handles.getOrPut(resolvedPath) {
-                    BufferedFileHandle(resolvedPath, effectiveBufferSize, name)
+                // 若获取到的句柄恰巧已被 flushAll 关闭回收，则重建新句柄，避免脱管 FD 泄漏
+                var written = false
+                repeat(3) {
+                    val handle = handles.getOrPut(resolvedPath) {
+                        BufferedFileHandle(resolvedPath, effectiveBufferSize, name)
+                    }
+                    if (handle.writeIfOpen(dataToWrite)) {
+                        written = true
+                        return@repeat
+                    }
+                    handles.remove(resolvedPath, handle)
                 }
-                handle.write(dataToWrite)
+                if (!written) {
+                    writeWithLock(file, dataToWrite, WriteMode.APPEND)
+                }
                 LogManager.logDebug("FILE", "Buffered write via $name: $resolvedPath (buffered ${dataToWrite.size} bytes)")
                 callback?.invoke(true)
                 return
@@ -197,54 +208,51 @@ class FileOutput(
         }
     }
 
+    private val fileWriteLocks = Array(16) { Any() }
+
+    private fun fileLockFor(path: String): Any =
+        fileWriteLocks[(path.hashCode() and Int.MAX_VALUE) % fileWriteLocks.size]
+
     private fun writeWithLock(file: File, data: ByteArray, mode: WriteMode) {
         val append = mode == WriteMode.APPEND
-        FileOutputStream(file, append).use { fos ->
-            fos.channel.use { channel ->
-                channel.lock().use {
-                    channel.write(ByteBuffer.wrap(data))
-                }
+        // 使用进程内按路径条纹锁，避免同进程多线程 FileChannel.lock() 抛出 OverlappingFileLockException
+        synchronized(fileLockFor(file.canonicalPath)) {
+            FileOutputStream(file, append).use { fos ->
+                fos.write(data)
+                fos.flush()
             }
         }
     }
 
     /**
-     * 按 resolved path 独立缓冲的写入句柄。
-     * 每个句柄维护自己的 BufferedWriter，线程安全。
+     * 按 resolved path 独立缓冲的写入句柄（字节流缓冲，避免 UTF-8 转换破坏二进制数据）。
      */
     private class BufferedFileHandle(
         private val resolvedPath: String,
         private val bufferSize: Int,
-        private val outputName: String
+        private val outputName: String,
     ) {
-        private var writer: BufferedWriter? = null
-        private var file: File? = null
+        private var outputStream: java.io.BufferedOutputStream? = null
         var lastAccessMs: Long = System.currentTimeMillis()
         var isDirty: Boolean = false
+        private var closed: Boolean = false
         private val lock = Any()
 
-        private fun getWriter(): BufferedWriter {
-            return writer ?: synchronized(lock) {
-                writer ?: run {
-                    val f = File(resolvedPath)
-                    file = f
-                    // 确保父目录存在
-                    f.parentFile?.mkdirs()
-                    val fos = FileOutputStream(f, true) // append mode
-                    val bw = BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), bufferSize)
-                    writer = bw
-                    bw
-                }
-            }
-        }
-
-        fun write(data: ByteArray) {
+        /** 写入数据；若该句柄已被回收关闭则返回 false，由调用方重建新句柄，杜绝脱管 FD 泄漏。 */
+        fun writeIfOpen(data: ByteArray): Boolean {
             synchronized(lock) {
-                val w = getWriter()
-                w.write(String(data, Charsets.UTF_8))
-                w.flush() // 刷新到底层 OutputStream，但不到磁盘
+                if (closed) return false
+                val os = outputStream ?: run {
+                    val f = File(resolvedPath)
+                    f.parentFile?.mkdirs()
+                    java.io.BufferedOutputStream(FileOutputStream(f, true), bufferSize).also {
+                        outputStream = it
+                    }
+                }
+                os.write(data)
                 isDirty = true
                 lastAccessMs = System.currentTimeMillis()
+                return true
             }
         }
 
@@ -252,7 +260,7 @@ class FileOutput(
             synchronized(lock) {
                 if (!isDirty) return
                 try {
-                    writer?.flush()
+                    outputStream?.flush()
                     isDirty = false
                     LogManager.logDebug("FILE", "Flushed buffer via $outputName to: $resolvedPath")
                 } catch (e: Exception) {
@@ -261,16 +269,28 @@ class FileOutput(
             }
         }
 
+        fun closeIfIdle(maxIdleMs: Long): Boolean {
+            synchronized(lock) {
+                flushIfDirty()
+                val idle = System.currentTimeMillis() - lastAccessMs
+                if (idle <= maxIdleMs) return false
+                closed = true
+                runCatching { outputStream?.close() }
+                outputStream = null
+                return true
+            }
+        }
+
         fun close() {
             synchronized(lock) {
                 flushIfDirty()
+                closed = true
                 try {
-                    writer?.close()
+                    outputStream?.close()
                 } catch (e: Exception) {
-                    LogManager.logDebug("FILE", "Error closing writer via $outputName: $resolvedPath - ${e.message}")
+                    LogManager.logDebug("FILE", "Error closing stream via $outputName: $resolvedPath - ${e.message}")
                 }
-                writer = null
-                file = null
+                outputStream = null
             }
         }
     }
@@ -282,14 +302,19 @@ class FileOutput(
     fun flushAll() {
         val maxIdle = configuredMaxIdleMs
         handles.entries.removeIf { (path, handle) ->
-            handle.flushIfDirty()
-            val idle = System.currentTimeMillis() - handle.lastAccessMs
-            if (idle > maxIdle) {
-                handle.close()
-                LogManager.logDebug("FILE", "Closed idle handle for $name: $path, idle=${idle}ms")
-                true
-            } else false
+            val closed = handle.closeIfIdle(maxIdle)
+            if (closed) {
+                LogManager.logDebug("FILE", "Closed idle handle for $name: $path")
+            }
+            closed
         }
+    }
+
+    /** 关闭并释放所有缓冲句柄（供 OutputManager.clear 调用）。 */
+    fun closeAll() {
+        val snapshot = handles.values.toList()
+        handles.clear()
+        snapshot.forEach { it.close() }
     }
 
     /**

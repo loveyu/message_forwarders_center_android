@@ -31,6 +31,7 @@ class TcpInput(
         }
 
         link.setOnMessageListener { data ->
+            if (!running) return@setOnMessageListener
             val message = InputMessage(
                 source = inputName,
                 data = data,

@@ -49,6 +49,7 @@ class MqttInput(
         val qos = config.qos ?: 1
 
         link.setOnMqttMessageListener { topic, msg ->
+            if (!running) return@setOnMqttMessageListener
             // Check exclude_topics filter
             if (config.excludeTopics?.contains(topic) == true) {
                 LogManager.logDebug("MQTT", "Excluded topic: $topic for $inputName")

@@ -102,8 +102,10 @@ class MqttOutput(
                 LogManager.logDebug("MQTT", "[$name] Skipping: link is connecting")
                 return SendResult.RETRY
             }
-            link.connect()
-            return SendResult.RETRY
+            val connectedNow = link.connect() && link.isConnected()
+            if (!connectedNow) {
+                return SendResult.RETRY
+            }
         }
 
         val qos = config.qos ?: 1

@@ -14,10 +14,12 @@ class HttpServer(
 
     companion object {
         private const val TAG = "HttpServer"
+        private const val MAX_BODY_BYTES = 4L * 1024L * 1024L
     }
 
     @Throws(IOException::class)
     fun startServer() {
+        setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("legacy-http-$port"))
         start(SOCKET_READ_TIMEOUT, false)
         LogManager.log(LogLevel.INFO, TAG, "HTTP server started on port $port")
     }
@@ -60,6 +62,14 @@ class HttpServer(
 
     private fun handlePostMessage(session: IHTTPSession): Response {
         return try {
+            val contentLength = session.headers["content-length"]?.toLongOrNull() ?: 0L
+            if (contentLength > MAX_BODY_BYTES) {
+                return newFixedLengthResponse(
+                    Response.Status.PAYLOAD_TOO_LARGE,
+                    "application/json",
+                    """{"error":"payload too large"}"""
+                )
+            }
             val files = HashMap<String, String>()
             session.parseBody(files)
             val body = files["postData"] ?: ""

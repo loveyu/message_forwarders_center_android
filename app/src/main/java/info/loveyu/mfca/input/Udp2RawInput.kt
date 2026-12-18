@@ -52,6 +52,9 @@ class Udp2RawInput(
             if (!plugin.isLoaded()) {
                 try {
                     plugin.load(soFile.absolutePath)
+                } catch (e: LinkageError) {
+                    fatalError = "udp2raw native library load failed: ${e.message}"
+                    throw IllegalStateException(fatalError, e)
                 } catch (e: Exception) {
                     fatalError = "udp2raw plugin load failed: ${e.message}"
                     throw IllegalStateException(fatalError, e)
@@ -59,7 +62,10 @@ class Udp2RawInput(
             }
 
             val workDir = File(context.filesDir, "udp2raw/runtime/${sanitize(config.name)}").apply { mkdirs() }
-            val logFile = File(workDir, "udp2raw.log").apply { if (!exists()) createNewFile() }
+            val logFile = File(workDir, "udp2raw.log").apply {
+                if (!exists()) createNewFile()
+                else if (length() > 10L * 1024L * 1024L) writeText("")
+            }
 
             registry[config.name] = logFile
 
@@ -80,22 +86,24 @@ class Udp2RawInput(
             }
 
             running = true
-            stopping = false
+            val runStopped = java.util.concurrent.atomic.AtomicBoolean(false)
+            currentRunStopped = runStopped
             lastError = null
 
-            // Watch for unexpected exit
+            // Watch for unexpected exit（绑定本次运行代次标志，消除 stop() 释放锁后误报异常退出的竞态）
             Thread {
                 while (plugin.isRunning()) Thread.sleep(500)
                 synchronized(lock) {
-                    if (!stopping) {
+                    if (!runStopped.get()) {
                         val tail = logFile.readTailOrEmpty()
                         lastError = "udp2raw exited unexpectedly: $tail"
                         LogManager.logError("UDP2RAW", "udp2raw '${config.name}' exited unexpectedly: $lastError")
                     } else {
                         LogManager.logDebug("UDP2RAW", "udp2raw '${config.name}' stopped")
                     }
-                    running = false
-                    stopping = false
+                    if (currentRunStopped === runStopped) {
+                        running = false
+                    }
                 }
             }.apply {
                 isDaemon = true
@@ -105,9 +113,12 @@ class Udp2RawInput(
         }
     }
 
+    @Volatile
+    private var currentRunStopped: java.util.concurrent.atomic.AtomicBoolean? = null
+
     override fun stop() {
         synchronized(lock) {
-            stopping = true
+            currentRunStopped?.set(true)
             running = false
             plugin.stop()
             // Give it up to 1.5 s to stop gracefully
@@ -115,7 +126,6 @@ class Udp2RawInput(
             while (plugin.isRunning() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(100)
             }
-            stopping = false
         }
     }
 
@@ -261,11 +271,23 @@ class Udp2RawInput(
 
     private fun File.readTailOrEmpty(maxChars: Int = 1200): String {
         if (!exists()) return ""
-        val content = runCatching { readText() }.getOrDefault("")
-        return if (content.length <= maxChars) content else content.takeLast(maxChars)
+        return runCatching {
+            val maxBytes = (maxChars * 4L).coerceAtLeast(4096L)
+            java.io.RandomAccessFile(this, "r").use { raf ->
+                val len = raf.length()
+                val start = (len - maxBytes).coerceAtLeast(0L)
+                val toRead = (len - start).toInt()
+                val buf = ByteArray(toRead)
+                raf.seek(start)
+                raf.readFully(buf)
+                val content = String(buf, Charsets.UTF_8)
+                if (content.length <= maxChars) content else content.takeLast(maxChars)
+            }
+        }.getOrDefault("")
     }
 
-    private fun sanitize(value: String): String = value.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    private fun sanitize(value: String): String =
+        info.loveyu.mfca.util.SensitiveRedactor.sanitizeSafeFileName(value)
 
     companion object {
         /** Maps instance name → log file for the log viewer. */

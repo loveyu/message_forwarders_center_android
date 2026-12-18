@@ -102,7 +102,11 @@ class InputPluginDispatcher(
         var metadata = message.metadata
 
         result.dataBase64?.let { b64 ->
-            data = Base64.decode(b64, Base64.DEFAULT)
+            try {
+                data = Base64.decode(b64, Base64.DEFAULT)
+            } catch (e: IllegalArgumentException) {
+                info.loveyu.mfca.util.LogManager.logWarn("INPUT.Plugin", "Invalid dataBase64 from input plugin: ${e.message}")
+            }
         }
         result.headers?.let { h ->
             headers = headers + h

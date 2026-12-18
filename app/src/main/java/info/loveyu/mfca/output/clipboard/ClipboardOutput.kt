@@ -79,11 +79,12 @@ class ClipboardOutput(
             isScreenOn = false
         }
 
-        // 每个 output name 对应最后写入的内容和时间
-        private val lastWrite = mutableMapOf<String, Pair<String, Long>>()
+        // 每个 output name 对应最后写入的内容和时间（多线程安全）
+        private val lastWrite = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
         private const val DEDUP_INTERVAL_MS = 30_000L // 30秒
 
         // 每个 output name 最多记录3条，内容为SHA1值
+        private val logHistoryLock = Any()
         private val logHistory = mutableMapOf<String, ArrayDeque<String>>()
         private const val MAX_LOG_ENTRIES = 3
 
@@ -110,11 +111,13 @@ class ClipboardOutput(
 
             // 记录日志（SHA1格式，最多3条）
             val contentHash = sha1(text)
-            val history = logHistory.getOrPut(name) { ArrayDeque() }
-            if (history.size >= MAX_LOG_ENTRIES) {
-                history.removeFirst()
+            synchronized(logHistoryLock) {
+                val history = logHistory.getOrPut(name) { ArrayDeque() }
+                if (history.size >= MAX_LOG_ENTRIES) {
+                    history.removeFirst()
+                }
+                history.addLast(contentHash)
             }
-            history.addLast(contentHash)
 
             // 熄屏检测：延迟写入（读取 volatile boolean，零开销）
             if (deferOnScreenOff && !isScreenOn) {

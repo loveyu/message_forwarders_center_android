@@ -42,6 +42,7 @@ class SharedHttpInput(
             return
         }
         try {
+            setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("shared-http-$configuredPort"))
             start(SOCKET_READ_TIMEOUT, false)
             running = true
             lastError = null

@@ -52,7 +52,7 @@ class NotifyOutput(
     private val historyDbHelper = NotifyHistoryDbHelper(context)
 
     // 每个 output name 对应最后通知的内容和时间（用于去重）
-    private val lastNotify = mutableMapOf<String, Pair<String, Long>>()
+    private val lastNotify = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
     companion object {
         private const val DEDUP_INTERVAL_MS = 30_000L // 30秒
@@ -68,6 +68,8 @@ class NotifyOutput(
         createNotificationChannel()
     }
 
+    private fun fullChannelId(channelId: String): String = "channel_$channelId"
+
     /**
      * 创建通知渠道
      */
@@ -76,7 +78,7 @@ class NotifyOutput(
         val channelName = config.channel ?: "默认通知"
 
         val importance = NotificationManager.IMPORTANCE_DEFAULT
-        val channel = NotificationChannel("channel_$channelId", channelName, importance).apply {
+        val channel = NotificationChannel(fullChannelId(channelId), channelName, importance).apply {
             description = "FlowGate通知: $channelName"
             enableLights(true)
             enableVibration(true)
@@ -381,8 +383,9 @@ class NotifyOutput(
         }
         val pendingIntent = PendingIntent.getActivity(context, id, intent, pendingIntentFlags)
 
-        // 构建通知
-        val builder = NotificationCompat.Builder(context, channelId)
+        // 构建通知（必须与 createNotificationChannel 注册的渠道 ID 完全一致）
+        val effectiveChannelId = fullChannelId(channelId)
+        val builder = NotificationCompat.Builder(context, effectiveChannelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .setContentText(content)
@@ -417,7 +420,7 @@ class NotifyOutput(
 
         // 发送分组摘要通知 (Android 7.0+ 需要 summary 通知才能正确折叠)
         val summaryId = group.hashCode()
-        val summaryBuilder = NotificationCompat.Builder(context, channelId)
+        val summaryBuilder = NotificationCompat.Builder(context, effectiveChannelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .setContentText(content)

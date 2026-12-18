@@ -68,7 +68,18 @@ object PluginManager {
     ): File {
         val dest = getInstalledPath(context, pluginName)
         dest.parentFile?.mkdirs()
-        source.copyTo(dest, overwrite = true)
+        // 写同目录临时文件后 rename 原子替换，避免原地覆写已 dlopen 映射的 .so 触发 SIGBUS/SIGSEGV
+        val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+        try {
+            source.copyTo(staged, overwrite = true)
+            if (!staged.renameTo(dest)) {
+                staged.copyTo(dest, overwrite = true)
+                staged.delete()
+            }
+        } catch (e: Exception) {
+            runCatching { staged.delete() }
+            throw e
+        }
         sourceUrl?.let { sourceMarkerFile(context, pluginName).writeText(it) }
         LogManager.logInfo(TAG, "Installed plugin '$pluginName' from ${source.absolutePath}")
         return dest
@@ -85,7 +96,19 @@ object PluginManager {
     fun installFromStream(context: Context, pluginName: String, stream: InputStream): File {
         val dest = getInstalledPath(context, pluginName)
         dest.parentFile?.mkdirs()
-        stream.use { it.copyTo(dest.outputStream()) }
+        val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+        try {
+            stream.use { input ->
+                staged.outputStream().buffered().use { out -> input.copyTo(out) }
+            }
+            if (!staged.renameTo(dest)) {
+                staged.copyTo(dest, overwrite = true)
+                staged.delete()
+            }
+        } catch (e: Exception) {
+            runCatching { staged.delete() }
+            throw e
+        }
         LogManager.logInfo(TAG, "Installed plugin '$pluginName' from stream")
         return dest
     }
@@ -139,12 +162,22 @@ object PluginManager {
                 val isGz = detectFormat(url) == "gz"
                 val dest = getInstalledPath(context, pluginName)
                 dest.parentFile?.mkdirs()
-                if (isGz) {
-                    GZIPInputStream(tempFile.inputStream().buffered()).use { gis ->
-                        dest.outputStream().buffered().use { out -> gis.copyTo(out) }
+                val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+                try {
+                    if (isGz) {
+                        GZIPInputStream(tempFile.inputStream().buffered()).use { gis ->
+                            staged.outputStream().buffered().use { out -> gis.copyTo(out) }
+                        }
+                    } else {
+                        tempFile.copyTo(staged, overwrite = true)
                     }
-                } else {
-                    tempFile.copyTo(dest, overwrite = true)
+                    if (!staged.renameTo(dest)) {
+                        staged.copyTo(dest, overwrite = true)
+                        staged.delete()
+                    }
+                } catch (e: Exception) {
+                    runCatching { staged.delete() }
+                    throw e
                 }
 
                 val sizeKB = dest.length() / 1024
@@ -246,22 +279,23 @@ object PluginManager {
 
             ensureActive()
 
-            val soFile =
-                when (format) {
-                    "so" -> sourceFile
-                    "zip" -> extractSoFromZip(sourceFile)
-                    "gz" -> extractSoFromGzip(sourceFile)
-                    else -> throw IllegalArgumentException("Unsupported file format: $format")
-                }
+            val extractWorkDir = File(context.cacheDir, "plugin_extract_${System.nanoTime()}")
+            try {
+                val soFile =
+                    when (format) {
+                        "so" -> sourceFile
+                        "zip" -> extractSoFromZip(sourceFile, extractWorkDir)
+                        "gz" -> extractSoFromGzip(sourceFile, extractWorkDir)
+                        else -> throw IllegalArgumentException("Unsupported file format: $format")
+                    }
 
-            ensureActive()
+                ensureActive()
 
-            val result = installFromFile(context, pluginName, soFile, sourceUrl = url)
-
-            if (!isLocal) sourceFile.delete()
-            if (soFile != sourceFile) soFile.delete()
-
-            result
+                installFromFile(context, pluginName, soFile, sourceUrl = url)
+            } finally {
+                if (!isLocal) runCatching { sourceFile.delete() }
+                runCatching { extractWorkDir.deleteRecursively() }
+            }
         }
 
     private fun detectFormat(url: String): String {
@@ -291,8 +325,7 @@ object PluginManager {
         )
     }
 
-    private fun extractSoFromZip(zipFile: File): File {
-        val tempDir = File(zipFile.parentFile, "extract_${System.currentTimeMillis()}")
+    private fun extractSoFromZip(zipFile: File, tempDir: File): File {
         tempDir.mkdirs()
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
@@ -305,12 +338,12 @@ object PluginManager {
                 entry = zis.nextEntry
             }
         }
-        tempDir.deleteRecursively()
         throw FileNotFoundException("ZIP archive does not contain a .so file")
     }
 
-    private fun extractSoFromGzip(gzFile: File): File {
-        val outFile = File(gzFile.parentFile, "extracted_${System.currentTimeMillis()}.so")
+    private fun extractSoFromGzip(gzFile: File, tempDir: File): File {
+        tempDir.mkdirs()
+        val outFile = File(tempDir, "extracted.so")
         GZIPInputStream(gzFile.inputStream().buffered()).use { gis ->
             outFile.outputStream().use { out -> gis.copyTo(out) }
         }

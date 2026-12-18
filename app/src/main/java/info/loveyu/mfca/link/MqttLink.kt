@@ -23,13 +23,13 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
     override val id: String = config.id
 
-    private var client: MqttAsyncClient? = null
+    @Volatile private var client: MqttAsyncClient? = null
     @Volatile private var connected = false
     @Volatile private var connecting = false
     private var messageListener: ((String, MqttMessage) -> Unit)? = null
     private var errorListener: ((Exception) -> Unit)? = null
 
-    private val topics = mutableMapOf<String, Int>() // topic -> qos
+    private val topics = java.util.concurrent.ConcurrentHashMap<String, Int>() // topic -> qos
 
     private var consecutiveFailures = 0
     private var hadMaxFailure = false
@@ -92,31 +92,34 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         lastConnectAttempt = now
         connecting = true
 
-        val broker = config.dsn ?: return false
-
-        // Parse DSN first to extract params
-        val (rawBroker, params) = parseMqttBrokerUrl(broker)
-
-        effectiveKeepAliveSeconds = resolveKeepAliveSeconds(params["keepAliveInterval"])
-
-        // Resolve retry interval: DSN param > config.reconnect > default
-        retryIntervalMs = params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
-            ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
-
-        // Resolve auto-reconnect: DSN param > config.reconnect.enabled > default true
-        autoReconnect = params["automaticReconnect"]?.toBoolean()
-            ?: (config.reconnect?.enabled ?: true)
-
-        // Resolve max reconnect delay: DSN param > config.reconnect.maxInterval > default 60s
-        maxReconnectDelay = params["reconnectMaxInterval"]?.toLongOrNull()
-            ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
-
-        // Resolve clientId: query param > config.clientId > device ID
-        val resolvedClientId = params["clientId"]
-            ?: config.clientId
-            ?: buildMqttDeviceId()
-
         try {
+            val broker = config.dsn ?: return false
+
+            // 重连前显式关闭旧 Paho 客户端，防止每次重连泄漏 ScheduledExecutorService 线程池
+            cleanupClient()
+
+            // Parse DSN first to extract params
+            val (rawBroker, params) = parseMqttBrokerUrl(broker)
+
+            effectiveKeepAliveSeconds = resolveKeepAliveSeconds(params["keepAliveInterval"])
+
+            // Resolve retry interval: DSN param > config.reconnect > default
+            retryIntervalMs = params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
+                ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
+
+            // Resolve auto-reconnect: DSN param > config.reconnect.enabled > default true
+            autoReconnect = params["automaticReconnect"]?.toBoolean()
+                ?: (config.reconnect?.enabled ?: true)
+
+            // Resolve max reconnect delay: DSN param > config.reconnect.maxInterval > default 60s
+            maxReconnectDelay = params["reconnectMaxInterval"]?.toLongOrNull()
+                ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
+
+            // Resolve clientId: query param > config.clientId > device ID
+            val resolvedClientId = params["clientId"]
+                ?: config.clientId
+                ?: buildMqttDeviceId()
+
             // Paho MQTT requires tcp:// (non-TLS) or ssl:// (TLS), not mqtt:// / mqtts://
             val parsedBroker = toPahoBrokerUri(rawBroker)
 

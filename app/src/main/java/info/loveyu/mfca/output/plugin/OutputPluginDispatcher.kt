@@ -36,8 +36,14 @@ class OutputPluginDispatcher(
 
         if (result?.dropped == true) return null
         return if (result?.dataBase64 != null) {
-            Base64.decode(result.dataBase64, Base64.DEFAULT) to
-                (headers + (result.headers ?: emptyMap()))
+            val decoded =
+                try {
+                    Base64.decode(result.dataBase64, Base64.DEFAULT)
+                } catch (e: IllegalArgumentException) {
+                    info.loveyu.mfca.util.LogManager.logWarn("OUTPUT.Plugin", "Invalid dataBase64 from output plugin: ${e.message}")
+                    data
+                }
+            decoded to (headers + (result.headers ?: emptyMap()))
         } else if (result?.headers != null) {
             data to (headers + result.headers)
         } else data to headers

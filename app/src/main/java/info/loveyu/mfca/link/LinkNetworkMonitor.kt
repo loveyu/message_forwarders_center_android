@@ -166,14 +166,25 @@ internal class LinkNetworkMonitor(
 
         if (!isInitialized()) return
 
-        if (network == null) {
-            onDisconnectAll()
-            return
+        // 将阻塞式断连/重连移出 Android 系统 ConnectivityThread
+        networkActionExecutor.execute {
+            try {
+                if (network == null) {
+                    onDisconnectAll()
+                    return@execute
+                }
+                onCheckAllLinkConditions()
+                InputManager.checkAllInputConditions()
+            } catch (e: Exception) {
+                LogManager.logWarn("LINK", "Async network condition check error: ${e.message}")
+            }
         }
-
-        onCheckAllLinkConditions()
-        InputManager.checkAllInputConditions()
     }
+
+    private val networkActionExecutor =
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "link-net-monitor").apply { isDaemon = true }
+        }
 
     fun unregisterCallback(ctx: Context) {
         try {

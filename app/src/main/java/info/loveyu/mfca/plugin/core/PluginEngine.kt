@@ -7,6 +7,7 @@ import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -83,14 +84,19 @@ class PluginEngine(
         }
     }
 
+    private val slotLocks = Array(MAX_SLOTS) { java.util.concurrent.locks.ReentrantLock() }
+
     fun loadPlugin(slot: Int): Boolean {
+        if (slot !in 0 until MAX_SLOTS) return false
         val soFile = getInstalledPath(slot)
         if (!soFile.exists()) {
             slotErrors[slot] = "插件文件不存在: ${soFile.name}"
             return false
         }
-        if (plugins[slot] != null) return true
+        val lock = slotLocks[slot]
+        lock.lock()
         return try {
+            if (plugins[slot] != null) return true
             val plugin = slotFactory(slot)
             plugin.load(soFile.absolutePath)
             slotCaps[slot] = plugin.getCapabilities()
@@ -98,10 +104,16 @@ class PluginEngine(
             slotErrors[slot] = null
             LogManager.logDebug("$prefix.Plugin", "Loaded slot $slot: caps=${slotCaps[slot]}")
             true
+        } catch (e: LinkageError) {
+            slotErrors[slot] = "原生库加载失败: ${e.message}"
+            LogManager.logError("$prefix.Plugin", "LinkageError loading slot $slot: ${e.message}")
+            false
         } catch (e: Exception) {
             slotErrors[slot] = "加载失败: ${e.message}"
             LogManager.logError("$prefix.Plugin", "Failed to load slot $slot: ${e.message}")
             false
+        } finally {
+            lock.unlock()
         }
     }
 
@@ -115,6 +127,7 @@ class PluginEngine(
     ): PluginAppliedResult? {
         var result: PluginAppliedResult? = null
         for (slot in slots.sorted()) {
+            if (slot !in 0 until MAX_SLOTS) continue
             val plugin = plugins[slot] ?: continue
             if (slotCaps[slot] and PluginBase.CAP_FRONT == 0) {
                 LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_FRONT not set")
@@ -148,6 +161,7 @@ class PluginEngine(
     ): PluginAppliedResult? {
         var result: PluginAppliedResult? = null
         for (slot in slots.sorted()) {
+            if (slot !in 0 until MAX_SLOTS) continue
             val plugin = plugins[slot] ?: continue
             if (slotCaps[slot] and PluginBase.CAP_FRONT == 0) {
                 LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_FRONT not set")
@@ -180,6 +194,7 @@ class PluginEngine(
     ): PluginAppliedResult? {
         var result: PluginAppliedResult? = null
         for (slot in slots.sorted()) {
+            if (slot !in 0 until MAX_SLOTS) continue
             val plugin = plugins[slot] ?: continue
             if (slotCaps[slot] and PluginBase.CAP_REAR == 0) {
                 LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_REAR not set")
@@ -208,6 +223,7 @@ class PluginEngine(
     ): PluginAppliedResult? {
         var result: PluginAppliedResult? = null
         for (slot in slots.sorted()) {
+            if (slot !in 0 until MAX_SLOTS) continue
             val plugin = plugins[slot] ?: continue
             if (slotCaps[slot] and PluginBase.CAP_REAR == 0) {
                 LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_REAR not set")
@@ -229,7 +245,7 @@ class PluginEngine(
         return result
     }
 
-    fun isLoaded(slot: Int): Boolean = plugins[slot] != null
+    fun isLoaded(slot: Int): Boolean = slot in 0 until MAX_SLOTS && plugins[slot] != null
 
     fun getSlotCapabilities(slot: Int): Int = if (slot in 0 until MAX_SLOTS) slotCaps[slot] else 0
 
@@ -237,28 +253,49 @@ class PluginEngine(
 
     fun unloadAll() {
         for (i in 0 until MAX_SLOTS) {
-            plugins[i] = null
-            slotCaps[i] = 0
-            slotErrors[i] = null
-            slotStats[i] = SlotStats()
+            val lock = slotLocks[i]
+            lock.lock()
+            try {
+                plugins[i] = null
+                slotCaps[i] = 0
+                slotErrors[i] = null
+                slotStats[i] = SlotStats()
+            } finally {
+                lock.unlock()
+            }
         }
         synchronized(logLock) { pendingLogs.clear() }
+        logScope.cancel()
     }
 
     // ── internal ──
 
     private fun processSlot(slot: Int, json: String): String? {
-        val st = slotStats[slot]
-        st.callCount++
-        val t0 = System.currentTimeMillis()
-        val result = runCatching { plugins[slot]?.process(json) }
-            .onFailure { e ->
-                st.errorCount++
-                LogManager.logWarn("$prefix.Plugin", "Slot $slot error: ${e.message}")
-            }
-            .getOrNull()
-        st.totalTimeMs += System.currentTimeMillis() - t0
-        return result
+        if (slot !in 0 until MAX_SLOTS) return null
+        val lock = slotLocks[slot]
+        lock.lock()
+        try {
+            val plugin = plugins[slot] ?: return null
+            val st = slotStats[slot]
+            st.callCount++
+            val t0 = System.currentTimeMillis()
+            val result =
+                try {
+                    plugin.process(json)
+                } catch (e: LinkageError) {
+                    st.errorCount++
+                    LogManager.logError("$prefix.Plugin", "Slot $slot linkage error: ${e.message}")
+                    null
+                } catch (e: Exception) {
+                    st.errorCount++
+                    LogManager.logWarn("$prefix.Plugin", "Slot $slot error: ${e.message}")
+                    null
+                }
+            st.totalTimeMs += System.currentTimeMillis() - t0
+            return result
+        } finally {
+            lock.unlock()
+        }
     }
 
     private fun collectLogs(slot: Int, output: String) {
@@ -324,19 +361,21 @@ class PluginEngine(
     ): PluginAppliedResult? {
         return try {
             val obj = JSONObject(output)
+            val newDataB64 = obj.optString("dataBase64", "").takeIf { it.isNotEmpty() }
+            val newRespBody = obj.optString("responseBody", "").takeIf { it.isNotEmpty() }
             PluginAppliedResult(
-                dataBase64 = obj.optString("dataBase64", null)?.takeIf { it.isNotEmpty() },
+                dataBase64 = newDataB64 ?: current?.dataBase64,
                 headers = obj.optJSONObject("headers")?.let { h ->
                     (current?.headers ?: emptyMap()) + h.keys().asSequence().associateWith { h.optString(it) }
-                },
+                } ?: current?.headers,
                 metadata = obj.optJSONObject("metadata")?.let { m ->
                     (current?.metadata ?: emptyMap()) + m.keys().asSequence().associateWith { m.optString(it) }
-                },
-                statusCode = obj.optInt("statusCode", -1).takeIf { it > 0 },
-                responseBody = obj.optString("responseBody", null)?.takeIf { it.isNotEmpty() },
+                } ?: current?.metadata,
+                statusCode = obj.optInt("statusCode", -1).takeIf { it > 0 } ?: current?.statusCode,
+                responseBody = newRespBody ?: current?.responseBody,
                 responseHeaders = obj.optJSONObject("responseHeaders")?.let { rh ->
                     (current?.responseHeaders ?: emptyMap()) + rh.keys().asSequence().associateWith { rh.optString(it) }
-                },
+                } ?: current?.responseHeaders,
             )
         } catch (_: Exception) {
             current

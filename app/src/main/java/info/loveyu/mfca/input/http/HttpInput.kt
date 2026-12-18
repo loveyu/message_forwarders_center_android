@@ -58,6 +58,7 @@ class HttpInput(
             return
         }
         try {
+            setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("http-in-$inputName"))
             start(SOCKET_READ_TIMEOUT, false)
             running = true
             lastError = null
@@ -222,7 +223,12 @@ class HttpInput(
             if (!authHeader.startsWith("Basic ")) return false
 
             val encoded = authHeader.removePrefix("Basic ")
-            val decoded = String(Base64.decode(encoded, Base64.DEFAULT))
+            val decoded =
+                try {
+                    String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+                } catch (_: IllegalArgumentException) {
+                    return false
+                }
             val parts = decoded.split(":", limit = 2)
             if (parts.size != 2) return false
 
@@ -269,6 +275,8 @@ class HttpInput(
             return cookies[cookieAuth.key] == cookieAuth.value
         }
 
+        private const val MAX_REQUEST_BODY_BYTES = 4L * 1024L * 1024L // 4MB 上限防 OOM
+
         /**
          * Handle a request: parse body, build message, invoke listener, return response.
          */
@@ -281,11 +289,41 @@ class HttpInput(
             pluginDispatcher: InputPluginDispatcher? = null,
         ): NanoHTTPD.Response {
             try {
-                val contentLength = session.headers["content-length"]?.toLongOrNull() ?: 0L
-                val body: ByteArray = if (contentLength > 0) {
-                    val buffer = ByteArray(contentLength.toInt())
-                    session.inputStream.read(buffer)
-                    buffer
+                val transferEncoding = session.headers["transfer-encoding"]?.lowercase()
+                if (transferEncoding?.contains("chunked") == true) {
+                    return NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.LENGTH_REQUIRED,
+                        NanoHTTPD.MIME_PLAINTEXT,
+                        "Chunked transfer encoding requires Content-Length",
+                    )
+                }
+                val rawLength = session.headers["content-length"]
+                val contentLength =
+                    if (rawLength != null) {
+                        rawLength.toLongOrNull() ?: return NanoHTTPD.newFixedLengthResponse(
+                            NanoHTTPD.Response.Status.BAD_REQUEST,
+                            NanoHTTPD.MIME_PLAINTEXT,
+                            "Invalid Content-Length",
+                        )
+                    } else {
+                        0L
+                    }
+                if (contentLength < 0L) {
+                    return NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.BAD_REQUEST,
+                        NanoHTTPD.MIME_PLAINTEXT,
+                        "Invalid Content-Length",
+                    )
+                }
+                if (contentLength > MAX_REQUEST_BODY_BYTES) {
+                    return NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE,
+                        NanoHTTPD.MIME_PLAINTEXT,
+                        "Payload exceeds $MAX_REQUEST_BODY_BYTES bytes",
+                    )
+                }
+                val body: ByteArray = if (contentLength > 0L) {
+                    readExactBody(session.inputStream, contentLength.toInt())
                 } else {
                     ByteArray(0)
                 }
@@ -349,11 +387,23 @@ class HttpInput(
                     responseHeaders = emptyMap(),
                 )
                 if (rearResult != null) {
-                    return NanoHTTPD.newFixedLengthResponse(
-                        NanoHTTPD.Response.Status.lookup(rearResult.statusCode),
+                    val status: NanoHTTPD.Response.IStatus =
+                        NanoHTTPD.Response.Status.lookup(rearResult.statusCode)
+                            ?: object : NanoHTTPD.Response.IStatus {
+                                override fun getDescription(): String = "${rearResult.statusCode}"
+                                override fun getRequestStatus(): Int = rearResult.statusCode
+                            }
+                    val resp = NanoHTTPD.newFixedLengthResponse(
+                        status,
                         rearResult.responseHeaders["content-type"] ?: NanoHTTPD.MIME_PLAINTEXT,
                         rearResult.responseBody,
                     )
+                    rearResult.responseHeaders.forEach { (k, v) ->
+                        if (!k.equals("content-type", ignoreCase = true)) {
+                            resp.addHeader(k, v)
+                        }
+                    }
+                    return resp
                 }
                 return defaultResponse
             } catch (e: Exception) {
@@ -364,6 +414,17 @@ class HttpInput(
                     "Internal Error"
                 )
             }
+        }
+
+        private fun readExactBody(input: java.io.InputStream, expectedLength: Int): ByteArray {
+            val buffer = ByteArray(expectedLength)
+            var offset = 0
+            while (offset < expectedLength) {
+                val n = input.read(buffer, offset, expectedLength - offset)
+                if (n == -1) break
+                offset += n
+            }
+            return if (offset == expectedLength) buffer else buffer.copyOf(offset)
         }
     }
 }

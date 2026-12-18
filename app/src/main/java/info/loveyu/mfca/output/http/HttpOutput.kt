@@ -44,9 +44,9 @@ class HttpOutput(
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val expressionEngine by lazy { ExpressionEngine() }
 
-    // 共享 OkHttpClient，复用连接池
+    // 从共享基础客户端派生，全局复用 ConnectionPool 与 Dispatcher，避免多实例/热重载泄漏线程池
     private val client by lazy {
-        OkHttpClient.Builder()
+        sharedBaseClient.newBuilder()
             .connectTimeout(config.timeout.millis, TimeUnit.MILLISECONDS)
             .readTimeout(config.timeout.millis, TimeUnit.MILLISECONDS)
             .writeTimeout(config.timeout.millis, TimeUnit.MILLISECONDS)
@@ -56,6 +56,11 @@ class HttpOutput(
 
     companion object {
         private const val ERROR_BODY_PREVIEW_LIMIT = 200
+        private const val MAX_LOG_PEEK_BYTES = 4096L
+
+        private val sharedBaseClient: OkHttpClient by lazy {
+            OkHttpClient.Builder().build()
+        }
 
         /**
          * 判断非 2xx HTTP 状态码是否值得重试。
@@ -361,35 +366,21 @@ internal class OkHttpLoggingInterceptor(private val outputName: String) : Interc
 
         val response = chain.proceed(request)
 
-        // Log response (buffer body so it can still be consumed by caller)
+        // 仅在 DEBUG 且有限字节窗口内窥视响应，避免 source.request(Long.MAX_VALUE) + 全量解压触发 OOM
         val respBody = response.body
         val respBodyStr = if (respBody != null) {
-            val source = respBody.source()
-            source.request(Long.MAX_VALUE)
-            val cloned = source.buffer.clone()
             val contentEncoding = response.header("Content-Encoding")
             when {
-                contentEncoding.equals("gzip", ignoreCase = true) -> {
-                    try {
-                        val decompressed = okio.Buffer()
-                        decompressed.writeAll(okio.GzipSource(cloned))
-                        decompressed.readUtf8().take(500)
-                    } catch (e: Exception) {
-                        "(gzip decode error: ${e.message})"
-                    }
+                contentEncoding.equals("gzip", ignoreCase = true) ||
+                    contentEncoding.equals("deflate", ignoreCase = true) ||
+                    contentEncoding.equals("br", ignoreCase = true) -> {
+                    "($contentEncoding encoded, contentLength=${respBody.contentLength()}B)"
                 }
-                contentEncoding.equals("deflate", ignoreCase = true) -> {
-                    try {
-                        val inflated = InflaterInputStream(cloned.inputStream()).readBytes()
-                        inflated.toString(Charsets.UTF_8).take(500)
-                    } catch (e: Exception) {
-                        "(deflate decode error: ${e.message})"
-                    }
+                else -> {
+                    runCatching {
+                        response.peekBody(4096L).string().take(500)
+                    }.getOrDefault("(preview unavailable)")
                 }
-                contentEncoding.equals("br", ignoreCase = true) -> {
-                    "(brotli encoded, ${cloned.size}B — no decoder available)"
-                }
-                else -> cloned.readUtf8().take(500)
             }
         } else "(no body)"
 

@@ -51,8 +51,11 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     override val id: String = config.id
 
     private val isSsl = config.dsn?.startsWith("ssl://") == true
-    private var socket: Socket? = null
+    private val connectionLock = Any()
+    private val sendLock = Any()
+    @Volatile private var socket: Socket? = null
     private var connected = AtomicBoolean(false)
+    private var connecting = AtomicBoolean(false)
     private var messageListener: ((ByteArray) -> Unit)? = null
     private var errorListener: ((Exception) -> Unit)? = null
     override var maxFailureCallback: (() -> Unit)? = null
@@ -99,7 +102,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         params = parsedParams
         val uri = URI(cleanDsn)
         host = uri.host ?: "127.0.0.1"
-        port = uri.port ?: 6000
+        port = if (uri.port > 0) uri.port else 6000
 
         // Timeouts
         readTimeoutMs = (params["readTimeout"]?.toLongOrNull() ?: 30) * 1000
@@ -125,7 +128,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
 
     // ---- Connection lifecycle ----
 
-    override fun connect(): Boolean {
+    override fun connect(): Boolean = synchronized(connectionLock) {
         if (connected.get()) return true
 
         // Backoff: too many consecutive failures
@@ -144,7 +147,14 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             return false
         }
         lastConnectAttempt = now
+        connecting.set(true)
 
+        closeSocketQuietly(socket)
+        socket = null
+        readerJob?.cancel()
+        readerJob = null
+
+        var rawSocket: Socket? = null
         try {
             val connectTimeout = params["connectTimeout"]?.toIntOrNull() ?: 10
             val keepAlive = params["keepAlive"]?.toBoolean() ?: true
@@ -152,38 +162,49 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
 
             LogManager.logDebug("TCP", "Connecting to $host:$port for $id (protocol=${frameProtocol.name}, ssl=$isSsl)")
 
-            val rawSocket = Socket().apply {
+            rawSocket = Socket().apply {
                 connect(java.net.InetSocketAddress(host, port), connectTimeout * 1000)
                 this.soTimeout = readTimeoutMs.toInt()
                 this.keepAlive = keepAlive
                 this.tcpNoDelay = noDelay
             }
 
-            socket = if (isSsl) {
+            val activeSocket = if (isSsl) {
                 val isInsecure = params["insecure"]?.toBoolean() ?: (config.tls?.insecure ?: false)
                 val sslConfig = CertResolver.createSslConfig(config.tls, context, "TCP", isInsecure)
                 val factory = sslConfig?.socketFactory
                     ?: (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
-                factory.createSocket(rawSocket, host, port, true) as Socket
+                val sslSocket = factory.createSocket(rawSocket, host, port, true) as javax.net.ssl.SSLSocket
+                if (!isInsecure) {
+                    val sslParams = sslSocket.sslParameters
+                    sslParams.endpointIdentificationAlgorithm = "HTTPS"
+                    sslSocket.sslParameters = sslParams
+                }
+                sslSocket.startHandshake()
+                sslSocket
             } else {
                 rawSocket
             }
+            socket = activeSocket
 
             connected.set(true)
             LinkManager.notifyLinkStateChanged(id, connected = true)
             val shouldNotify = hadMaxFailure && consecutiveFailures > 0
             consecutiveFailures = 0
             hadMaxFailure = false
-            resolvedIp = (socket?.remoteSocketAddress as? java.net.InetSocketAddress)?.address?.hostAddress
+            resolvedIp = (activeSocket.remoteSocketAddress as? java.net.InetSocketAddress)?.address?.hostAddress
             LogManager.logInfo("TCP", "Connected: $id (${frameProtocol.name})")
 
             if (shouldNotify) {
                 recoveredCallback?.invoke()
             }
 
-            startReading()
-            return true
+            startReading(activeSocket)
+            true
         } catch (e: Exception) {
+            closeSocketQuietly(socket)
+            if (socket !== rawSocket) closeSocketQuietly(rawSocket)
+            socket = null
             consecutiveFailures++
             if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) {
                 hadMaxFailure = true
@@ -192,25 +213,36 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             LogManager.logError("TCP", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e.message}")
             errorListener?.invoke(e)
             connected.set(false)
-            return false
+            false
+        } finally {
+            connecting.set(false)
         }
+    }
+
+    private fun closeSocketQuietly(s: Socket?) {
+        runCatching { s?.close() }
     }
 
     override fun disconnect() {
         consecutiveFailures = 0
         readerJob?.cancel()
-        try {
-            connected.set(false)
-            socket?.close()
-            socket = null
-            LinkManager.notifyLinkStateChanged(id, connected = false)
-            LogManager.logDebug("TCP", "Disconnected: $id")
-        } catch (e: Exception) {
-            LogManager.logWarn("TCP", "Disconnect error for $id: ${e.message}")
+        readerJob = null
+        synchronized(connectionLock) {
+            try {
+                connected.set(false)
+                closeSocketQuietly(socket)
+                socket = null
+                LinkManager.notifyLinkStateChanged(id, connected = false)
+                LogManager.logDebug("TCP", "Disconnected: $id")
+            } catch (e: Exception) {
+                LogManager.logWarn("TCP", "Disconnect error for $id: ${e.message}")
+            }
         }
     }
 
     override fun isConnected(): Boolean = connected.get()
+
+    override fun isConnecting(): Boolean = connecting.get()
 
     override fun shouldAutoReconnect(): Boolean = autoReconnect
 
@@ -221,22 +253,24 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     // ---- Send ----
 
     override fun send(data: ByteArray): Boolean {
-        if (!connected.get() || socket == null) {
+        val currentSocket = socket
+        if (!connected.get() || currentSocket == null) {
             LogManager.logDebug("TCP", "Cannot send for $id: not connected")
             return false
         }
-        return try {
-            val framed = frameProtocol.frame(data)
-            val os = socket?.outputStream ?: return false
-            // 直接阻塞写入（调用方已在 worker 线程），避免 runBlocking 开销
-            os.write(framed)
-            os.flush()
-            LogManager.logDebug("TCP", "Sent frame for $id: ${frameProtocol.name}, size=${framed.size}")
-            true
-        } catch (e: Exception) {
-            LogManager.logError("TCP", "Send error for $id: ${e.message}")
-            errorListener?.invoke(e)
-            false
+        return synchronized(sendLock) {
+            try {
+                val framed = frameProtocol.frame(data)
+                val os = currentSocket.outputStream
+                os.write(framed)
+                os.flush()
+                LogManager.logDebug("TCP", "Sent frame for $id: ${frameProtocol.name}, size=${framed.size}")
+                true
+            } catch (e: Exception) {
+                LogManager.logError("TCP", "Send error for $id: ${e.message}")
+                errorListener?.invoke(e)
+                false
+            }
         }
     }
 
@@ -244,10 +278,10 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
 
     // ---- Read ----
 
-    private fun startReading() {
+    private fun startReading(activeSocket: Socket) {
         readerJob = scope.launch {
             try {
-                val input = socket?.inputStream ?: return@launch
+                val input = activeSocket.inputStream
                 frameProtocol.readLoop(
                     input = input,
                     maxLength = maxLength,
@@ -260,28 +294,34 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                         disconnect()
                     }
                 )
-                // readLoop returned normally — stream EOF
                 if (connected.get()) {
                     LogManager.logDebug("TCP", "Server closed connection for $id")
-                    connected.set(false)
                 }
             } catch (e: SocketTimeoutException) {
                 LogManager.logWarn("TCP", "Read timeout for $id (${readTimeoutMs}ms), disconnecting")
-                disconnect()
             } catch (e: EOFException) {
                 LogManager.logDebug("TCP", "Server closed connection for $id")
-                connected.set(false)
             } catch (e: SocketException) {
                 if (connected.get()) {
                     LogManager.logError("TCP", "Read error for $id: ${e.message}")
                     errorListener?.invoke(e)
-                    connected.set(false)
                 }
             } catch (e: Exception) {
                 if (connected.get()) {
                     LogManager.logError("TCP", "Read error for $id: ${e.message}")
                     errorListener?.invoke(e)
-                    connected.set(false)
+                }
+            } finally {
+                closeSocketQuietly(activeSocket)
+                var stateChanged = false
+                synchronized(connectionLock) {
+                    if (socket === activeSocket) {
+                        socket = null
+                        stateChanged = connected.getAndSet(false)
+                    }
+                }
+                if (stateChanged) {
+                    LinkManager.notifyLinkStateChanged(id, connected = false)
                 }
             }
         }
