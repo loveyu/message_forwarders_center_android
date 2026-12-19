@@ -270,7 +270,14 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         } catch (e: Exception) {
             consecutiveFailures++
             if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) hadMaxFailure = true
-            LogManager.logError("MQTT", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e.message}")
+            val detail =
+                if (e is org.eclipse.paho.client.mqttv3.MqttException) {
+                    val causeInfo = e.cause?.let { "${it::class.java.simpleName}: ${it.message}" } ?: "none"
+                    "reasonCode=${e.reasonCode}, message=${e.message}, cause=$causeInfo"
+                } else {
+                    "${e::class.java.simpleName}: ${e.message}"
+                }
+            LogManager.logError("MQTT", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): $detail")
             if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) {
                 maxFailureCallback?.invoke()
             }

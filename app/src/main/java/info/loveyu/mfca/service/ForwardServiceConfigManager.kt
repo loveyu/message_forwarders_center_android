@@ -91,15 +91,24 @@ internal class ForwardServiceConfigManager(
         return true
     }
 
+    private fun isSuperseded(applyGen: Long): Boolean {
+        return service.isDestroyedFlag ||
+            ForwardService.serviceInstance !== service ||
+            ForwardService.lifecycleGeneration.get() != applyGen
+    }
+
     private fun applyConfigInternal(config: AppConfig): String? {
         LogManager.logInfo("CONFIG", "Applying new configuration...")
 
-        if (service.isDestroyedFlag) {
+        if (service.isDestroyedFlag || ForwardService.serviceInstance !== service) {
             return "服务已停止"
         }
 
-        service.stopAll()
-        val applyGen = service.lifecycleGeneration.get()
+        val applyGen = service.stopAll()
+        if (isSuperseded(applyGen)) {
+            LogManager.logWarn("CONFIG", "Service superseded before initializing components, aborting config apply")
+            return "服务已停止"
+        }
 
         ForwardService.currentConfig = config
         legacyMode = false
@@ -130,20 +139,32 @@ internal class ForwardServiceConfigManager(
                 service.handleMessage(message)
             }
 
-            // 停机/新停服代次已介入时立即中止并清理，防止已停止的服务复活与锁泄漏
-            if (service.isDestroyedFlag || service.lifecycleGeneration.get() != applyGen) {
-                LogManager.logWarn("CONFIG", "Service stopped during config apply, cleaning up")
-                service.stopAll()
+            // 停机/新实例已介入时立即中止；仅当没有新实例接管时才清理全局组件，避免误杀新实例
+            if (isSuperseded(applyGen)) {
+                LogManager.logWarn("CONFIG", "Service stopped during config apply, aborting start")
+                if (ForwardService.serviceInstance == null) {
+                    service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
+                }
                 return "服务已停止"
             }
 
             LinkManager.connectAll()
+            if (isSuperseded(applyGen)) {
+                LogManager.logWarn("CONFIG", "Service stopped during link connect, aborting start")
+                if (ForwardService.serviceInstance == null) {
+                    service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
+                }
+                return "服务已停止"
+            }
+
             QueueManager.startAll()
             InputManager.startAll()
 
-            if (service.isDestroyedFlag || service.lifecycleGeneration.get() != applyGen) {
+            if (isSuperseded(applyGen)) {
                 LogManager.logWarn("CONFIG", "Service stopped after starting components, cleaning up")
-                service.stopAll()
+                if (ForwardService.serviceInstance == null) {
+                    service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
+                }
                 return "服务已停止"
             }
 
@@ -165,10 +186,14 @@ internal class ForwardServiceConfigManager(
         } catch (e: Exception) {
             LogManager.logError("CONFIG", "Failed to apply config: ${e.message}")
             e.printStackTrace()
-            // 清理部分初始化成功的组件，避免残留僵尸连接/线程
-            runCatching { service.stopAll() }
-            ForwardService.isRunning = false
-            ForwardService.onStartFailed?.invoke("启动失败: ${e.message}")
+            // 清理部分初始化成功的组件，避免残留僵尸连接/线程；已被新实例接管时不误杀全局单例
+            if (ForwardService.serviceInstance === service || ForwardService.serviceInstance == null) {
+                runCatching { service.stopAll() }
+            }
+            if (ForwardService.serviceInstance === service || ForwardService.serviceInstance == null) {
+                ForwardService.isRunning = false
+                ForwardService.onStartFailed?.invoke("启动失败: ${e.message}")
+            }
             return e.message ?: e::class.java.simpleName
         }
     }

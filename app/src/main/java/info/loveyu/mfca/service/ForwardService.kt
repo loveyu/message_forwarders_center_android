@@ -107,6 +107,11 @@ class ForwardService : Service() {
         var serviceInstance: ForwardService? = null
             internal set
 
+        // 进程级生命周期代次与停机锁：因为 InputManager/QueueManager/LinkManager/OutputManager/M2mManager
+        // 均为全局单例，旧实例销毁线程与新实例启动线程必须共用同一代次与锁，避免旧实例清空新实例组件。
+        internal val lifecycleGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+        private val stopLock = Any()
+
         private val _configFlow = MutableStateFlow<AppConfig?>(null)
         val configFlow: StateFlow<AppConfig?> = _configFlow.asStateFlow()
 
@@ -159,6 +164,7 @@ class ForwardService : Service() {
     override fun onCreate() {
         super.onCreate()
         serviceInstance = this
+        lifecycleGeneration.incrementAndGet()
         preferences = Preferences(this)
         configManager.init(preferences)
         createNotificationChannel()
@@ -210,13 +216,13 @@ class ForwardService : Service() {
             ACTION_STOP -> {
                 destroyReason = "user_stop"
                 cancelWatchdogJob()
-                markStoppedState()
+                val stopGen = markStoppedState()
                 saveStatus()
                 updateNotification()
                 onStatsChanged?.invoke()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
-                stopAllAsync()
+                stopAllAsync(expectedGen = stopGen)
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_RECEIVE -> {
@@ -319,14 +325,17 @@ class ForwardService : Service() {
         )
         LogManager.flushAndSync()
         isDestroyedFlag = true
-        lifecycleGeneration.incrementAndGet()
+        val stopGen = lifecycleGeneration.incrementAndGet()
         stopForeground(STOP_FOREGROUND_REMOVE)
         unregisterScreenEvents()
-        serviceInstance = null
+        if (serviceInstance === this) {
+            serviceInstance = null
+        }
         tickController.stop()
         appScheduler.shutdownNow()
         markStoppedState()
-        stopAllAsync()
+        val finalStopGen = lifecycleGeneration.get()
+        stopAllAsync(expectedGen = maxOf(stopGen, finalStopGen))
         super.onDestroy()
         // 自重启：仅在被系统强杀时尝试，用户主动停止时 wasRunning=false 跳过
         if (wasRunning) {
@@ -373,31 +382,37 @@ class ForwardService : Service() {
 
 
 
-    internal val lifecycleGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile
     internal var isDestroyedFlag = false
-    private val stopLock = Any()
 
-    private fun markStoppedState() {
-        lifecycleGeneration.incrementAndGet()
+    private fun markStoppedState(): Long {
+        val gen = lifecycleGeneration.incrementAndGet()
         tickController.cancelEarlyTick()
         isRunning = false
         receivedCount = 0
         forwardedCount = 0
+        return gen
     }
 
     /** 后台线程异步执行阻塞型停机清理（如 MQTT disconnect），避免主线程等待连接锁引发 ANR。 */
-    private fun stopAllAsync() {
-        Thread({ stopAll() }, "forward-service-stop").apply {
+    private fun stopAllAsync(expectedGen: Long) {
+        Thread({ stopAll(expectedGen = expectedGen) }, "forward-service-stop").apply {
             isDaemon = true
             start()
         }
     }
 
     @androidx.annotation.WorkerThread
-    internal fun stopAll() {
-        lifecycleGeneration.incrementAndGet()
+    internal fun stopAll(expectedGen: Long? = null): Long {
         synchronized(stopLock) {
+            if (expectedGen != null && lifecycleGeneration.get() != expectedGen) {
+                LogManager.logDebug(
+                    "SERVICE",
+                    "Skipping stale stopAll (expectedGen=$expectedGen, currentGen=${lifecycleGeneration.get()})"
+                )
+                return lifecycleGeneration.get()
+            }
+            val newGen = lifecycleGeneration.incrementAndGet()
             InputManager.stopAll()
             QueueManager.stopAll()
             LinkManager.disconnectAll()
@@ -412,6 +427,7 @@ class ForwardService : Service() {
             ruleEngineRef = null
             DeadLetterHandler.clear()
             LogManager.logInfo("SERVICE", "All components stopped")
+            return newGen
         }
     }
 
