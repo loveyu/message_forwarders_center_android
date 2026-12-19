@@ -44,7 +44,12 @@ class MfcaM2mService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: "null"
         val forceRestart = intent?.getBooleanExtra(EXTRA_FORCE_RESTART, false) ?: false
-        LogManager.logInfo("VPN", "MfcaM2mService onStartCommand: action=$action, forceRestart=$forceRestart, startId=$startId")
+        val entryMsg = "MfcaM2mService onStartCommand: action=$action, forceRestart=$forceRestart, startId=$startId"
+        if (action == ACTION_REFRESH && !forceRestart) {
+            LogManager.logDebug("VPN", entryMsg)
+        } else {
+            LogManager.logInfo("VPN", entryMsg)
+        }
         when (action) {
             ACTION_ENABLE -> {
                 MfcaM2mNotificationHelper.startVpnForeground(this)
@@ -134,7 +139,7 @@ class MfcaM2mService : VpnService() {
         val cb =
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    physicalNetwork = network
+                    physicalNetwork = findCurrentPhysicalNetwork(cm)
                 }
 
                 override fun onLost(network: Network) {
@@ -164,11 +169,38 @@ class MfcaM2mService : VpnService() {
         val active = cm.activeNetwork
         if (active != null) {
             val caps = cm.getNetworkCapabilities(active)
-            if (caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+            if (
+                caps != null &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
                 return active
             }
         }
-        return null
+        // VPN 启动后 activeNetwork 会指向 VPN 自身，按物理传输优先级重选避免被蜂窝网络覆盖
+        @Suppress("DEPRECATION")
+        return cm.allNetworks
+            .mapNotNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                if (
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                        !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    return@mapNotNull null
+                }
+                val transportScore =
+                    when {
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 2
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                        else -> 0
+                    }
+                val validatedScore =
+                    if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 1 else 0
+                net to (transportScore * 2 + validatedScore)
+            }
+            .maxByOrNull { it.second }
+            ?.first
     }
 
     internal suspend fun syncRuntime(forceRestart: Boolean, isRetry: Boolean) {
@@ -179,7 +211,7 @@ class MfcaM2mService : VpnService() {
 
     private suspend fun syncRuntimeLocked(forceRestart: Boolean, isRetry: Boolean) {
         val candidateName = M2mManager.getSelectedCandidate()?.config?.name ?: "?"
-        LogManager.logInfo("VPN", "syncRuntime: candidate=$candidateName, forceRestart=$forceRestart, isRetry=$isRetry")
+        LogManager.logDebug("VPN", "syncRuntime: candidate=$candidateName, forceRestart=$forceRestart, isRetry=$isRetry")
         if (!isRetry) {
             retryHandler.cancelPendingRetry("runtime sync requested")
             retryHandler.retryAttempts = 0
@@ -224,7 +256,7 @@ class MfcaM2mService : VpnService() {
         val currentBridge = M2mBridgeProcessManager.current()
         if (!forceRestart && current?.candidateName == selected.config.name && currentBridge?.candidateName == selected.config.name) {
             val message = "m2m 运行中: ${selected.config.name}"
-            LogManager.logInfo("VPN", "Candidate ${selected.config.name} already running, skipping sync")
+            LogManager.logDebug("VPN", "Candidate ${selected.config.name} already running, skipping sync")
             M2mManager.markRunning(selected.config.name, message)
             MfcaM2mNotificationHelper.updateNotification(this)
             return

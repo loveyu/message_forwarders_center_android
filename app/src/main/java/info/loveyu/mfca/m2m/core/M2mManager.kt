@@ -697,7 +697,12 @@ object M2mManager {
     fun markRunning(candidateName: String, message: String) {
         synchronized(stateLock) {
             val prevRunning = stateFlow.value.runningCandidateName
-            LogManager.logInfo("VPN", "Candidate $candidateName is now RUNNING: $message")
+            val prevStatus = stateFlow.value.runtimeStatus
+            if (prevRunning != candidateName || prevStatus != M2mRuntimeStatus.running) {
+                LogManager.logInfo("VPN", "Candidate $candidateName is now RUNNING: $message")
+            } else {
+                LogManager.logDebug("VPN", "Candidate $candidateName is still RUNNING: $message")
+            }
             val stateStore = store
             val context = appContext
             if (prevRunning != candidateName && stateStore != null && context != null) {
