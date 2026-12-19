@@ -235,8 +235,10 @@ export interface M2mLogsData {
   stderrSize: number
   stdoutModifiedMs: number
   stderrModifiedMs: number
-  totalCount: number
-  stderrCount: number
+  metaKey?: string
+  notModified?: boolean
+  totalCount?: number
+  stderrCount?: number
   items: M2mLogLine[]
 }
 

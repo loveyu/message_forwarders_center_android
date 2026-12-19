@@ -95,6 +95,7 @@ export const debugApi = {
       onlyStderr?: boolean
       q?: string
       limit?: number
+      sinceMeta?: string
     },
     opt?: SignalOpt,
   ) =>

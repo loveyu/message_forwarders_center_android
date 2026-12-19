@@ -69,24 +69,41 @@ internal class DebugApiM2mLogHandlers {
         val onlyStderr = query["onlyStderr"]?.trim()?.equals("true", ignoreCase = true) == true
         val keyword = query["q"]?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
         val limit = (query["limit"]?.trim()?.toIntOrNull() ?: DEFAULT_LIMIT).coerceIn(1, MAX_LIMIT)
+        val sinceMeta = query["sinceMeta"]?.trim()?.takeIf { it.isNotEmpty() }
 
         val logFiles = getLogFiles(source)
         val running = isRunning(source)
+        val stdoutSize = logFiles?.first?.length()?.coerceAtLeast(0L) ?: 0L
+        val stderrSize = logFiles?.second?.length()?.coerceAtLeast(0L) ?: 0L
+        val stdoutModifiedMs = logFiles?.first?.lastModified() ?: 0L
+        val stderrModifiedMs = logFiles?.second?.lastModified() ?: 0L
+        val metaKey =
+            "$stdoutModifiedMs:$stdoutSize:$stderrModifiedMs:$stderrSize:$onlyStderr:${keyword.orEmpty()}:$limit"
+
+        if (sinceMeta != null && sinceMeta == metaKey) {
+            return ApiResult.ok(
+                JSONObject().apply {
+                    put("source", source.name.lowercase())
+                    put("label", source.label)
+                    put("running", running)
+                    put("hasEverStarted", logFiles != null)
+                    put("stdoutSize", stdoutSize)
+                    put("stderrSize", stderrSize)
+                    put("stdoutModifiedMs", stdoutModifiedMs)
+                    put("stderrModifiedMs", stderrModifiedMs)
+                    put("metaKey", metaKey)
+                    put("notModified", true)
+                    put("items", JSONArray())
+                },
+            )
+        }
+
         val items = JSONArray()
         var totalCount = 0
         var stderrCount = 0
-        var stdoutSize = 0L
-        var stderrSize = 0L
-        var stdoutModifiedMs = 0L
-        var stderrModifiedMs = 0L
 
         if (logFiles != null) {
             val (stdoutFile, stderrFile) = logFiles
-            stdoutSize = stdoutFile.length().coerceAtLeast(0L)
-            stderrSize = stderrFile.length().coerceAtLeast(0L)
-            stdoutModifiedMs = stdoutFile.lastModified()
-            stderrModifiedMs = stderrFile.lastModified()
-
             val stdoutLines = readTailLines(stdoutFile)
             val stderrLines = readTailLines(stderrFile)
             totalCount = stdoutLines.size + stderrLines.size
@@ -122,6 +139,8 @@ internal class DebugApiM2mLogHandlers {
                 put("stderrSize", stderrSize)
                 put("stdoutModifiedMs", stdoutModifiedMs)
                 put("stderrModifiedMs", stderrModifiedMs)
+                put("metaKey", metaKey)
+                put("notModified", false)
                 put("totalCount", totalCount)
                 put("stderrCount", stderrCount)
                 put("items", items)

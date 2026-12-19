@@ -174,14 +174,18 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
           onlyStderr: onlyStderr || undefined,
           q: debouncedKeyword.trim() || undefined,
           limit: 500,
+          sinceMeta: force ? undefined : lastMetaRef.current || undefined,
         })
         if (epochRef.current !== epoch) return
         setLabel(res.label)
         setRunning(res.running)
         setHasEverStarted(res.hasEverStarted)
-        setTotalCount(res.totalCount)
-        setStderrCount(res.stderrCount)
-        const metaKey = `${res.stdoutModifiedMs}:${res.stdoutSize}:${res.stderrModifiedMs}:${res.stderrSize}:${onlyStderr}:${debouncedKeyword.trim()}`
+        if (res.notModified) return
+        if (typeof res.totalCount === "number") setTotalCount(res.totalCount)
+        if (typeof res.stderrCount === "number") setStderrCount(res.stderrCount)
+        const metaKey =
+          res.metaKey ??
+          `${res.stdoutModifiedMs}:${res.stdoutSize}:${res.stderrModifiedMs}:${res.stderrSize}:${onlyStderr}:${debouncedKeyword.trim()}:500`
         if (force || metaKey !== lastMetaRef.current) {
           lastMetaRef.current = metaKey
           setLines(res.items)

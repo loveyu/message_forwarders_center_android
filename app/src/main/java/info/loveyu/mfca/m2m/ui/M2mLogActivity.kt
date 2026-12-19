@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -87,6 +88,7 @@ private fun VpnLogScreen(source: LogSource, onBack: () -> Unit) {
     var hasEverStarted by remember(source) { mutableStateOf(false) }
     var onlyStderr by remember(source) { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -154,11 +156,54 @@ private fun VpnLogScreen(source: LogSource, onBack: () -> Unit) {
         }
     }
 
-    // 仅在用户位于底部附近时自动跟随，避免上翻查报错时被拉回底部
-    LaunchedEffect(visibleLines.size) {
+    // 仅在用户位于底部附近时自动跟随，用 size+末行文本避免 512KB 滑窗满后行数不变导致失配
+    LaunchedEffect(visibleLines.size, visibleLines.lastOrNull()?.text) {
         if (visibleLines.isNotEmpty() && isAtBottom) {
             listState.scrollToItem(visibleLines.size - 1)
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("清空 ${source.label} 日志") },
+            text = { Text("确定要清空当前 ${source.label} 日志文件吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        scope.launch {
+                            val clearError =
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                            val logFiles = getLogFiles(source)
+                                            if (logFiles != null) {
+                                                logFiles.first.writeText("")
+                                                logFiles.second.writeText("")
+                                            }
+                                        }
+                                        .exceptionOrNull()
+                                }
+                            if (clearError != null) {
+                                Toast.makeText(
+                                        context,
+                                        "清空失败: ${clearError.message ?: clearError}",
+                                        Toast.LENGTH_SHORT,
+                                    )
+                                    .show()
+                            } else {
+                                lines = emptyList()
+                            }
+                        }
+                    },
+                ) {
+                    Text("清空")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
     }
 
     Scaffold(
@@ -207,18 +252,7 @@ private fun VpnLogScreen(source: LogSource, onBack: () -> Unit) {
                             expanded = showOverflowMenu,
                             sourceLabel = source.label,
                             onDismiss = { showOverflowMenu = false },
-                            onClearLogs = {
-                                lines = emptyList()
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        val logFiles = getLogFiles(source)
-                                        if (logFiles != null) {
-                                            logFiles.first.writeText("")
-                                            logFiles.second.writeText("")
-                                        }
-                                    }
-                                }
-                            },
+                            onClearLogs = { showClearConfirm = true },
                             onExportDiagnostics = {
                                 scope.launch {
                                     val msg =
