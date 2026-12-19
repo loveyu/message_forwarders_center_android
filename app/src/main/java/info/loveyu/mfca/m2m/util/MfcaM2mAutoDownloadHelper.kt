@@ -5,15 +5,12 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.util.LogManager
-import info.loveyu.mfca.util.network.NetworkChecker
 
 internal fun MfcaM2mService.autoDownloadFirstMatch() {
     val candidates = M2mManager.state.value.candidates
     for (candidate in candidates) {
-        if (!candidate.config.enabled) continue
-        val networkResult =
-            NetworkChecker.getEnableReason(this, candidate.config.whenCondition, candidate.config.deny)
-        if (!networkResult.enabled) continue
+        if (!candidate.config.enabled || !candidate.networkMatched) continue
+        if (candidate.configCacheState.isCached) continue
 
         LogManager.logInfo("VPN", "Auto-downloading config for ${candidate.config.name}")
         M2mManager.updateRuntimeStatus(

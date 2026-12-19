@@ -42,9 +42,20 @@ internal fun parseNetworkGroups(raw: Any?): Map<String, NetworkGroupConfig> {
     return buildMap {
         map.forEach { (key, value) ->
             val groupName = key?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
-            val body = value as? Map<*, *> ?: return@forEach
+            if (groupName.contains(",")) {
+                LogManager.logWarn("CONFIG", "networkGroups 组名 '$groupName' 包含逗号，无法被 wifiGroup 条件正确匹配，已忽略")
+                return@forEach
+            }
+            val body = value as? Map<*, *>
+            if (body == null) {
+                LogManager.logWarn("CONFIG", "networkGroups.$groupName 结构非法（需为映射对象），已忽略")
+                return@forEach
+            }
             val ssid = parseStringListFlexible(body["ssid"])
             val bssid = parseStringListFlexible(body["bssid"])
+            if (ssid.isEmpty() && bssid.isEmpty()) {
+                LogManager.logWarn("CONFIG", "networkGroups.$groupName 的 ssid 与 bssid 均为空，将不会匹配任何网络")
+            }
             put(groupName, NetworkGroupConfig(ssid = ssid, bssid = bssid))
         }
     }

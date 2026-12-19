@@ -118,22 +118,39 @@ internal object NetworkConditionChecker {
         }
     }
 
+    private const val MAX_REGEX_CACHE_SIZE = 64
+    private val ssidRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    private fun getOrCompileRegex(pattern: String): Regex? {
+        ssidRegexCache[pattern]?.let { return it }
+        return try {
+            val compiled = Regex(pattern)
+            if (ssidRegexCache.size >= MAX_REGEX_CACHE_SIZE) {
+                ssidRegexCache.clear()
+            }
+            ssidRegexCache[pattern] = compiled
+            compiled
+        } catch (e: Exception) {
+            LogManager.logWarn("NETWORK", "Invalid SSID regex '~$pattern': ${e.message}")
+            null
+        }
+    }
+
     private fun checkWifiSsid(snapshot: NetworkChecker.NetworkSnapshot, ssidPattern: String): Boolean {
+        val patterns = ssidPattern.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return matchesSsidPatterns(snapshot, patterns)
+    }
+
+    private fun matchesSsidPatterns(snapshot: NetworkChecker.NetworkSnapshot, patterns: List<String>): Boolean {
         if (snapshot.networkType != "wifi") return false
         val currentSsid = snapshot.ssid ?: ""
         if (currentSsid == "<unknown ssid>" || currentSsid.isEmpty()) {
             LogManager.logDebug("NETWORK", "SSID unavailable, treating SSID check as not matched")
             return false
         }
-        val patterns = ssidPattern.split(",").map { it.trim() }
         return patterns.any { pattern ->
             if (pattern.startsWith("~")) {
-                try {
-                    Regex(pattern.removePrefix("~")).matches(currentSsid)
-                } catch (e: Exception) {
-                    LogManager.logWarn("NETWORK", "Invalid SSID regex '$pattern': ${e.message}")
-                    false
-                }
+                getOrCompileRegex(pattern.removePrefix("~"))?.matches(currentSsid) ?: false
             } else {
                 currentSsid == pattern
             }
@@ -141,13 +158,17 @@ internal object NetworkConditionChecker {
     }
 
     private fun checkWifiBssid(snapshot: NetworkChecker.NetworkSnapshot, bssidPattern: String): Boolean {
+        val bssids = bssidPattern.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return matchesBssidPatterns(snapshot, bssids)
+    }
+
+    private fun matchesBssidPatterns(snapshot: NetworkChecker.NetworkSnapshot, bssids: List<String>): Boolean {
         if (snapshot.networkType != "wifi") return false
         val currentBssid = snapshot.bssid
         if (currentBssid == null || currentBssid == "02:00:00:00:00:00" || currentBssid.isBlank()) {
             LogManager.logDebug("NETWORK", "BSSID unavailable, treating BSSID check as not matched")
             return false
         }
-        val bssids = bssidPattern.split(",").map { it.trim() }
         return bssids.any { it.equals(currentBssid, ignoreCase = true) }
     }
 
@@ -155,6 +176,7 @@ internal object NetworkConditionChecker {
      * 校验是否命中任一指定 wifiGroup：
      * - 多个分组名（逗号分隔）为 OR；
      * - 组内 ssid 列表与 bssid 列表为 OR（ssid 支持 ~正则 前缀，bssid 忽略大小写）。
+     * 直接传递原始列表，避免含逗号的 SSID 或正则量词（如 {1,3}）被 split 截断。
      */
     private fun checkWifiGroup(snapshot: NetworkChecker.NetworkSnapshot, groupNames: String): Boolean {
         if (snapshot.networkType != "wifi") return false
@@ -167,9 +189,9 @@ internal object NetworkConditionChecker {
                 return@any false
             }
             val ssidMatched =
-                group.ssid.isNotEmpty() && checkWifiSsid(snapshot, group.ssid.joinToString(","))
+                group.ssid.isNotEmpty() && matchesSsidPatterns(snapshot, group.ssid)
             val bssidMatched =
-                group.bssid.isNotEmpty() && checkWifiBssid(snapshot, group.bssid.joinToString(","))
+                group.bssid.isNotEmpty() && matchesBssidPatterns(snapshot, group.bssid)
             ssidMatched || bssidMatched
         }
     }

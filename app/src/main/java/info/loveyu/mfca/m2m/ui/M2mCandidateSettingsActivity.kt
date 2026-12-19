@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,10 +73,10 @@ class M2mCandidateSettingsActivity : ComponentActivity() {
         val candidateName = intent.getStringExtra(EXTRA_CANDIDATE_NAME) ?: run { finish(); return }
         val store = M2mStateStore(this)
 
-        val candidateState = M2mManager.state.value.candidates.firstOrNull { it.config.name == candidateName }
-
         setContent {
             MfcaTheme {
+                val uiState by M2mManager.state.collectAsState()
+                val candidateState = uiState.candidates.firstOrNull { it.config.name == candidateName }
                 VpnCandidateSettingsScreen(
                     candidateName = candidateName,
                     candidateState = candidateState,

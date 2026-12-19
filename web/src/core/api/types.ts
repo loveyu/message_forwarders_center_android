@@ -189,6 +189,17 @@ export interface M2mData {
   candidates: M2mCandidate[]
 }
 
+export interface M2mBatchResultItem {
+  name: string
+  success: boolean
+  message: string
+}
+
+export interface M2mBatchResponse {
+  results?: M2mBatchResultItem[]
+  summary?: { total: number; succeeded: number; failed: number }
+}
+
 export interface LogItem {
   id: number
   timestamp: string

@@ -24,12 +24,17 @@ import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.net.ServerSocket
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object M2mManager {
     private const val LOCAL_PROXY_PORT = 17890
     const val AUTO_SWITCH_DEBOUNCE_MS = 5_000L
+    internal const val PREFETCH_RETRY_BACKOFF_MS = 5 * 60_000L
+    private const val BATCH_MAX_CONCURRENCY = 4
 
     private val trafficCollector = M2mTrafficStatsCollector()
 
@@ -37,6 +42,8 @@ object M2mManager {
 
     private val stateFlow = MutableStateFlow(M2mUiState())
     val state: StateFlow<M2mUiState> = stateFlow.asStateFlow()
+    private val stateLock = Any()
+    private val prefetchRetryAfterMs = ConcurrentHashMap<String, Long>()
 
     @Volatile private var appContext: Context? = null
     @Volatile private var store: M2mStateStore? = null
@@ -54,10 +61,12 @@ object M2mManager {
     @Volatile private var pendingRestartReason: String? = null
 
     private fun markNeedsRestartIfRunning(reason: String, targetCandidateName: String? = null) {
-        val running = stateFlow.value.runningCandidateName ?: return
-        if (targetCandidateName != null && targetCandidateName != running) return
-        pendingRestartReason = reason
-        LogManager.logInfo("VPN", "Pending restart marked: $reason (running=$running)")
+        synchronized(stateLock) {
+            val running = stateFlow.value.runningCandidateName ?: return
+            if (targetCandidateName != null && targetCandidateName != running) return
+            pendingRestartReason = reason
+            LogManager.logInfo("VPN", "Pending restart marked: $reason (running=$running)")
+        }
     }
 
     private fun effectiveDownloadProxy(): String? {
@@ -80,19 +89,26 @@ object M2mManager {
 
     fun clear() {
         val prevCount = configs.size
-        configs = emptyList()
-        m2mCoreUrl = null
-        LogManager.logInfo("VPN", "M2mManager cleared: removed $prevCount configs")
-        updateState(
-            M2mUiState(
-                hasVpnConfig = false,
-                isEnabled = false,
-                runtimeStatus = M2mRuntimeStatus.disabled,
-                statusMessage = "",
-                activeCandidateName = null,
-                candidates = emptyList(),
+        synchronized(stateLock) {
+            configs = emptyList()
+            m2mCoreUrl = null
+            pendingRestartReason = null
+            lastPrefetchCandidateName = null
+            lastDecisionReason = null
+            clearPendingSwitch()
+            prefetchRetryAfterMs.clear()
+            LogManager.logInfo("VPN", "M2mManager cleared: removed $prevCount configs")
+            updateState(
+                M2mUiState(
+                    hasVpnConfig = false,
+                    isEnabled = false,
+                    runtimeStatus = M2mRuntimeStatus.disabled,
+                    statusMessage = "",
+                    activeCandidateName = null,
+                    candidates = emptyList(),
+                )
             )
-        )
+        }
     }
 
     fun onTunEstablished(ifaceName: String?) {
@@ -219,36 +235,41 @@ object M2mManager {
      * @return 0L 表示可以立即切换；大于 0 表示还需等待的毫秒数。
      */
     fun checkSwitchDebounceRemainingMs(targetCandidateName: String?, nowMs: Long = System.currentTimeMillis()): Long {
-        val currentState = stateFlow.value
-        if (targetCandidateName == null || targetCandidateName == currentState.runningCandidateName) {
-            if (pendingSwitchCandidateName != null) {
-                clearPendingSwitch()
-                rebuildState()
+        var shouldRebuild = false
+        val remaining = synchronized(stateLock) {
+            val currentState = stateFlow.value
+            if (targetCandidateName == null || targetCandidateName == currentState.runningCandidateName) {
+                if (pendingSwitchCandidateName != null) {
+                    clearPendingSwitch()
+                    shouldRebuild = true
+                }
+                return@synchronized 0L
             }
-            return 0L
+            // 冷启动或正在切换中时不进入防抖，避免首启延迟和重复打印防抖日志
+            if (currentState.runningCandidateName == null || currentState.isBusy) {
+                clearPendingSwitch()
+                return@synchronized 0L
+            }
+            if (currentState.switchMode == M2mSwitchMode.manual) {
+                clearPendingSwitch()
+                return@synchronized 0L
+            }
+            if (pendingSwitchCandidateName != targetCandidateName) {
+                pendingSwitchCandidateName = targetCandidateName
+                pendingSwitchSinceMs = nowMs
+                LogManager.logInfo("VPN", "Auto-switch debouncing: waiting ${AUTO_SWITCH_DEBOUNCE_MS}ms before switching to $targetCandidateName")
+                shouldRebuild = true
+                return@synchronized AUTO_SWITCH_DEBOUNCE_MS
+            }
+            val elapsed = nowMs - pendingSwitchSinceMs
+            if (elapsed >= AUTO_SWITCH_DEBOUNCE_MS) {
+                clearPendingSwitch()
+                return@synchronized 0L
+            }
+            AUTO_SWITCH_DEBOUNCE_MS - elapsed
         }
-        // 冷启动或正在切换中时不进入防抖，避免首启延迟和重复打印防抖日志
-        if (currentState.runningCandidateName == null || currentState.isBusy) {
-            clearPendingSwitch()
-            return 0L
-        }
-        if (currentState.switchMode == M2mSwitchMode.manual) {
-            clearPendingSwitch()
-            return 0L
-        }
-        if (pendingSwitchCandidateName != targetCandidateName) {
-            pendingSwitchCandidateName = targetCandidateName
-            pendingSwitchSinceMs = nowMs
-            LogManager.logInfo("VPN", "Auto-switch debouncing: waiting ${AUTO_SWITCH_DEBOUNCE_MS}ms before switching to $targetCandidateName")
-            rebuildState()
-            return AUTO_SWITCH_DEBOUNCE_MS
-        }
-        val elapsed = nowMs - pendingSwitchSinceMs
-        if (elapsed >= AUTO_SWITCH_DEBOUNCE_MS) {
-            clearPendingSwitch()
-            return 0L
-        }
-        return AUTO_SWITCH_DEBOUNCE_MS - elapsed
+        if (shouldRebuild) rebuildState()
+        return remaining
     }
 
     fun updateAccessControl(name: String, mode: M2mAccessControlMode, packages: List<String>) {
@@ -378,7 +399,7 @@ object M2mManager {
 
     fun downloadCorePlugin(context: Context): Result<Unit> = runCatching {
         val url = m2mCoreUrl ?: throw IllegalStateException("未配置 plugin.m2mCore 下载地址")
-        LogManager.logInfo("VPN", "Downloading m2m core plugin from $url")
+        LogManager.logInfo("VPN", "Downloading m2m core plugin from ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url)}")
         M2mCoreManager.downloadCore(context, url, effectiveDownloadProxy()).getOrThrow()
         rebuildState()
     }.onFailure { LogManager.logError("VPN", "Failed to download m2m core plugin: ${it.message}") }
@@ -389,7 +410,7 @@ object M2mManager {
         val message: String,
     )
 
-    /** 批量下载配置（内部复用 YAML 合法性预检与原子写入）。 */
+    /** 批量下载配置（有界并发，内部复用 YAML 合法性预检与原子写入）。 */
     fun downloadAllConfigs(context: Context, onlyMatched: Boolean = false): List<M2mBatchResult> {
         val targets =
             if (onlyMatched) {
@@ -400,10 +421,12 @@ object M2mManager {
             } else {
                 configs
             }
+        if (targets.isEmpty()) return emptyList()
         val results =
-            targets.map { config ->
+            runBatchBounded(targets) { config ->
                 M2mConfigCacheManager.downloadConfig(context, config).fold(
                     onSuccess = { changed ->
+                        prefetchRetryAfterMs.remove(config.name)
                         if (changed) {
                             markNeedsRestartIfRunning("当前配置内容已更新，需重启生效", targetCandidateName = config.name)
                         }
@@ -473,13 +496,15 @@ object M2mManager {
         }
     }
 
-    /** 批量测试所有候选的远端 configUrl 连通性、耗时与 YAML 有效性（不覆盖本地缓存）。 */
+    /** 批量测试所有候选的远端 configUrl 连通性、耗时与 YAML 有效性（有界并发，不覆盖本地缓存）。 */
     fun testAllConfigUrls(context: Context): List<M2mBatchResult> {
-        val loader =
-            org.snakeyaml.engine.v2.api.Load(
-                org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
-            )
-        return configs.map { config ->
+        val targets = configs
+        if (targets.isEmpty()) return emptyList()
+        return runBatchBounded(targets) { config ->
+            val loader =
+                org.snakeyaml.engine.v2.api.Load(
+                    org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
+                )
             val envStatus =
                 when {
                     !config.enabled -> "已禁用"
@@ -492,10 +517,10 @@ object M2mManager {
                     info.loveyu.mfca.util.http.HttpDownloader.downloadString(
                         config.configUrl,
                         info.loveyu.mfca.util.http.HttpDownloader.Config(
-                            connectTimeoutMs = 10_000L,
-                            readTimeoutMs = 15_000L,
-                            writeTimeoutMs = 10_000L,
-                            callTimeoutMs = 20_000L,
+                            connectTimeoutMs = 6_000L,
+                            readTimeoutMs = 8_000L,
+                            writeTimeoutMs = 6_000L,
+                            callTimeoutMs = 10_000L,
                             sslRetryCount = 1,
                             tag = "vpn_config_test",
                             userAgent = "FlowGate-Android",
@@ -522,6 +547,17 @@ object M2mManager {
                     message = "${elapsedMs}ms · ${error.message ?: "请求失败"}（$envStatus）",
                 )
             }
+        }
+    }
+
+    private fun <T, R> runBatchBounded(items: List<T>, block: (T) -> R): List<R> {
+        if (items.size <= 1) return items.map(block)
+        val executor = Executors.newFixedThreadPool(minOf(BATCH_MAX_CONCURRENCY, items.size))
+        return try {
+            val futures = executor.invokeAll(items.map { item -> Callable { block(item) } })
+            futures.map { it.get() }
+        } finally {
+            executor.shutdownNow()
         }
     }
 
@@ -566,19 +602,24 @@ object M2mManager {
                     )
                 }
         }
-        // 高优命中但未缓存的候选，在后台单飞线程中自动预下载
+        // 高优命中但未缓存的候选，在后台单飞线程中自动预下载（失败后冷却避免每个 tick 重复请求）
         val prefetchName = lastPrefetchCandidateName
-        if (prefetchName != null) {
+        if (prefetchName != null && now >= (prefetchRetryAfterMs[prefetchName] ?: 0L)) {
             val prefetchConfig = configs.firstOrNull { it.name == prefetchName }
             if (prefetchConfig != null && !M2mConfigCacheManager.inspect(context, prefetchConfig).isCached) {
                 LogManager.logInfo("VPN", "Prefetching matched uncached candidate: $prefetchName")
                 M2mConfigCacheManager.downloadConfig(context, prefetchConfig)
                     .onSuccess {
+                        prefetchRetryAfterMs.remove(prefetchName)
                         rebuildState()
                         LogManager.logInfo("VPN", "Prefetch succeeded for $prefetchName")
                     }
                     .onFailure { error ->
-                        LogManager.logWarn("VPN", "Prefetch failed for $prefetchName: ${error.message}")
+                        prefetchRetryAfterMs[prefetchName] = System.currentTimeMillis() + PREFETCH_RETRY_BACKOFF_MS
+                        LogManager.logWarn(
+                            "VPN",
+                            "Prefetch failed for $prefetchName (backoff ${PREFETCH_RETRY_BACKOFF_MS / 1000}s): ${error.message}",
+                        )
                     }
             }
         }
@@ -654,65 +695,74 @@ object M2mManager {
     }
 
     fun markRunning(candidateName: String, message: String) {
-        val prevRunning = stateFlow.value.runningCandidateName
-        LogManager.logInfo("VPN", "Candidate $candidateName is now RUNNING: $message")
-        val stateStore = store
-        val context = appContext
-        if (prevRunning != candidateName && stateStore != null && context != null) {
-            val snapshot = NetworkChecker.getCurrentSnapshot(context)
-            val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
-            val mode = stateStore.getSwitchMode()
-            val reason = lastDecisionReason ?: if (mode == M2mSwitchMode.manual) "手动临时切换" else "自动规则切换"
-            stateStore.appendSwitchRecord(
-                M2mSwitchRecord(
-                    timestampMs = System.currentTimeMillis(),
-                    fromCandidate = prevRunning,
-                    toCandidate = candidateName,
-                    mode = mode,
-                    reason = reason,
-                    networkSummary = summary,
-                ),
+        synchronized(stateLock) {
+            val prevRunning = stateFlow.value.runningCandidateName
+            LogManager.logInfo("VPN", "Candidate $candidateName is now RUNNING: $message")
+            val stateStore = store
+            val context = appContext
+            if (prevRunning != candidateName && stateStore != null && context != null) {
+                val snapshot = NetworkChecker.getCurrentSnapshot(context)
+                val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
+                val mode = stateStore.getSwitchMode()
+                val reason = lastDecisionReason ?: if (mode == M2mSwitchMode.manual) "手动临时切换" else "自动规则切换"
+                stateStore.appendSwitchRecord(
+                    M2mSwitchRecord(
+                        timestampMs = System.currentTimeMillis(),
+                        fromCandidate = prevRunning,
+                        toCandidate = candidateName,
+                        mode = mode,
+                        reason = reason,
+                        networkSummary = summary,
+                    ),
+                )
+            }
+            clearPendingSwitch()
+            pendingRestartReason = null
+            rebuildState(
+                runtimeStatus = M2mRuntimeStatus.running,
+                statusMessage = message,
+                runningCandidateName = candidateName,
             )
         }
-        clearPendingSwitch()
-        pendingRestartReason = null
-        rebuildState(
-            runtimeStatus = M2mRuntimeStatus.running,
-            statusMessage = message,
-            runningCandidateName = candidateName,
-        )
     }
 
     fun clearRunningCandidate(status: M2mRuntimeStatus, message: String) {
-        val prev = stateFlow.value.runningCandidateName
-        LogManager.logInfo("VPN", "Candidate $prev cleared ($status): $message")
-        pendingRestartReason = null
-        rebuildState(
-            runtimeStatus = status,
-            statusMessage = message,
-            runningCandidateName = null,
-        )
+        synchronized(stateLock) {
+            val prev = stateFlow.value.runningCandidateName
+            LogManager.logInfo("VPN", "Candidate $prev cleared ($status): $message")
+            pendingRestartReason = null
+            rebuildState(
+                runtimeStatus = status,
+                statusMessage = message,
+                runningCandidateName = null,
+            )
+        }
     }
 
     fun updateRuntimeStatus(status: M2mRuntimeStatus, message: String) {
-        val prevStatus = stateFlow.value.runtimeStatus
-        if (prevStatus != status) {
-            LogManager.logInfo("VPN", "Runtime status: $prevStatus → $status — $message")
-        } else {
-            LogManager.logDebug("VPN", "Runtime status unchanged ($status): $message")
+        synchronized(stateLock) {
+            val prevStatus = stateFlow.value.runtimeStatus
+            if (prevStatus != status) {
+                LogManager.logInfo("VPN", "Runtime status: $prevStatus → $status — $message")
+            } else {
+                LogManager.logDebug("VPN", "Runtime status unchanged ($status): $message")
+            }
+            rebuildState(
+                runtimeStatus = status,
+                statusMessage = message,
+                runningCandidateName = stateFlow.value.runningCandidateName,
+            )
         }
-        rebuildState(
-            runtimeStatus = status,
-            statusMessage = message,
-            runningCandidateName = stateFlow.value.runningCandidateName,
-        )
     }
 
     private fun rebuildState(
-        runtimeStatus: M2mRuntimeStatus = stateFlow.value.runtimeStatus,
-        statusMessage: String = stateFlow.value.statusMessage,
+        runtimeStatus: M2mRuntimeStatus? = null,
+        statusMessage: String? = null,
         runningCandidateName: String? = stateFlow.value.runningCandidateName,
-    ) {
+    ) = synchronized(stateLock) {
+        val current = stateFlow.value
+        val effectiveRuntimeStatus = runtimeStatus ?: current.runtimeStatus
+        val effectiveStatusMessage = statusMessage ?: current.statusMessage
         val context = appContext ?: return
         val stateStore = store ?: return
         val enabled = stateStore.isGlobalEnabled(defaultValue = false)
@@ -789,13 +839,13 @@ object M2mManager {
         val lastRecord = switchHistory.firstOrNull()
         val normalizedRuntimeStatus = when {
             !enabled -> M2mRuntimeStatus.disabled
-            runtimeStatus == M2mRuntimeStatus.disabled -> M2mRuntimeStatus.idle
-            else -> runtimeStatus
+            effectiveRuntimeStatus == M2mRuntimeStatus.disabled -> M2mRuntimeStatus.idle
+            else -> effectiveRuntimeStatus
         }
         val normalizedMessage = when {
             !enabled -> "m2m is disabled"
-            statusMessage.isBlank() && normalizedRuntimeStatus == M2mRuntimeStatus.idle -> "m2m 已启用，等待启动核心"
-            else -> statusMessage
+            effectiveStatusMessage.isBlank() && normalizedRuntimeStatus == M2mRuntimeStatus.idle -> "m2m 已启用，等待启动核心"
+            else -> effectiveStatusMessage
         }
         val outOfSync =
             enabled && runningCandidateName != null && runningCandidateName != activeName

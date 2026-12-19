@@ -153,11 +153,11 @@ export const debugApi = {
       body: patch,
     }),
 
-  runAction: (action: string, extra?: Record<string, unknown>) =>
+  runAction: (action: string, extra?: Record<string, unknown>, timeoutMs = 30_000) =>
     debugRequest<Record<string, unknown>>("/api/debug/action", {
       method: "POST",
       body: { action, ...extra },
-      timeoutMs: 30_000,
+      timeoutMs,
     }),
 
   inject: (params: {

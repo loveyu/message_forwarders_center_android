@@ -40,4 +40,25 @@ class NetworkGroupConditionTest {
         assertFalse(NetworkConditionChecker.checkConditionSnapshot(outsideWifi, "network=wifi&wifiGroup=home,office").matched)
         assertFalse(NetworkConditionChecker.checkConditionSnapshot(officeByBssid, "network=wifi&wifiGroup=unknown").matched)
     }
+
+    @Test
+    fun `wifiGroup preserves comma in ssid and regex quantifier`() {
+        NetworkConditionChecker.setNetworkGroups(
+            mapOf(
+                "office" to
+                    NetworkGroupConfig(
+                        ssid = listOf("Office,Guest", "~^Office-[0-9]{1,3}$"),
+                        bssid = emptyList(),
+                    ),
+            ),
+        )
+
+        val commaSsid = NetworkChecker.NetworkSnapshot("wifi", "Office,Guest", null, null)
+        val regexQuantifierMatch = NetworkChecker.NetworkSnapshot("wifi", "Office-42", null, null)
+        val regexQuantifierNoMatch = NetworkChecker.NetworkSnapshot("wifi", "Office-1234", null, null)
+
+        assertTrue(NetworkConditionChecker.checkConditionSnapshot(commaSsid, "network=wifi&wifiGroup=office").matched)
+        assertTrue(NetworkConditionChecker.checkConditionSnapshot(regexQuantifierMatch, "network=wifi&wifiGroup=office").matched)
+        assertFalse(NetworkConditionChecker.checkConditionSnapshot(regexQuantifierNoMatch, "network=wifi&wifiGroup=office").matched)
+    }
 }

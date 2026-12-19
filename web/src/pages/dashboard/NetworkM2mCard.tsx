@@ -1,18 +1,7 @@
 import { useState } from "react"
 import { Button, Card, Descriptions, List, Modal, Space, Tag, Typography, message } from "antd"
 import { debugApi } from "@/core/api/endpoints"
-import type { CellTowerItem, M2mData, NetworkData } from "@/core/api/types"
-
-interface BatchResultItem {
-  name: string
-  success: boolean
-  message: string
-}
-
-interface BatchResponse {
-  results?: BatchResultItem[]
-  summary?: { total: number; succeeded: number; failed: number }
-}
+import type { CellTowerItem, M2mBatchResponse, M2mData, NetworkData } from "@/core/api/types"
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -48,13 +37,14 @@ interface NetworkM2mCardProps {
   m2m?: M2mData
   loading: boolean
   isMobile: boolean
+  onRefresh?: () => void
 }
 
 /** 概览页「网络与 M2M / VPN」状态卡片，包含 M2M 批量下载 / 校验 / 测试入口。 */
-export function NetworkM2mCard({ net, m2m, loading, isMobile }: NetworkM2mCardProps) {
+export function NetworkM2mCard({ net, m2m, loading, isMobile, onRefresh }: NetworkM2mCardProps) {
   const [batchLoading, setBatchLoading] = useState<string | null>(null)
   const [modalTitle, setModalTitle] = useState<string | null>(null)
-  const [batchData, setBatchData] = useState<BatchResponse | null>(null)
+  const [batchData, setBatchData] = useState<M2mBatchResponse | null>(null)
 
   const runBatchAction = async (
     action: "m2mBatchDownload" | "m2mBatchValidate" | "m2mBatchTest",
@@ -64,8 +54,9 @@ export function NetworkM2mCard({ net, m2m, loading, isMobile }: NetworkM2mCardPr
     setModalTitle(title)
     setBatchData(null)
     try {
-      const res = (await debugApi.runAction(action)) as BatchResponse
+      const res = (await debugApi.runAction(action, undefined, 120_000)) as M2mBatchResponse
       setBatchData(res)
+      if (action === "m2mBatchDownload") onRefresh?.()
     } catch (err) {
       message.error(err instanceof Error ? err.message : "操作失败")
       setModalTitle(null)
@@ -79,6 +70,7 @@ export function NetworkM2mCard({ net, m2m, loading, isMobile }: NetworkM2mCardPr
     try {
       await debugApi.runAction("m2mSetAuto")
       message.success("已恢复自动规则模式")
+      onRefresh?.()
     } catch (err) {
       message.error(err instanceof Error ? err.message : "恢复自动失败")
     } finally {
@@ -262,6 +254,9 @@ export function NetworkM2mCard({ net, m2m, loading, isMobile }: NetworkM2mCardPr
         onCancel={() => {
           if (!batchLoading) setModalTitle(null)
         }}
+        closable={!batchLoading}
+        maskClosable={!batchLoading}
+        keyboard={!batchLoading}
         footer={null}
         width={560}
       >

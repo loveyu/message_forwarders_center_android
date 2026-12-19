@@ -12,6 +12,7 @@ import java.util.UUID
 
 class M2mStateStore(context: Context) {
     private val preferences = context.getSharedPreferences("vpn_state_store", Context.MODE_PRIVATE)
+    private val historyLock = Any()
 
     fun isGlobalEnabled(defaultValue: Boolean = false): Boolean {
         return preferences.getBoolean(KEY_GLOBAL_ENABLED, defaultValue)
@@ -76,21 +77,23 @@ class M2mStateStore(context: Context) {
     }
 
     fun appendSwitchRecord(record: M2mSwitchRecord) {
-        val updated = (listOf(record) + getSwitchHistory()).take(MAX_SWITCH_HISTORY)
-        val array = JSONArray()
-        updated.forEach { item ->
-            array.put(
-                JSONObject().apply {
-                    put("timestampMs", item.timestampMs)
-                    put("fromCandidate", item.fromCandidate ?: "")
-                    put("toCandidate", item.toCandidate ?: "")
-                    put("mode", item.mode.name)
-                    put("reason", item.reason)
-                    put("networkSummary", item.networkSummary)
-                },
-            )
+        synchronized(historyLock) {
+            val updated = (listOf(record) + getSwitchHistory()).take(MAX_SWITCH_HISTORY)
+            val array = JSONArray()
+            updated.forEach { item ->
+                array.put(
+                    JSONObject().apply {
+                        put("timestampMs", item.timestampMs)
+                        put("fromCandidate", item.fromCandidate ?: "")
+                        put("toCandidate", item.toCandidate ?: "")
+                        put("mode", item.mode.name)
+                        put("reason", item.reason)
+                        put("networkSummary", item.networkSummary)
+                    },
+                )
+            }
+            preferences.edit().putString(KEY_SWITCH_HISTORY, array.toString()).apply()
         }
-        preferences.edit().putString(KEY_SWITCH_HISTORY, array.toString()).apply()
     }
 
     fun getSelectionHistory(): List<String> {

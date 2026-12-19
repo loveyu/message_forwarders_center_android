@@ -267,6 +267,9 @@ export default function DashboardPage() {
             m2m={m2mQ.data}
             loading={networkQ.isLoading}
             isMobile={isMobile}
+            onRefresh={() => {
+              void m2mQ.refetch()
+            }}
           />
         </Col>
       </Row>

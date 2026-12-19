@@ -471,7 +471,6 @@ fun M2mRuntimeCard(
     if (showHistorySheet) {
         SwitchHistoryBottomSheet(
             records = uiState.switchHistory,
-            sdf = sdf,
             onDismiss = { showHistorySheet = false },
         )
     }
@@ -496,10 +495,13 @@ private fun NoticeBanner(text: String, isError: Boolean) {
 @Composable
 private fun SwitchHistoryBottomSheet(
     records: List<M2mSwitchRecord>,
-    sdf: SimpleDateFormat,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val formatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+    val formatTime: (Long) -> String = remember(formatter) {
+        { ts: Long -> synchronized(formatter) { formatter.format(Date(ts)) } }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp),
@@ -515,7 +517,10 @@ private fun SwitchHistoryBottomSheet(
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(records) { item ->
+                    items(
+                        items = records,
+                        key = { "${it.timestampMs}_${it.fromCandidate}_${it.toCandidate}_${it.mode.name}" },
+                    ) { item ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(10.dp),
@@ -550,7 +555,7 @@ private fun SwitchHistoryBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = "${sdf.format(Date(item.timestampMs))} · ${item.networkSummary}",
+                                    text = "${formatTime(item.timestampMs)} · ${item.networkSummary}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
