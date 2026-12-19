@@ -29,6 +29,7 @@ const NAV_TITLES: Record<string, string> = {
   "/notifications": "通知数据",
   "/traces": "调用链",
   "/logs": "日志与文件",
+  "/files": "文件管理",
   "/config": "配置与备份",
   "/rule-lab": "规则调试台",
   "/screenshot": "实时截图",

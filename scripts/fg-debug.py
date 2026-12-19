@@ -335,6 +335,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_lf_del = lf_sub.add_parser("delete", help="删除一个或多个日志文件")
     p_lf_del.add_argument("ids", nargs="+", help="日志文件 ID 列表")
 
+    p_files = sub.add_parser("files", help="白名单目录文件浏览、上传、下载与删除")
+    files_sub = p_files.add_subparsers(dest="files_cmd", required=True)
+    p_fl = files_sub.add_parser("list", help="列出目录内容")
+    p_fl.add_argument("--root", default="sdcard", choices=["sdcard", "data", "cache"], help="根目录")
+    p_fl.add_argument("--path", default="", help="相对路径")
+    p_fu = files_sub.add_parser("upload", help="上传本地文件到设备")
+    p_fu.add_argument("local_file", help="本地文件路径")
+    p_fu.add_argument("--root", default="sdcard", choices=["sdcard", "data", "cache"], help="根目录")
+    p_fu.add_argument("--path", required=True, help="设备目标相对路径（如 plugins/libm2m_plugin.so）")
+    p_fd = files_sub.add_parser("download", help="从设备下载文件到本地")
+    p_fd.add_argument("--root", default="sdcard", choices=["sdcard", "data", "cache"], help="根目录")
+    p_fd.add_argument("--path", required=True, help="设备文件相对路径")
+    p_fd.add_argument("--out", required=True, help="本地保存路径")
+    p_fdel = files_sub.add_parser("delete", help="删除设备文件或空目录")
+    p_fdel.add_argument("--root", default="sdcard", choices=["sdcard", "data", "cache"], help="根目录")
+    p_fdel.add_argument("--path", required=True, help="设备目标相对路径")
+
+    p_backup = sub.add_parser("backup", help="应用私有数据 ZIP 导出与恢复")
+    backup_sub = p_backup.add_subparsers(dest="backup_cmd", required=True)
+    p_bexp = backup_sub.add_parser("export", help="导出应用私有数据为 ZIP")
+    p_bexp.add_argument("--out", required=True, help="本地保存 ZIP 路径")
+    p_bexp.add_argument("--include-plugins", action="store_true", help="包含 files/plugins/ 下的 .so 文件")
+    p_bimp = backup_sub.add_parser("import", help="上传 ZIP 恢复应用私有数据")
+    p_bimp.add_argument("zip_file", help="本地备份 ZIP 路径")
+
     p_tools = sub.add_parser("tools", help="实用工具箱（Wi-Fi/蓝牙/基站扫描与程序运行状态检查）")
     tools_sub = p_tools.add_subparsers(dest="tools_cmd", required=True)
     p_tw = tools_sub.add_parser("wifi", help="扫描周边 Wi-Fi 列表")
@@ -643,6 +668,127 @@ def main() -> int:
             body = json.dumps({"ids": args.ids}).encode("utf-8")
             status, payload = request_api(base_url, token, "POST", "/api/debug/log-files/delete", body=body)
             return print_result(status, payload, args.raw)
+
+    if args.cmd == "files":
+        if args.files_cmd == "list":
+            q = {"root": args.root, "path": args.path}
+            status, payload = request_api(base_url, token, "GET", "/api/debug/files/list", query=q)
+            return print_result(status, payload, args.raw)
+        if args.files_cmd == "delete":
+            body = json.dumps({"root": args.root, "path": args.path}).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/files/delete", body=body)
+            return print_result(status, payload, args.raw)
+        if args.files_cmd == "upload":
+            local_path = Path(args.local_file)
+            if not local_path.is_file():
+                print(f"本地文件不存在: {local_path}", file=sys.stderr)
+                return 1
+            file_size = local_path.stat().st_size
+            qs = urllib.parse.urlencode({"root": args.root, "path": args.path})
+            url = f"{base_url.rstrip('/')}/api/debug/files/upload?{qs}"
+            with local_path.open("rb") as fh:
+                req = urllib.request.Request(
+                    url,
+                    data=fh,
+                    method="POST",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/octet-stream",
+                        "Content-Length": str(file_size),
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=300.0) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        return print_result(resp.status, payload, args.raw)
+                except urllib.error.HTTPError as e:
+                    raw_err = e.read().decode("utf-8", errors="replace")
+                    try:
+                        payload = json.loads(raw_err)
+                    except json.JSONDecodeError:
+                        payload = {"ok": False, "error": raw_err or str(e)}
+                    return print_result(e.code, payload, args.raw)
+        if args.files_cmd == "download":
+            qs = urllib.parse.urlencode({"root": args.root, "path": args.path})
+            url = f"{base_url.rstrip('/')}/api/debug/files/download?{qs}"
+            req = urllib.request.Request(
+                url,
+                method="GET",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            try:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                total = 0
+                with urllib.request.urlopen(req, timeout=300.0) as resp, out_path.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        total += len(chunk)
+                print(json.dumps({"out": str(out_path), "size": total}, ensure_ascii=False, indent=2))
+                return 0
+            except urllib.error.HTTPError as e:
+                raw_err = e.read().decode("utf-8", errors="replace")
+                print(raw_err or str(e), file=sys.stderr)
+                return 1
+
+    if args.cmd == "backup":
+        if args.backup_cmd == "export":
+            qs = urllib.parse.urlencode({"includePlugins": "true" if args.include_plugins else "false"})
+            url = f"{base_url.rstrip('/')}/api/debug/backup/export?{qs}"
+            req = urllib.request.Request(
+                url,
+                method="GET",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            try:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                total = 0
+                with urllib.request.urlopen(req, timeout=300.0) as resp, out_path.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        total += len(chunk)
+                    entries = resp.headers.get("X-Backup-Entries")
+                print(json.dumps({"out": str(out_path), "size": total, "entries": entries}, ensure_ascii=False, indent=2))
+                return 0
+            except urllib.error.HTTPError as e:
+                print(e.read().decode("utf-8", errors="replace") or str(e), file=sys.stderr)
+                return 1
+        if args.backup_cmd == "import":
+            zip_path = Path(args.zip_file)
+            if not zip_path.is_file():
+                print(f"备份文件不存在: {zip_path}", file=sys.stderr)
+                return 1
+            file_size = zip_path.stat().st_size
+            url = f"{base_url.rstrip('/')}/api/debug/backup/import"
+            with zip_path.open("rb") as fh:
+                req = urllib.request.Request(
+                    url,
+                    data=fh,
+                    method="POST",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/zip",
+                        "Content-Length": str(file_size),
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=300.0) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        return print_result(resp.status, payload, args.raw)
+                except urllib.error.HTTPError as e:
+                    raw_err = e.read().decode("utf-8", errors="replace")
+                    try:
+                        payload = json.loads(raw_err)
+                    except json.JSONDecodeError:
+                        payload = {"ok": False, "error": raw_err or str(e)}
+                    return print_result(e.code, payload, args.raw)
 
     if args.cmd == "tools":
         if args.tools_cmd == "wifi":

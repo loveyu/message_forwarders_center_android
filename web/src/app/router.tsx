@@ -10,6 +10,7 @@ const PluginsPage = lazy(() => import("@/pages/PluginsPage"))
 const NotificationsPage = lazy(() => import("@/pages/NotificationsPage"))
 const TracesPage = lazy(() => import("@/pages/TracesPage"))
 const LogsPage = lazy(() => import("@/pages/LogsPage"))
+const FilesPage = lazy(() => import("@/pages/FilesPage"))
 const ConfigPage = lazy(() => import("@/pages/ConfigPage"))
 const RuleLabPage = lazy(() => import("@/pages/RuleLabPage"))
 const ToolsPage = lazy(() => import("@/pages/ToolsPage"))
@@ -45,6 +46,7 @@ export const router = createBrowserRouter([
           { path: "notifications", element: wrapLazy(<NotificationsPage />) },
           { path: "traces", element: wrapLazy(<TracesPage />) },
           { path: "logs", element: wrapLazy(<LogsPage />) },
+          { path: "files", element: wrapLazy(<FilesPage />) },
           { path: "config", element: wrapLazy(<ConfigPage />) },
           { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },
           { path: "tools", element: wrapLazy(<ToolsPage />) },

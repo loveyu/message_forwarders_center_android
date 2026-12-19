@@ -161,6 +161,8 @@ internal class DebugApiServer(
         DebugApiSettingsHandlers(context.applicationContext, controlHandlers)
     private val pluginHandlers = DebugApiPluginHandlers(context.applicationContext)
     private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
+    private val fileHandlers = DebugApiFileHandlers(context.applicationContext)
+    private val backupHandlers = DebugApiBackupHandlers(context.applicationContext)
     private val notificationHandlers = DebugApiNotificationHandlers(context.applicationContext)
     private val traceHandlers = DebugApiTraceHandlers(context.applicationContext)
     private val toolHandlers = DebugApiToolHandlers(context.applicationContext)
@@ -205,27 +207,47 @@ internal class DebugApiServer(
         // NanoHTTPD 2.3.1 在 HTTP Keep-Alive 复用连接时，若后续请求不含 `?` 不会重置 queryParameterString，
         // 而 session.parameters 每次请求均重新创建，故改用 session.parameters 避免上次请求的查询参数串扰。
         val query = extractQueryParams(session)
-        val body =
-            if (method == Method.POST || method == Method.PUT) {
-                try {
-                    readRequestBody(session)
-                } catch (e: LengthRequiredException) {
-                    return jsonError(Response.Status.LENGTH_REQUIRED, e.message ?: "length required")
-                } catch (e: PayloadTooLargeException) {
-                    return jsonError(Response.Status.PAYLOAD_TOO_LARGE, e.message ?: "body too large")
-                } catch (e: Exception) {
-                    return jsonError(Response.Status.BAD_REQUEST, "读取请求体失败: ${e.message}")
-                }
-            } else {
-                ""
-            }
 
         return try {
-            if (uri == "/api/debug/screenshot" && method == Method.GET) {
-                handleScreenshotRequest(query)
-            } else {
-                val result = route(method, uri, query, body)
-                jsonResponse(result.status, result.body)
+            // 流式文件上传/下载与备份导出/恢复绕过 readRequestBody 的 4MB 内存缓冲限制
+            when {
+                uri == "/api/debug/files/upload" && (method == Method.POST || method == Method.PUT) ->
+                    fileHandlers.handleUploadFile(session, query)
+                uri == "/api/debug/files/download" && method == Method.GET ->
+                    fileHandlers.handleDownloadFile(query)
+                uri == "/api/debug/backup/export" && method == Method.GET ->
+                    backupHandlers.handleExport(query)
+                uri == "/api/debug/backup/import" && (method == Method.POST || method == Method.PUT) ->
+                    backupHandlers.handleImport(session)
+                uri == "/api/debug/screenshot" && method == Method.GET ->
+                    handleScreenshotRequest(query)
+                else -> {
+                    val body =
+                        if (method == Method.POST || method == Method.PUT) {
+                            try {
+                                readRequestBody(session)
+                            } catch (e: LengthRequiredException) {
+                                return jsonError(
+                                    Response.Status.LENGTH_REQUIRED,
+                                    e.message ?: "length required",
+                                )
+                            } catch (e: PayloadTooLargeException) {
+                                return jsonError(
+                                    Response.Status.PAYLOAD_TOO_LARGE,
+                                    e.message ?: "body too large",
+                                )
+                            } catch (e: Exception) {
+                                return jsonError(
+                                    Response.Status.BAD_REQUEST,
+                                    "读取请求体失败: ${e.message}",
+                                )
+                            }
+                        } else {
+                            ""
+                        }
+                    val result = route(method, uri, query, body)
+                    jsonResponse(result.status, result.body)
+                }
             }
         } catch (e: Exception) {
             LogManager.logError(TAG, "处理请求异常 ${method.name} $uri: ${e.message}")
@@ -266,6 +288,10 @@ internal class DebugApiServer(
                 logFileHandlers.handleClearLogFile(body)
             uri == "/api/debug/log-files/delete" && method == Method.POST ->
                 logFileHandlers.handleDeleteLogFile(body)
+            uri == "/api/debug/files/list" && method == Method.GET ->
+                fileHandlers.handleListFiles(query)
+            uri == "/api/debug/files/delete" && method == Method.POST ->
+                fileHandlers.handleDeleteFile(body)
             uri == "/api/debug/plugins" && method == Method.GET ->
                 pluginHandlers.handlePlugins()
             uri == "/api/debug/plugins/config" && method == Method.GET ->

@@ -63,6 +63,27 @@ export interface RequestOptions {
 }
 
 /**
+ * 统一处理二进制/流式调试 API 请求（附加 Bearer Token、强制认证态熔断与 401 统一弹窗）。
+ */
+export async function debugRawFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const appState = useAppStore.getState()
+  if (appState.authRequired) {
+    throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
+  }
+  const token = appState.token.trim()
+  const headers = new Headers(init.headers)
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`)
+  }
+  const response = await fetch(input, { ...init, headers })
+  if (response.status === 401) {
+    useAppStore.getState().requireAuth()
+    throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
+  }
+  return response
+}
+
+/**
  * 统一请求调试 API（自动附加 Bearer Token、超时与 AbortSignal 取消、解析 {ok, data, error, details} 信封，
  * 并在 401 时触发强制认证弹窗）。
  */

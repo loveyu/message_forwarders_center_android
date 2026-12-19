@@ -7,6 +7,7 @@ import { debugApi } from "@/core/api/endpoints"
 import type { ConfigValidationData } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore } from "@/core/store/app"
+import { AppDataBackupCard } from "./config/AppDataBackupCard"
 import { ConfigHeaderBar } from "./config/ConfigHeaderBar"
 import { ConfigSidebarCards } from "./config/ConfigSidebarCards"
 import { ConfigValidationAlert } from "./config/ConfigValidationAlert"
@@ -236,6 +237,7 @@ export default function ConfigPage() {
             onRefreshBackups={() => void backupsQ.refetch()}
             onRestoreBackup={(fileName) => restoreMutation.mutate(fileName)}
           />
+          <AppDataBackupCard />
         </Col>
       </Row>
     </div>

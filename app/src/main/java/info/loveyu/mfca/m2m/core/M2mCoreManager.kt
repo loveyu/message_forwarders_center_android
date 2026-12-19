@@ -4,7 +4,9 @@ import android.content.Context
 import info.loveyu.mfca.m2m.models.M2mCoreState
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.StoragePathResolver
 import java.io.File
+import java.util.zip.GZIPInputStream
 
 object M2mCoreManager {
     private const val PLUGIN_NAME = "m2m"
@@ -36,15 +38,38 @@ object M2mCoreManager {
 
     fun downloadCore(context: Context, pluginUrl: String, proxyAddress: String? = null): Result<File> = runCatching {
         PluginManager.uninstall(context, PLUGIN_NAME)
-        LogManager.logInfo("VPN", "Re-downloading m2m core from $pluginUrl")
-        val plugin = PluginManager.installFromUrl(context, PLUGIN_NAME, pluginUrl, proxyAddress)
+        val plugin =
+            if (isLocalUrl(pluginUrl)) {
+                LogManager.logInfo("VPN", "Installing m2m core from local path: $pluginUrl")
+                installFromLocalPath(context, pluginUrl)
+            } else {
+                LogManager.logInfo("VPN", "Re-downloading m2m core from $pluginUrl")
+                PluginManager.installFromUrl(context, PLUGIN_NAME, pluginUrl, proxyAddress)
+            }
         require(plugin.exists() && plugin.length() > 0) { "Downloaded plugin file is empty or missing" }
-        LogManager.logInfo("VPN", "Downloaded m2m plugin: ${plugin.absolutePath}")
+        LogManager.logInfo("VPN", "Installed m2m plugin: ${plugin.absolutePath}")
         plugin
     }
 
     private fun resolveCore(context: Context, pluginUrl: String?, proxyAddress: String? = null): File {
         if (!pluginUrl.isNullOrBlank()) {
+            if (isLocalUrl(pluginUrl)) {
+                val source = StoragePathResolver.resolveFile(context, pluginUrl, allowRawPath = true)
+                val installed = PluginManager.getInstalledPath(context, PLUGIN_NAME)
+                val isCompressed =
+                    source.name.lowercase().endsWith(".gz") ||
+                        source.name.lowercase().endsWith(".gzip")
+                val sameSize = isCompressed || source.length() == installed.length()
+                if (
+                    PluginManager.isInstalledFrom(context, PLUGIN_NAME, pluginUrl) &&
+                    source.exists() &&
+                    sameSize &&
+                    source.lastModified() <= installed.lastModified()
+                ) {
+                    return installed
+                }
+                return installFromLocalPath(context, pluginUrl)
+            }
             if (PluginManager.isInstalledFrom(context, PLUGIN_NAME, pluginUrl)) {
                 return PluginManager.getInstalledPath(context, PLUGIN_NAME)
             }
@@ -59,5 +84,34 @@ object M2mCoreManager {
             "libm2m_plugin.so is not installed. " +
                 "Install it via PluginManager or set plugin.m2mCore in the config.",
         )
+    }
+
+    private fun isLocalUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("data://") ||
+            trimmed.startsWith("sdcard://") ||
+            trimmed.startsWith("cache://") ||
+            trimmed.startsWith("file://")
+    }
+
+    private fun installFromLocalPath(context: Context, pluginUrl: String): File {
+        val source = StoragePathResolver.resolveFile(context, pluginUrl, allowRawPath = true)
+        require(source.exists() && source.isFile && source.length() > 0L) {
+            "本地 m2m 插件文件不存在或为空: $pluginUrl"
+        }
+        val lowerName = source.name.lowercase()
+        return if (lowerName.endsWith(".gz") || lowerName.endsWith(".gzip")) {
+            val tempSo = File(context.cacheDir, "m2m_extract_${System.nanoTime()}.so")
+            try {
+                GZIPInputStream(source.inputStream().buffered()).use { gis ->
+                    tempSo.outputStream().buffered().use { out -> gis.copyTo(out) }
+                }
+                PluginManager.installFromFile(context, PLUGIN_NAME, tempSo, sourceUrl = pluginUrl)
+            } finally {
+                runCatching { tempSo.delete() }
+            }
+        } else {
+            PluginManager.installFromFile(context, PLUGIN_NAME, source, sourceUrl = pluginUrl)
+        }
     }
 }
