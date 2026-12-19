@@ -15,7 +15,7 @@ object SensitiveRedactor {
 
     private val QUERY_SECRET_REGEX =
         Regex(
-            """([?&])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret)=([^&\s#]+)""",
+            """([?&])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret)=([^&\s#'",}\])]+)""",
             RegexOption.IGNORE_CASE,
         )
 

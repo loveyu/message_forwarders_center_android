@@ -23,6 +23,8 @@ import type {
   LogFilesListData,
   LogsData,
   M2mData,
+  M2mLogSource,
+  M2mLogsData,
   NetworkData,
   NotificationDeleteResult,
   NotificationTimeRange,
@@ -86,6 +88,26 @@ export const debugApi = {
     debugRequest<NetworkData>("/api/debug/network", { query: params, signal: opt?.signal }),
 
   getM2m: (opt?: SignalOpt) => debugRequest<M2mData>("/api/debug/m2m", { signal: opt?.signal }),
+
+  getM2mLogs: (
+    params: {
+      source: M2mLogSource
+      onlyStderr?: boolean
+      q?: string
+      limit?: number
+    },
+    opt?: SignalOpt,
+  ) =>
+    debugRequest<M2mLogsData>("/api/debug/m2m/logs", {
+      query: params,
+      signal: opt?.signal,
+    }),
+
+  clearM2mLogs: (source: M2mLogSource) =>
+    debugRequest<{ source: M2mLogSource; cleared: boolean }>("/api/debug/m2m/logs/clear", {
+      method: "POST",
+      body: { source },
+    }),
 
   getLogs: (
     params?: {

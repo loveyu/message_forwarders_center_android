@@ -24,6 +24,7 @@ import type { LogItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
 import { LogFilesPanel } from "./logs/LogFilesPanel"
 import { LogLineRow } from "./logs/LogLineRow"
+import { M2mLogsPanel } from "./logs/M2mLogsPanel"
 
 const MAX_CLIENT_LOGS = 1_500
 
@@ -34,7 +35,11 @@ export default function LogsPage() {
   const authRequired = useAppStore((s) => s.authRequired)
 
   const [items, setItems] = useState<LogItem[]>([])
-  const [activeTab, setActiveTab] = useState<string>("live")
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    const tab = searchParams.get("tab")
+    if (tab === "m2m" || tab === "bridge" || tab === "files") return tab
+    return "live"
+  })
   const [appLogLevel, setAppLogLevel] = useState<string>("INFO")
   const [totalBuffered, setTotalBuffered] = useState<number>(0)
   const [polling, setPolling] = useState(true)
@@ -273,6 +278,16 @@ export default function LogsPage() {
         </div>
               </Card>
             ),
+          },
+          {
+            key: "m2m",
+            label: "m2m 日志",
+            children: <M2mLogsPanel source="m2m" active={activeTab === "m2m"} />,
+          },
+          {
+            key: "bridge",
+            label: "Bridge 日志",
+            children: <M2mLogsPanel source="bridge" active={activeTab === "bridge"} />,
           },
           {
             key: "files",

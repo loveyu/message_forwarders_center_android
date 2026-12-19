@@ -10,27 +10,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +51,8 @@ import info.loveyu.mfca.m2m.models.LogSource
 import info.loveyu.mfca.m2m.models.exportVpnDiagnostics
 import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.ui.theme.MfcaTheme
+import java.io.File
+import java.io.RandomAccessFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -55,38 +63,53 @@ class M2mLogActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { MfcaTheme { VpnLogScreen(onBack = { finish() }) } }
+        val source =
+            intent
+                .getStringExtra(EXTRA_SOURCE)
+                ?.let { runCatching { LogSource.valueOf(it) }.getOrNull() } ?: LogSource.M2M
+        setContent { MfcaTheme { VpnLogScreen(source = source, onBack = { finish() }) } }
     }
 
     companion object {
-        fun intent(context: Context): Intent = Intent(context, M2mLogActivity::class.java)
+        private const val EXTRA_SOURCE = "log_source"
+
+        fun intent(context: Context, source: LogSource = LogSource.M2M): Intent =
+            Intent(context, M2mLogActivity::class.java).apply { putExtra(EXTRA_SOURCE, source.name) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VpnLogScreen(onBack: () -> Unit) {
+private fun VpnLogScreen(source: LogSource, onBack: () -> Unit) {
     val context = LocalContext.current
-    var tabIndex by remember { mutableIntStateOf(0) }
-    val sources = remember { LogSource.entries }
-    var lines by remember { mutableStateOf<List<LogLine>>(emptyList()) }
-    var isRunning by remember { mutableStateOf(false) }
-    var hasEverStarted by remember { mutableStateOf(false) }
-    var showSourceMenu by remember { mutableStateOf(false) }
+    var lines by remember(source) { mutableStateOf<List<LogLine>>(emptyList()) }
+    var isRunning by remember(source) { mutableStateOf(false) }
+    var hasEverStarted by remember(source) { mutableStateOf(false) }
+    var onlyStderr by remember(source) { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(tabIndex) {
+    val stderrCount by remember { derivedStateOf { lines.count { it.isStderr } } }
+    val visibleLines by
+        remember(onlyStderr) {
+            derivedStateOf { if (onlyStderr) lines.filter { it.isStderr } else lines }
+        }
+    val isAtBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total == 0 || lastVisible >= total - 3
+        }
+    }
+
+    LaunchedEffect(source) {
+        var lastStdoutMod = -1L
+        var lastStdoutLen = -1L
+        var lastStderrMod = -1L
+        var lastStderrLen = -1L
         while (isActive) {
-            val source = sources[tabIndex]
-            val logFiles =
-                withContext(Dispatchers.IO) {
-                    when (source) {
-                        LogSource.M2M -> M2mProcessManager.getLastLogFiles()
-                        LogSource.BRIDGE -> M2mBridgeProcessManager.getLastLogFiles()
-                    }
-                }
+            val logFiles = withContext(Dispatchers.IO) { getLogFiles(source) }
             isRunning =
                 when (source) {
                     LogSource.M2M -> M2mProcessManager.isRunning()
@@ -95,23 +118,47 @@ private fun VpnLogScreen(onBack: () -> Unit) {
             hasEverStarted = logFiles != null
             if (logFiles != null) {
                 val (stdoutFile, stderrFile) = logFiles
-                val combined =
+                val updated =
                     withContext(Dispatchers.IO) {
-                        val out = mutableListOf<LogLine>()
-                        readTailLines(stdoutFile).mapTo(out) { LogLine(it, isStderr = false) }
-                        readTailLines(stderrFile).mapTo(out) { LogLine(it, isStderr = true) }
-                        out
+                        val stdoutMod = stdoutFile.lastModified()
+                        val stdoutLen = stdoutFile.length()
+                        val stderrMod = stderrFile.lastModified()
+                        val stderrLen = stderrFile.length()
+                        if (
+                            stdoutMod != lastStdoutMod ||
+                                stdoutLen != lastStdoutLen ||
+                                stderrMod != lastStderrMod ||
+                                stderrLen != lastStderrLen
+                        ) {
+                            lastStdoutMod = stdoutMod
+                            lastStdoutLen = stdoutLen
+                            lastStderrMod = stderrMod
+                            lastStderrLen = stderrLen
+                            val out = mutableListOf<LogLine>()
+                            readTailLines(stdoutFile).mapTo(out) { LogLine(it, isStderr = false) }
+                            readTailLines(stderrFile).mapTo(out) { LogLine(it, isStderr = true) }
+                            out
+                        } else {
+                            null
+                        }
                     }
-                lines = combined
+                if (updated != null) lines = updated
             } else {
-                lines = emptyList()
+                lastStdoutMod = -1L
+                lastStdoutLen = -1L
+                lastStderrMod = -1L
+                lastStderrLen = -1L
+                if (lines.isNotEmpty()) lines = emptyList()
             }
             delay(1000)
         }
     }
 
-    LaunchedEffect(lines.size) {
-        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.size - 1)
+    // 仅在用户位于底部附近时自动跟随，避免上翻查报错时被拉回底部
+    LaunchedEffect(visibleLines.size) {
+        if (visibleLines.isNotEmpty() && isAtBottom) {
+            listState.scrollToItem(visibleLines.size - 1)
+        }
     }
 
     Scaffold(
@@ -119,7 +166,7 @@ private fun VpnLogScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("${sources[tabIndex].label} 日志")
+                        Text("${source.label} 日志")
                         Text(
                             text = if (isRunning) "● 运行中" else "已停止",
                             style = MaterialTheme.typography.labelSmall,
@@ -137,34 +184,34 @@ private fun VpnLogScreen(onBack: () -> Unit) {
                 actions = {
                     TextButton(
                         onClick = {
-                            if (lines.isEmpty()) {
+                            if (visibleLines.isEmpty()) {
                                 Toast.makeText(context, "暂无日志", Toast.LENGTH_SHORT).show()
                                 return@TextButton
                             }
-                            val text = lines.joinToString("\n") { it.text }.takeLast(400_000)
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("m2m_logs", text))
+                            val text =
+                                visibleLines.joinToString("\n") { it.text }.takeLast(400_000)
+                            val cm =
+                                context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                    as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("${source.label}_logs", text))
                             Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                         },
-                    ) { Text("复制") }
+                    ) {
+                        Text("复制")
+                    }
                     Box {
                         IconButton(onClick = { showOverflowMenu = true }) {
                             Icon(imageVector = Icons.Default.MoreVert, contentDescription = null)
                         }
                         LogOverflowMenu(
                             expanded = showOverflowMenu,
+                            sourceLabel = source.label,
                             onDismiss = { showOverflowMenu = false },
-                            onSwitchSource = { showSourceMenu = true },
                             onClearLogs = {
                                 lines = emptyList()
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
-                                        val source = sources[tabIndex]
-                                        val logFiles =
-                                            when (source) {
-                                                LogSource.M2M -> M2mProcessManager.getLastLogFiles()
-                                                LogSource.BRIDGE -> M2mBridgeProcessManager.getLastLogFiles()
-                                            }
+                                        val logFiles = getLogFiles(source)
                                         if (logFiles != null) {
                                             logFiles.first.writeText("")
                                             logFiles.second.writeText("")
@@ -174,67 +221,104 @@ private fun VpnLogScreen(onBack: () -> Unit) {
                             },
                             onExportDiagnostics = {
                                 scope.launch {
-                                    val msg = withContext(Dispatchers.IO) { exportVpnDiagnostics(context) }
+                                    val msg =
+                                        withContext(Dispatchers.IO) {
+                                            exportVpnDiagnostics(context)
+                                        }
                                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 }
                             },
                         )
                     }
-                    LogSourceMenu(
-                        expanded = showSourceMenu,
-                        sources = sources,
-                        selectedIndex = tabIndex,
-                        onDismiss = { showSourceMenu = false },
-                        onSelect = { index ->
-                            tabIndex = index
-                            showSourceMenu = false
-                        },
-                    )
                 },
             )
         },
-    ) { innerPadding ->
-        if (lines.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (!hasEverStarted) "m2m 尚未启动过" else "日志为空",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        floatingActionButton = {
+            if (!isAtBottom && visibleLines.isNotEmpty()) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        scope.launch {
+                            listState.animateScrollToItem(visibleLines.size - 1)
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "回到底部",
+                    )
+                }
             }
-        } else {
-            LazyColumn(
-                state = listState,
-                contentPadding = innerPadding,
-                modifier =
-                    Modifier.fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                items(count = lines.size, key = { it }) { index ->
-                    LogLineItem(line = lines[index], index = index)
+        },
+    ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (lines.isNotEmpty() || onlyStderr) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !onlyStderr,
+                        onClick = { onlyStderr = false },
+                        label = { Text("全部 (${lines.size})") },
+                    )
+                    FilterChip(
+                        selected = onlyStderr,
+                        onClick = { onlyStderr = true },
+                        label = { Text("仅 stderr ($stderrCount)") },
+                    )
+                }
+            }
+
+            if (visibleLines.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text =
+                            when {
+                                !hasEverStarted -> "${source.label} 尚未启动过"
+                                onlyStderr -> "暂无 stderr 输出"
+                                else -> "日志为空"
+                            },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    items(count = visibleLines.size, key = { it }) { index ->
+                        LogLineItem(line = visibleLines[index], index = index)
+                    }
                 }
             }
         }
     }
 }
 
-private fun readTailLines(file: java.io.File, maxBytes: Long = 512L * 1024L): List<String> {
+private fun getLogFiles(source: LogSource): Pair<File, File>? =
+    when (source) {
+        LogSource.M2M -> M2mProcessManager.getLastLogFiles()
+        LogSource.BRIDGE -> M2mBridgeProcessManager.getLastLogFiles()
+    }
+
+private fun readTailLines(file: File, maxBytes: Long = 512L * 1024L): List<String> {
     if (!file.exists()) return emptyList()
     return runCatching {
-        java.io.RandomAccessFile(file, "r").use { raf ->
-            val len = raf.length()
-            if (len <= 0L) return@use emptyList()
-            val start = (len - maxBytes).coerceAtLeast(0L)
-            val buf = ByteArray((len - start).toInt())
-            raf.seek(start)
-            raf.readFully(buf)
-            val text = String(buf, Charsets.UTF_8)
-            val all = text.lines()
-            val cleaned = if (start > 0L && all.size > 1) all.drop(1) else all
-            cleaned.filter { it.isNotBlank() }
+            RandomAccessFile(file, "r").use { raf ->
+                val len = raf.length()
+                if (len <= 0L) return@use emptyList()
+                val start = (len - maxBytes).coerceAtLeast(0L)
+                val buf = ByteArray((len - start).toInt())
+                raf.seek(start)
+                raf.readFully(buf)
+                val text = String(buf, Charsets.UTF_8)
+                val all = text.lines()
+                val cleaned = if (start > 0L && all.size > 1) all.drop(1) else all
+                cleaned.filter { it.isNotBlank() }
+            }
         }
-    }.getOrDefault(emptyList())
+        .getOrDefault(emptyList())
 }

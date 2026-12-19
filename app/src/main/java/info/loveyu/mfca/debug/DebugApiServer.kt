@@ -161,6 +161,7 @@ internal class DebugApiServer(
         DebugApiSettingsHandlers(context.applicationContext, controlHandlers)
     private val pluginHandlers = DebugApiPluginHandlers(context.applicationContext)
     private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
+    private val m2mLogHandlers = DebugApiM2mLogHandlers()
     private val fileHandlers = DebugApiFileHandlers(context.applicationContext)
     private val backupHandlers = DebugApiBackupHandlers(context.applicationContext)
     private val notificationHandlers = DebugApiNotificationHandlers(context.applicationContext)
@@ -279,6 +280,10 @@ internal class DebugApiServer(
                 handlers.handleComponents(query)
             uri == "/api/debug/network" && method == Method.GET -> handlers.handleNetwork(query)
             uri == "/api/debug/m2m" && method == Method.GET -> handlers.handleM2m()
+            uri == "/api/debug/m2m/logs" && method == Method.GET ->
+                m2mLogHandlers.handleGetLogs(query)
+            uri == "/api/debug/m2m/logs/clear" && method == Method.POST ->
+                m2mLogHandlers.handleClearLogs(body)
             uri == "/api/debug/logs" && method == Method.GET -> handlers.handleLogs(query)
             uri == "/api/debug/log-files" && method == Method.GET ->
                 logFileHandlers.handleListLogFiles()

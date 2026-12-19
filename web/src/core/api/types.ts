@@ -219,6 +219,27 @@ export interface LogsData {
   items: LogItem[]
 }
 
+export type M2mLogSource = "m2m" | "bridge"
+
+export interface M2mLogLine {
+  text: string
+  isStderr: boolean
+}
+
+export interface M2mLogsData {
+  source: M2mLogSource
+  label: string
+  running: boolean
+  hasEverStarted: boolean
+  stdoutSize: number
+  stderrSize: number
+  stdoutModifiedMs: number
+  stderrModifiedMs: number
+  totalCount: number
+  stderrCount: number
+  items: M2mLogLine[]
+}
+
 export interface ConfigGetData {
   hasConfig: boolean
   configUrl: string

@@ -1,0 +1,327 @@
+import { memo, useCallback, useEffect, useRef, useState } from "react"
+import {
+  App as AntdApp,
+  Button,
+  Card,
+  Input,
+  Popconfirm,
+  Segmented,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+} from "antd"
+import {
+  ClearOutlined,
+  CopyOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  ReloadOutlined,
+} from "@ant-design/icons"
+import { useMutation } from "@tanstack/react-query"
+import { debugApi } from "@/core/api/endpoints"
+import type { M2mLogLine, M2mLogSource } from "@/core/api/types"
+import { useAppStore } from "@/core/store/app"
+
+const M2M_LINE_REGEX =
+  /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:Z|[+-]\d{2}:\d{2})\s+(?:\[([a-zA-Z]+)]\s+)?(.*)$/
+const M2M_CONN_REGEX =
+  /^\[([A-Za-z0-9]+)]\s+(\S+)\s+-->\s+(\S+)\s+(match\s+.+?|doesn't match any rule)\s+using\s+(.+)$/
+
+function levelStyle(levelRaw: string, isStderr: boolean): { label: string; className: string } {
+  switch (levelRaw) {
+    case "error":
+    case "err":
+      return { label: "ERR", className: "text-red-500 font-semibold" }
+    case "fatal":
+      return { label: "FTL", className: "text-red-500 font-semibold" }
+    case "warning":
+    case "warn":
+      return { label: "WRN", className: "text-amber-500 font-semibold" }
+    case "debug":
+      return { label: "DBG", className: "text-blue-500 font-semibold" }
+    case "info":
+      return { label: "INF", className: "text-emerald-600 dark:text-emerald-400 font-semibold" }
+    case "":
+      return isStderr
+        ? { label: "ERR", className: "text-red-500 font-semibold" }
+        : { label: "", className: "" }
+    default:
+      return { label: levelRaw.slice(0, 3).toUpperCase(), className: "opacity-60 font-semibold" }
+  }
+}
+
+function targetClassName(target: string): string {
+  const upper = target.toUpperCase()
+  if (upper === "DIRECT") return "text-emerald-600 dark:text-emerald-400 font-semibold"
+  if (upper.includes("REJECT") || upper.includes("BLOCK") || upper.includes("DROP")) {
+    return "text-red-500 font-semibold"
+  }
+  return "text-blue-600 dark:text-blue-400 font-semibold"
+}
+
+const M2mLogRow = memo(function M2mLogRow({
+  line,
+  wordWrap,
+}: {
+  line: M2mLogLine
+  wordWrap: boolean
+}) {
+  const wrapCls = wordWrap ? "break-all whitespace-pre-wrap" : "whitespace-pre"
+  const match = M2M_LINE_REGEX.exec(line.text)
+
+  if (!match) {
+    return (
+      <div className={`${wrapCls} ${line.isStderr ? "text-red-500" : ""}`} title={line.text}>
+        {line.text}
+      </div>
+    )
+  }
+
+  const timePart = match[1]
+  const fracPart = match[2] || ""
+  const levelRaw = (match[3] || "").toLowerCase()
+  const body = match[4] || ""
+  const shortTime = fracPart ? `${timePart}.${fracPart.padEnd(3, "0").slice(0, 3)}` : timePart
+  const level = levelStyle(levelRaw, line.isStderr)
+  const connMatch = M2M_CONN_REGEX.exec(body)
+
+  if (connMatch) {
+    const proto = connMatch[1].toUpperCase()
+    const dst = connMatch[3]
+    const reasonRaw = connMatch[4]
+    const target = connMatch[5].trim()
+    const shortReason =
+      reasonRaw === "doesn't match any rule"
+        ? "no-match"
+        : reasonRaw.startsWith("match ")
+          ? reasonRaw.slice(6)
+          : reasonRaw
+
+    return (
+      <div className={wrapCls} title={line.text}>
+        <span className="opacity-55">{shortTime}</span>{" "}
+        {level.label && <span className={level.className}>{level.label} </span>}
+        <span className="font-medium text-sky-600 dark:text-sky-400">[{proto}]</span>{" "}
+        <span className="font-medium">{dst}</span>{" "}
+        <span className="opacity-65">{shortReason} → </span>
+        <span className={targetClassName(target)}>{target}</span>
+      </div>
+    )
+  }
+
+  const bodyCls =
+    line.isStderr || levelRaw === "error" || levelRaw === "err" || levelRaw === "fatal"
+      ? "text-red-500"
+      : levelRaw === "warning" || levelRaw === "warn"
+        ? "text-amber-500"
+        : ""
+
+  return (
+    <div className={wrapCls} title={line.text}>
+      <span className="opacity-55">{shortTime}</span>{" "}
+      {level.label && <span className={level.className}>{level.label} </span>}
+      <span className={bodyCls}>{body}</span>
+    </div>
+  )
+})
+
+interface M2mLogsPanelProps {
+  source: M2mLogSource
+  active: boolean
+}
+
+/** 独立的 m2m / Bridge 进程日志查看面板，支持简化时间、语法高亮与轮询刷新。 */
+export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
+  const { message } = AntdApp.useApp()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
+
+  const [lines, setLines] = useState<M2mLogLine[]>([])
+  const [label, setLabel] = useState(source === "m2m" ? "m2m" : "Bridge")
+  const [running, setRunning] = useState(false)
+  const [hasEverStarted, setHasEverStarted] = useState(false)
+  const [totalCount, setTotalCount] = useState(0)
+  const [stderrCount, setStderrCount] = useState(0)
+  const [onlyStderr, setOnlyStderr] = useState(false)
+  const [keyword, setKeyword] = useState("")
+  const [debouncedKeyword, setDebouncedKeyword] = useState("")
+  const [polling, setPolling] = useState(true)
+  const [autoScroll, setAutoScroll] = useState(true)
+  const [wordWrap, setWordWrap] = useState(true)
+  const [loading, setLoading] = useState(false)
+
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const inFlightRef = useRef(false)
+  const lastMetaRef = useRef("")
+  const epochRef = useRef(0)
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedKeyword(keyword), 300)
+    return () => window.clearTimeout(t)
+  }, [keyword])
+
+  const fetchLogs = useCallback(
+    async (force: boolean) => {
+      if (!token || authRequired || !active) return
+      if (!force && inFlightRef.current) return
+      const epoch = force ? ++epochRef.current : epochRef.current
+      inFlightRef.current = true
+      if (force) setLoading(true)
+      try {
+        const res = await debugApi.getM2mLogs({
+          source,
+          onlyStderr: onlyStderr || undefined,
+          q: debouncedKeyword.trim() || undefined,
+          limit: 500,
+        })
+        if (epochRef.current !== epoch) return
+        setLabel(res.label)
+        setRunning(res.running)
+        setHasEverStarted(res.hasEverStarted)
+        setTotalCount(res.totalCount)
+        setStderrCount(res.stderrCount)
+        const metaKey = `${res.stdoutModifiedMs}:${res.stdoutSize}:${res.stderrModifiedMs}:${res.stderrSize}:${onlyStderr}:${debouncedKeyword.trim()}`
+        if (force || metaKey !== lastMetaRef.current) {
+          lastMetaRef.current = metaKey
+          setLines(res.items)
+        }
+      } catch (err) {
+        if (force && epochRef.current === epoch) {
+          message.error(err instanceof Error ? err.message : `加载 ${source} 日志失败`)
+        }
+      } finally {
+        if (epochRef.current === epoch) {
+          inFlightRef.current = false
+          if (force) setLoading(false)
+        }
+      }
+    },
+    [token, authRequired, active, source, onlyStderr, debouncedKeyword, message],
+  )
+
+  useEffect(() => {
+    if (!active) return
+    lastMetaRef.current = ""
+    void fetchLogs(true)
+  }, [active, fetchLogs])
+
+  useEffect(() => {
+    if (!polling || !token || authRequired || !active) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void fetchLogs(false)
+    }, 2_000)
+    return () => window.clearInterval(timer)
+  }, [polling, token, authRequired, active, fetchLogs])
+
+  useEffect(() => {
+    if (autoScroll && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight
+    }
+  }, [lines, autoScroll])
+
+  const clearMutation = useMutation({
+    mutationFn: () => debugApi.clearM2mLogs(source),
+    onSuccess: () => {
+      lastMetaRef.current = ""
+      setLines([])
+      setTotalCount(0)
+      setStderrCount(0)
+      message.success(`已清空 ${label} 日志`)
+    },
+    onError: (err) => message.error(err instanceof Error ? err.message : "清空失败"),
+  })
+
+  const handleCopy = async () => {
+    if (lines.length === 0) {
+      message.info("暂无日志")
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(lines.map((l) => l.text).join("\n"))
+      message.success("已复制原始日志")
+    } catch {
+      message.error("复制失败")
+    }
+  }
+
+  return (
+    <Card size="small">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Space wrap size={8}>
+          <Tag color={running ? "green" : "default"} className="!m-0">
+            {running ? "● 运行中" : "已停止"}
+          </Tag>
+          <Segmented
+            size="small"
+            value={onlyStderr ? "stderr" : "all"}
+            onChange={(v) => setOnlyStderr(v === "stderr")}
+            options={[
+              { label: `全部 (${totalCount})`, value: "all" },
+              { label: `仅 stderr (${stderrCount})`, value: "stderr" },
+            ]}
+          />
+          <Input
+            allowClear
+            size="small"
+            placeholder="关键词过滤"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            className="w-full sm:w-[200px]"
+          />
+          <Space size={6}>
+            <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
+            <Typography.Text className="text-xs">自动滚动</Typography.Text>
+          </Space>
+          <Space size={6}>
+            <Switch size="small" checked={wordWrap} onChange={setWordWrap} />
+            <Typography.Text className="text-xs">换行</Typography.Text>
+          </Space>
+        </Space>
+
+        <Space wrap size={6}>
+          <Button
+            size="small"
+            icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+            onClick={() => setPolling((p) => !p)}
+          >
+            {polling ? "暂停轮询" : "继续轮询"}
+          </Button>
+          <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopy()}>
+            复制
+          </Button>
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={loading}
+            onClick={() => void fetchLogs(true)}
+          >
+            刷新
+          </Button>
+          <Popconfirm title={`确认清空 ${label} 日志？`} onConfirm={() => clearMutation.mutate()}>
+            <Button size="small" danger icon={<ClearOutlined />} loading={clearMutation.isPending}>
+              清空
+            </Button>
+          </Popconfirm>
+        </Space>
+      </div>
+
+      <div
+        ref={listRef}
+        className="mono h-[60vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 md:h-[calc(100vh-260px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
+      >
+        {lines.length === 0 ? (
+          <div className="py-12 text-center opacity-50">
+            {!hasEverStarted
+              ? `${label} 尚未启动过`
+              : onlyStderr
+                ? "暂无 stderr 输出"
+                : "暂无匹配的日志"}
+          </div>
+        ) : (
+          lines.map((line, idx) => <M2mLogRow key={idx} line={line} wordWrap={wordWrap} />)
+        )}
+      </div>
+    </Card>
+  )
+}
