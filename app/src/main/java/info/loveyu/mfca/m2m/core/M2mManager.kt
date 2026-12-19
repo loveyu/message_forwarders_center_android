@@ -283,12 +283,6 @@ object M2mManager {
         return remaining
     }
 
-    fun updateAccessControl(name: String, mode: M2mAccessControlMode, packages: List<String>) {
-        store?.setAccessControl(name, mode, packages)
-        markNeedsRestartIfRunning("应用分流已修改，需重启生效", targetCandidateName = name)
-        rebuildState()
-    }
-
     private val builtInLockedProfiles = setOf("global", "proxyOnly")
 
     private val defaultAppMatchProfiles: Map<String, AppMatchProfileConfig> =
@@ -319,62 +313,79 @@ object M2mManager {
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("方案名称不能为空"))
         }
+        if (!trimmed.matches(Regex("^[a-zA-Z0-9._-]+$"))) {
+            return Result.failure(IllegalArgumentException("方案名称仅支持字母、数字、点、下划线和短横线"))
+        }
         if (trimmed in builtInLockedProfiles) {
             return Result.failure(IllegalArgumentException("不能覆盖内置方案 $trimmed"))
         }
-        val stateStore = store ?: return Result.failure(IllegalStateException("M2mManager 尚未初始化"))
-        val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
-        if (!baseDefs.containsKey(trimmed)) {
-            stateStore.addCustomAppMatchProfileName(trimmed)
-        }
-        stateStore.setAppMatchProfileOverride(trimmed, mode, packages)
-        val running = stateFlow.value.runningCandidateName
-        val runningProfile =
-            running?.let { name ->
-                stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+        synchronized(stateLock) {
+            val stateStore = store ?: return Result.failure(IllegalStateException("M2mManager 尚未初始化"))
+            val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
+            if (!baseDefs.containsKey(trimmed)) {
+                stateStore.addCustomAppMatchProfileName(trimmed)
             }
-        if (running != null && runningProfile == trimmed) {
-            markNeedsRestartIfRunning("分应用方案 $trimmed 已更新，需重启生效")
+            stateStore.setAppMatchProfileOverride(trimmed, mode, packages)
+            val running = stateFlow.value.runningCandidateName
+            val runningProfile =
+                running?.let { name ->
+                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+                }
+            if (running != null && runningProfile == trimmed) {
+                markNeedsRestartIfRunning("分应用方案 $trimmed 已更新，需重启生效")
+            }
+            rebuildState()
         }
-        rebuildState()
         return Result.success(Unit)
     }
 
     fun deleteCustomAppMatchProfile(profileName: String) {
-        val stateStore = store ?: return
-        if (profileName in builtInLockedProfiles) return
-        val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
-        if (baseDefs.containsKey(profileName)) {
-            // YAML 中已定义的方案只允许恢复默认，不删除
-            resetAppMatchProfile(profileName)
-            return
+        synchronized(stateLock) {
+            val stateStore = store ?: return
+            if (profileName in builtInLockedProfiles) return
+            val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
+            if (baseDefs.containsKey(profileName)) {
+                // YAML 中已定义的方案只允许恢复默认，不删除
+                resetAppMatchProfile(profileName)
+                return
+            }
+            val running = stateFlow.value.runningCandidateName
+            val runningProfile =
+                running?.let { name ->
+                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+                }
+            stateStore.removeCustomAppMatchProfileName(profileName)
+            stateStore.clearAppMatchProfileOverride(profileName)
+            if (stateStore.getSelectedAppMatchProfile() == profileName) {
+                stateStore.setSelectedAppMatchProfile(null)
+            }
+            if (running != null && runningProfile == profileName) {
+                markNeedsRestartIfRunning("分应用方案 $profileName 已删除，需重启生效")
+            }
+            rebuildState()
         }
-        stateStore.removeCustomAppMatchProfileName(profileName)
-        stateStore.clearAppMatchProfileOverride(profileName)
-        if (stateStore.getSelectedAppMatchProfile() == profileName) {
-            stateStore.setSelectedAppMatchProfile(null)
-        }
-        rebuildState()
     }
 
     fun selectGlobalAppMatchProfile(profileName: String) {
-        if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
-            LogManager.logWarn("VPN", "Attempted to select unknown appMatchProfile: $profileName")
-            return
-        }
-        val stateStore = store ?: return
-        val prev = stateStore.getSelectedAppMatchProfile()
-        stateStore.setSelectedAppMatchProfile(profileName)
-        if (prev != profileName) {
-            val running = stateFlow.value.runningCandidateName
-            val runningBound =
-                running?.let { name ->
-                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.boundAppMatchProfileName
-                }
-            if (running != null && runningBound == null) {
-                markNeedsRestartIfRunning("全局分应用方案已切换至 $profileName，需重启生效")
+        synchronized(stateLock) {
+            if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
+                LogManager.logWarn("VPN", "Attempted to select unknown appMatchProfile: $profileName")
+                return
             }
-            rebuildState()
+            val stateStore = store ?: return
+            val prev = stateStore.getSelectedAppMatchProfile()
+            stateStore.setSelectedAppMatchProfile(profileName)
+            if (prev != profileName) {
+                val running = stateFlow.value.runningCandidateName
+                val runningBound =
+                    running?.let { name ->
+                        stateFlow.value.candidates.firstOrNull { it.config.name == name }?.boundAppMatchProfileName
+                    }
+                if (running != null && runningBound == null) {
+                    markNeedsRestartIfRunning("全局分应用方案已切换至 $profileName，需重启生效")
+                }
+                rebuildState()
+            }
         }
     }
 
@@ -383,33 +394,37 @@ object M2mManager {
             LogManager.logWarn("VPN", "Attempted to modify built-in read-only appMatchProfile: $profileName")
             return
         }
-        if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
-            LogManager.logWarn("VPN", "Attempted to update unknown appMatchProfile: $profileName")
-            return
-        }
-        store?.setAppMatchProfileOverride(profileName, mode, packages)
-        val running = stateFlow.value.runningCandidateName
-        val runningProfile =
-            running?.let { name ->
-                stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+        synchronized(stateLock) {
+            if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
+                LogManager.logWarn("VPN", "Attempted to update unknown appMatchProfile: $profileName")
+                return
             }
-        if (running != null && runningProfile == profileName) {
-            markNeedsRestartIfRunning("分应用方案 $profileName 已修改，需重启生效")
+            store?.setAppMatchProfileOverride(profileName, mode, packages)
+            val running = stateFlow.value.runningCandidateName
+            val runningProfile =
+                running?.let { name ->
+                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+                }
+            if (running != null && runningProfile == profileName) {
+                markNeedsRestartIfRunning("分应用方案 $profileName 已修改，需重启生效")
+            }
+            rebuildState()
         }
-        rebuildState()
     }
 
     fun resetAppMatchProfile(profileName: String) {
-        store?.clearAppMatchProfileOverride(profileName)
-        val running = stateFlow.value.runningCandidateName
-        val runningProfile =
-            running?.let { name ->
-                stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+        synchronized(stateLock) {
+            store?.clearAppMatchProfileOverride(profileName)
+            val running = stateFlow.value.runningCandidateName
+            val runningProfile =
+                running?.let { name ->
+                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+                }
+            if (running != null && runningProfile == profileName) {
+                markNeedsRestartIfRunning("分应用方案 $profileName 已恢复 YAML 默认，需重启生效")
             }
-        if (running != null && runningProfile == profileName) {
-            markNeedsRestartIfRunning("分应用方案 $profileName 已恢复 YAML 默认，需重启生效")
+            rebuildState()
         }
-        rebuildState()
     }
 
     fun setCandidateAppMatchProfileOverride(candidateName: String, profileName: String?) {

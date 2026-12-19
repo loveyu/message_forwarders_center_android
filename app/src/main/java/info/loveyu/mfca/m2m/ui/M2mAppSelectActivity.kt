@@ -3,6 +3,7 @@ package info.loveyu.mfca.m2m.ui
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import info.loveyu.mfca.R
@@ -14,13 +15,8 @@ import info.loveyu.mfca.ui.theme.MfcaTheme
 class M2mAppSelectActivity : ComponentActivity() {
 
     companion object {
-        private const val EXTRA_CANDIDATE_NAME = "candidate_name"
         private const val EXTRA_PROFILE_NAME = "profile_name"
         private const val EXTRA_GLOBAL_EXCLUDE = "global_exclude"
-
-        fun intent(context: Context, candidateName: String): Intent =
-            Intent(context, M2mAppSelectActivity::class.java)
-                .putExtra(EXTRA_CANDIDATE_NAME, candidateName)
 
         fun profileIntent(context: Context, profileName: String): Intent =
             Intent(context, M2mAppSelectActivity::class.java)
@@ -60,14 +56,21 @@ class M2mAppSelectActivity : ComponentActivity() {
         if (profileName != null) {
             val profile =
                 M2mManager.state.value.appMatchProfiles.firstOrNull { it.name == profileName }
-            val initialMode = profile?.mode ?: M2mAccessControlMode.acceptAll
-            val initialPackages = profile?.packages ?: emptyList()
+            if (profile == null || !profile.isEditable) {
+                Toast.makeText(
+                    this,
+                    if (profile == null) "方案不存在：$profileName" else "内置方案「$profileName」不可编辑",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                finish()
+                return
+            }
             setContent {
                 MfcaTheme {
                     AppPackageSelectScreen(
                         title = "方案：$profileName",
-                        initialMode = initialMode,
-                        initialPackages = initialPackages,
+                        initialMode = profile.mode,
+                        initialPackages = profile.packages,
                         showModeSelector = true,
                         subtitle = "保存后将在本地覆盖 YAML 定义，重启 m2m 生效",
                         onSave = { mode, packages ->
@@ -81,31 +84,6 @@ class M2mAppSelectActivity : ComponentActivity() {
             return
         }
 
-        val candidateName = intent.getStringExtra(EXTRA_CANDIDATE_NAME) ?: run { finish(); return }
-        val candidate =
-            M2mManager.state.value.candidates.firstOrNull { it.config.name == candidateName }
-        val initialMode =
-            store.getAccessControlMode(
-                candidateName,
-                candidate?.config?.accessControlMode ?: M2mAccessControlMode.acceptAll,
-            )
-        val initialPackages =
-            store.getPackages(candidateName, candidate?.config?.packages ?: emptyList())
-
-        setContent {
-            MfcaTheme {
-                AppPackageSelectScreen(
-                    title = candidateName,
-                    initialMode = initialMode,
-                    initialPackages = initialPackages,
-                    showModeSelector = true,
-                    onSave = { mode, packages ->
-                        M2mManager.updateAccessControl(candidateName, mode, packages)
-                        finish()
-                    },
-                    onBack = { finish() },
-                )
-            }
-        }
+        finish()
     }
 }

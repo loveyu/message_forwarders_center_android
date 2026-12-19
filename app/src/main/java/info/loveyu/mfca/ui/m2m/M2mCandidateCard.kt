@@ -344,7 +344,7 @@ fun M2mCandidateCard(
                             enabled = targetProfileEditable,
                             onClick = {
                                 showMenu = false
-                                if (targetProfileEditable && targetProfileName != null) {
+                                if (targetProfileEditable) {
                                     context.startActivity(
                                         M2mAppSelectActivity.profileIntent(context, targetProfileName),
                                     )

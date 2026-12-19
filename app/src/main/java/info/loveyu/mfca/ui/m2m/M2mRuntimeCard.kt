@@ -80,6 +80,22 @@ fun M2mRuntimeCard(
             else -> MaterialTheme.colorScheme.outline
         }
 
+    fun startOrRestartM2m(forceRestart: Boolean) {
+        val isProxyOnly = uiState.activeAccessControlMode == M2mAccessControlMode.proxyOnly
+        val prepareIntent = if (isProxyOnly) null else VpnService.prepare(context)
+        if (prepareIntent != null) {
+            vpnPermissionLauncher.launch(prepareIntent)
+        } else {
+            val intent =
+                if (forceRestart) {
+                    MfcaM2mService.refreshIntent(context, forceRestart = true)
+                } else {
+                    MfcaM2mService.enableIntent(context)
+                }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+
     ElevatedCard(shape = RoundedCornerShape(16.dp)) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -128,16 +144,7 @@ fun M2mRuntimeCard(
                     checked = uiState.isEnabled,
                     onCheckedChange = { enabled ->
                         if (enabled) {
-                            val isProxyOnly = uiState.activeAccessControlMode == M2mAccessControlMode.proxyOnly
-                            val prepareIntent = if (isProxyOnly) null else VpnService.prepare(context)
-                            if (prepareIntent != null) {
-                                vpnPermissionLauncher.launch(prepareIntent)
-                            } else {
-                                ContextCompat.startForegroundService(
-                                    context,
-                                    MfcaM2mService.enableIntent(context),
-                                )
-                            }
+                            startOrRestartM2m(forceRestart = false)
                         } else {
                             M2mManager.setEnabled(false)
                             context.startService(MfcaM2mService.disableIntent(context))
@@ -246,12 +253,7 @@ fun M2mRuntimeCard(
                         )
                         TextButton(
                             enabled = !uiState.isBusy && uiState.activeCandidateName != null,
-                            onClick = {
-                                ContextCompat.startForegroundService(
-                                    context,
-                                    MfcaM2mService.refreshIntent(context, forceRestart = true),
-                                )
-                            },
+                            onClick = { startOrRestartM2m(forceRestart = true) },
                         ) {
                             Text(
                                 text = "立即重启",
@@ -304,12 +306,7 @@ fun M2mRuntimeCard(
             ) {
                 Button(
                     enabled = uiState.isEnabled && uiState.activeCandidateName != null && !uiState.isBusy,
-                    onClick = {
-                        ContextCompat.startForegroundService(
-                            context,
-                            MfcaM2mService.refreshIntent(context, forceRestart = true),
-                        )
-                    },
+                    onClick = { startOrRestartM2m(forceRestart = true) },
                 ) {
                     Text(
                         stringResource(
