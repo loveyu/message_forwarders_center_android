@@ -93,6 +93,7 @@ internal object InputConfigParser {
                     whenCondition = map["when"] as? String,
                     deny = map["deny"] as? String,
                     enabled = map["enabled"] as? Boolean ?: true,
+                    priority = (map["priority"] as? Number)?.toInt() ?: 0,
                     insecure = map["insecure"] as? Boolean ?: false,
                     accessControlMode = parseM2mAccessControlMode(map["accessControlMode"] as? String),
                     packages = parseStringOrList(map["packages"]),

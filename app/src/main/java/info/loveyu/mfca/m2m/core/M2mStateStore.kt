@@ -4,7 +4,10 @@ import android.content.Context
 import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuleMode
+import info.loveyu.mfca.m2m.models.M2mSwitchMode
+import info.loveyu.mfca.m2m.models.M2mSwitchRecord
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 class M2mStateStore(context: Context) {
@@ -16,6 +19,78 @@ class M2mStateStore(context: Context) {
 
     fun setGlobalEnabled(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_GLOBAL_ENABLED, enabled).apply()
+    }
+
+    fun getSwitchMode(): M2mSwitchMode {
+        val raw = preferences.getString(KEY_SWITCH_MODE, null) ?: return M2mSwitchMode.auto
+        return M2mSwitchMode.entries.firstOrNull { it.name == raw } ?: M2mSwitchMode.auto
+    }
+
+    fun getManualCandidateName(): String? {
+        return preferences.getString(KEY_MANUAL_CANDIDATE, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun getManualNetworkFingerprint(): String? {
+        return preferences.getString(KEY_MANUAL_NETWORK_FP, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun setManualSelection(candidateName: String, networkFingerprint: String) {
+        preferences.edit()
+            .putString(KEY_SWITCH_MODE, M2mSwitchMode.manual.name)
+            .putString(KEY_MANUAL_CANDIDATE, candidateName)
+            .putString(KEY_MANUAL_NETWORK_FP, networkFingerprint)
+            .apply()
+    }
+
+    fun clearManualSelection() {
+        preferences.edit()
+            .putString(KEY_SWITCH_MODE, M2mSwitchMode.auto.name)
+            .remove(KEY_MANUAL_CANDIDATE)
+            .remove(KEY_MANUAL_NETWORK_FP)
+            .apply()
+    }
+
+    fun getSwitchHistory(): List<M2mSwitchRecord> {
+        return runCatching {
+            val raw = preferences.getString(KEY_SWITCH_HISTORY, "[]") ?: "[]"
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val obj = array.optJSONObject(index) ?: continue
+                    val modeRaw = obj.optString("mode", M2mSwitchMode.auto.name)
+                    val mode = M2mSwitchMode.entries.firstOrNull { it.name == modeRaw }
+                        ?: M2mSwitchMode.auto
+                    add(
+                        M2mSwitchRecord(
+                            timestampMs = obj.optLong("timestampMs", 0L),
+                            fromCandidate = obj.optString("fromCandidate").takeIf { it.isNotBlank() },
+                            toCandidate = obj.optString("toCandidate").takeIf { it.isNotBlank() },
+                            mode = mode,
+                            reason = obj.optString("reason"),
+                            networkSummary = obj.optString("networkSummary"),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun appendSwitchRecord(record: M2mSwitchRecord) {
+        val updated = (listOf(record) + getSwitchHistory()).take(MAX_SWITCH_HISTORY)
+        val array = JSONArray()
+        updated.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("timestampMs", item.timestampMs)
+                    put("fromCandidate", item.fromCandidate ?: "")
+                    put("toCandidate", item.toCandidate ?: "")
+                    put("mode", item.mode.name)
+                    put("reason", item.reason)
+                    put("networkSummary", item.networkSummary)
+                },
+            )
+        }
+        preferences.edit().putString(KEY_SWITCH_HISTORY, array.toString()).apply()
     }
 
     fun getSelectionHistory(): List<String> {
@@ -73,6 +148,17 @@ class M2mStateStore(context: Context) {
             .putString(modeKey(candidateName), mode.name)
             .putString(packagesKey(candidateName), JSONArray(packages.distinct()).toString())
             .apply()
+    }
+
+    fun getGlobalLocalPort(): Int? {
+        val value = preferences.getInt(KEY_GLOBAL_LOCAL_PORT, -1)
+        return if (value < 0) null else value
+    }
+
+    fun setGlobalLocalPort(port: Int?) {
+        val editor = preferences.edit()
+        if (port == null) editor.remove(KEY_GLOBAL_LOCAL_PORT) else editor.putInt(KEY_GLOBAL_LOCAL_PORT, port)
+        editor.apply()
     }
 
     fun getLocalPort(candidateName: String): Int? {
@@ -204,10 +290,16 @@ class M2mStateStore(context: Context) {
     companion object {
         private const val KEY_GLOBAL_ENABLED = "global_enabled"
         private const val KEY_SELECTION_HISTORY = "selection_history"
+        private const val KEY_SWITCH_MODE = "switch_mode"
+        private const val KEY_MANUAL_CANDIDATE = "manual_candidate"
+        private const val KEY_MANUAL_NETWORK_FP = "manual_network_fingerprint"
+        private const val KEY_SWITCH_HISTORY = "switch_history"
+        private const val MAX_SWITCH_HISTORY = 20
         private const val KEY_SHOW_SYSTEM_APPS = "show_system_apps"
         private const val KEY_APP_SORT_MODE = "app_sort_mode"
         private const val KEY_DOWNLOAD_PROXY = "download_proxy"
         private const val KEY_GLOBAL_EXCLUDE_PACKAGES = "global_exclude_packages"
+        private const val KEY_GLOBAL_LOCAL_PORT = "global_local_port"
         private const val KEY_API_SECRET = "api_secret"
 
         private fun modeKey(candidateName: String): String = "mode_${sanitize(candidateName)}"

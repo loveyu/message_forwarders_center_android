@@ -289,6 +289,10 @@ def build_parser() -> argparse.ArgumentParser:
             "m2mStart",
             "m2mStop",
             "m2mRestart",
+            "m2mSetAuto",
+            "m2mBatchDownload",
+            "m2mBatchValidate",
+            "m2mBatchTest",
         ],
     )
     p_act.add_argument("--minutes", type=int, help="配合 extendDebugApi 指定延长分钟数 (默认 60)")

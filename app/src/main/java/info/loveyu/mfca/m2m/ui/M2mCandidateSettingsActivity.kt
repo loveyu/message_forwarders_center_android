@@ -1,8 +1,11 @@
 package info.loveyu.mfca.m2m.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -11,19 +14,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,14 +43,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.core.M2mStateStore
+import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuleMode
 import info.loveyu.mfca.ui.theme.MfcaTheme
+import info.loveyu.mfca.util.network.NetworkChecker
 
 class M2mCandidateSettingsActivity : ComponentActivity() {
 
@@ -59,18 +72,19 @@ class M2mCandidateSettingsActivity : ComponentActivity() {
         val candidateName = intent.getStringExtra(EXTRA_CANDIDATE_NAME) ?: run { finish(); return }
         val store = M2mStateStore(this)
 
+        val candidateState = M2mManager.state.value.candidates.firstOrNull { it.config.name == candidateName }
+
         setContent {
             MfcaTheme {
                 VpnCandidateSettingsScreen(
                     candidateName = candidateName,
-                    initialPort = store.getLocalPort(candidateName),
+                    candidateState = candidateState,
                     initialRuleMode = store.getRuleMode(candidateName),
                     initialLogLevel = store.getLogLevel(candidateName),
                     initialUdpRelay = store.getUdpRelay(candidateName),
                     initialIpv6 = store.getIpv6(candidateName),
                     initialDnsHijack = store.getDnsHijack(candidateName),
-                    onSave = { port, ruleMode, logLevel, udpRelay, ipv6, dnsHijack ->
-                        M2mManager.setOverridePort(candidateName, port)
+                    onSave = { ruleMode, logLevel, udpRelay, ipv6, dnsHijack ->
                         M2mManager.setOverrideRuleMode(candidateName, ruleMode)
                         M2mManager.setOverrideLogLevel(candidateName, logLevel)
                         M2mManager.setUdpRelay(candidateName, udpRelay)
@@ -89,37 +103,23 @@ class M2mCandidateSettingsActivity : ComponentActivity() {
 @Composable
 private fun VpnCandidateSettingsScreen(
     candidateName: String,
-    initialPort: Int?,
+    candidateState: M2mCandidateState?,
     initialRuleMode: M2mRuleMode?,
     initialLogLevel: M2mLogLevel?,
     initialUdpRelay: Boolean,
     initialIpv6: Boolean,
     initialDnsHijack: Boolean,
-    onSave: (Int?, M2mRuleMode?, M2mLogLevel?, Boolean, Boolean, Boolean) -> Unit,
+    onSave: (M2mRuleMode?, M2mLogLevel?, Boolean, Boolean, Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
-    var portText by remember { mutableStateOf(initialPort?.toString() ?: "") }
     var ruleMode by remember { mutableStateOf(initialRuleMode) }
     var logLevel by remember { mutableStateOf(initialLogLevel) }
     var udpRelay by remember { mutableStateOf(initialUdpRelay) }
     var ipv6 by remember { mutableStateOf(initialIpv6) }
     var dnsHijack by remember { mutableStateOf(initialDnsHijack) }
-    var portError by remember { mutableStateOf(false) }
 
     fun saveAndFinish() {
-        val port =
-            if (portText.isBlank()) {
-                null
-            } else {
-                val parsed = portText.trim().toIntOrNull()
-                if (parsed == null || parsed < 1024 || parsed > 65535) {
-                    portError = true
-                    return
-                }
-                parsed
-            }
-        portError = false
-        onSave(port, ruleMode, logLevel, udpRelay, ipv6, dnsHijack)
+        onSave(ruleMode, logLevel, udpRelay, ipv6, dnsHijack)
     }
 
     Scaffold(
@@ -147,28 +147,14 @@ private fun VpnCandidateSettingsScreen(
                     .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (candidateState != null) {
+                CandidateConfigPreviewCard(candidateState = candidateState)
+            }
+
             Text(
                 text = stringResource(R.string.vpn_settings_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            // Port override
-            OutlinedTextField(
-                value = portText,
-                onValueChange = { portText = it; portError = false },
-                label = { Text(stringResource(R.string.vpn_port_override)) },
-                placeholder = { Text(stringResource(R.string.vpn_port_hint)) },
-                isError = portError,
-                supportingText =
-                    if (portError) {
-                        { Text(stringResource(R.string.vpn_port_invalid), color = MaterialTheme.colorScheme.error) }
-                    } else {
-                        null
-                    },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
             )
 
             // Rule mode dropdown
@@ -211,6 +197,118 @@ private fun VpnCandidateSettingsScreen(
                 onCheckedChange = { dnsHijack = it },
             )
         }
+    }
+}
+
+@Composable
+private fun CandidateConfigPreviewCard(candidateState: M2mCandidateState) {
+    val context = LocalContext.current
+    val config = candidateState.config
+    val matchDetail = remember(config.whenCondition, config.deny) {
+        NetworkChecker.getMatchedConditions(context, config.whenCondition, config.deny)
+    }
+
+    ElevatedCard(shape = RoundedCornerShape(16.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "配置地址与规则预览（只读）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("configUrl", config.configUrl))
+                        Toast.makeText(context, "已复制配置地址", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("复制 URL")
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = config.configUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            PreviewLine("优先级", "P${candidateState.effectivePriority}")
+            PreviewLine("启用状态", if (config.enabled) "已启用" else "已禁用")
+            PreviewLine("when 条件", config.whenCondition?.takeIf { it.isNotBlank() } ?: "（未限制，默认命中）")
+            PreviewLine("deny 条件", config.deny?.takeIf { it.isNotBlank() } ?: "（无）")
+            PreviewLine(
+                "自动刷新",
+                if (config.refreshIntervalMs > 0) "${config.refreshIntervalMs / 60_000} 分钟" else "关闭",
+            )
+            PreviewLine("忽略 TLS 证书", if (config.insecure) "是" else "否")
+
+            HorizontalDivider()
+
+            Text(
+                text = "当前网络匹配预览",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (candidateState.networkMatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+            Surface(
+                color =
+                    if (candidateState.networkMatched) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = matchDetail,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color =
+                        if (candidateState.networkMatched) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewLine(label: String, value: String) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 12.dp),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 

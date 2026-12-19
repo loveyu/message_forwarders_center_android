@@ -3,6 +3,17 @@ package info.loveyu.mfca.config.schema.nodes
 import info.loveyu.mfca.config.schema.ObjectNodeBuilder
 import info.loveyu.mfca.config.schema.ObjectNodeDef
 
+object NetworkGroupsNode {
+    fun ObjectNodeBuilder.networkGroups() {
+        objectNode("networkGroups") {
+            description = "WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wifiGroup=... 复用）"
+            any("*") {
+                description = "分组对象：{ ssid: [...], bssid: [...] }"
+            }
+        }
+    }
+}
+
 object PluginNode {
     fun ObjectNodeBuilder.plugin() {
         objectNode("plugin") {

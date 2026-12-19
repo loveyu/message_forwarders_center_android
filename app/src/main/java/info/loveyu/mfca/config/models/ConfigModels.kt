@@ -9,8 +9,14 @@ data class QuickSettingsConfig(
     val inputMethodSwitcher: Boolean = false,
 )
 
+data class NetworkGroupConfig(
+    val ssid: List<String> = emptyList(),
+    val bssid: List<String> = emptyList(),
+)
+
 data class AppConfig(
     val version: String = "",
+    val networkGroups: Map<String, NetworkGroupConfig> = emptyMap(),
     val plugin: PluginConfig = PluginConfig(),
     val scheduler: SchedulerConfig = SchedulerConfig(),
     val geo: GeoConfig = GeoConfig(),

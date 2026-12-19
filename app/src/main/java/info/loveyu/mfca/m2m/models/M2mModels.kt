@@ -28,6 +28,22 @@ enum class M2mRuntimeStatus {
     error,
 }
 
+enum class M2mSwitchMode {
+    /** 严格按 priority + when/deny 自动选择 */
+    auto,
+    /** 仅当前网络有效，下次切网或条件不再命中时自动恢复 auto */
+    manual,
+}
+
+data class M2mSwitchRecord(
+    val timestampMs: Long,
+    val fromCandidate: String?,
+    val toCandidate: String?,
+    val mode: M2mSwitchMode,
+    val reason: String,
+    val networkSummary: String,
+)
+
 data class M2mCoreState(
     val isReady: Boolean = false,
     val path: String? = null,
@@ -50,6 +66,9 @@ data class M2mCandidateState(
     val isAvailable: Boolean,
     val availabilityReason: String? = null,
     val isSelected: Boolean = false,
+    val networkMatched: Boolean = false,
+    val matchReason: String? = null,
+    val effectivePriority: Int = config.priority,
 )
 
 data class PreparedM2mArtifacts(
@@ -100,6 +119,15 @@ data class M2mUiState(
     val activeCandidateName: String? = null,
     val runningCandidateName: String? = null,
     val isRuntimeOutOfSync: Boolean = false,
+    val needsRestart: Boolean = false,
+    val restartReason: String? = null,
+    val switchMode: M2mSwitchMode = M2mSwitchMode.auto,
+    val manualCandidateName: String? = null,
+    val pendingSwitchCandidateName: String? = null,
+    val lastSwitchReason: String? = null,
+    val lastSwitchAtMs: Long? = null,
+    val currentNetworkSummary: String = "",
+    val switchHistory: List<M2mSwitchRecord> = emptyList(),
     val coreState: M2mCoreState = M2mCoreState(),
     val m2mCoreUrl: String = "",
     val downloadProxy: String = "",

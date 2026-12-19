@@ -146,6 +146,11 @@ export interface NetworkData {
 export interface M2mCandidate {
   name: string
   enabled: boolean
+  priority?: number
+  when?: string | null
+  deny?: string | null
+  networkMatched?: boolean
+  matchReason?: string | null
   selected: boolean
   available: boolean
   availabilityReason: string | null
@@ -165,6 +170,14 @@ export interface M2mData {
   activeCandidateName: string | null
   runningCandidateName: string | null
   isRuntimeOutOfSync: boolean
+  needsRestart?: boolean
+  restartReason?: string | null
+  switchMode?: "auto" | "manual"
+  manualCandidateName?: string | null
+  pendingSwitchCandidateName?: string | null
+  lastSwitchReason?: string | null
+  lastSwitchAtMs?: number | null
+  currentNetworkSummary?: string
   coreReady: boolean
   coreVersion: string | null
   traffic?: {

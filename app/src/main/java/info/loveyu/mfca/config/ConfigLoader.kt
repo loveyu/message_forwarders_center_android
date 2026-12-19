@@ -27,6 +27,7 @@ object ConfigLoader {
 
             AppConfig(
                 version = data["version"] as? String ?: "",
+                networkGroups = parseNetworkGroups(data["networkGroups"]),
                 plugin = parsePlugin(data["plugin"]),
                 scheduler = parseScheduler(data["scheduler"]),
                 geo = parseGeo(data["geo"]),

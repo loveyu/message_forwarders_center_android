@@ -23,7 +23,7 @@ internal fun MfcaM2mService.autoDownloadFirstMatch() {
         MfcaM2mNotificationHelper.updateNotification(this)
 
         val result = M2mConfigCacheManager.downloadConfig(this, candidate.config)
-        result.onSuccess { M2mManager.selectCandidate(candidate.config.name) }
+        result.onSuccess { M2mManager.refresh() }
         result.onFailure { error ->
             LogManager.logWarn("VPN", "Auto-download failed for ${candidate.config.name}: ${error.message}")
         }

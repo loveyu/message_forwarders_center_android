@@ -14,6 +14,7 @@ import info.loveyu.mfca.config.models.InternalOutputType
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkOutputConfig
 import info.loveyu.mfca.config.models.MemoryQueueConfig
+import info.loveyu.mfca.config.models.NetworkGroupConfig
 import info.loveyu.mfca.config.models.OutputFormatStep
 import info.loveyu.mfca.config.models.OutputsConfig
 import info.loveyu.mfca.config.models.OverflowStrategy
@@ -35,6 +36,26 @@ import info.loveyu.mfca.config.models.SqliteQueueConfig
 import info.loveyu.mfca.config.models.TlsConfig
 import info.loveyu.mfca.config.models.TransformConfig
 import info.loveyu.mfca.util.LogManager
+
+internal fun parseNetworkGroups(raw: Any?): Map<String, NetworkGroupConfig> {
+    val map = raw as? Map<*, *> ?: return emptyMap()
+    return buildMap {
+        map.forEach { (key, value) ->
+            val groupName = key?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+            val body = value as? Map<*, *> ?: return@forEach
+            val ssid = parseStringListFlexible(body["ssid"])
+            val bssid = parseStringListFlexible(body["bssid"])
+            put(groupName, NetworkGroupConfig(ssid = ssid, bssid = bssid))
+        }
+    }
+}
+
+private fun parseStringListFlexible(raw: Any?): List<String> =
+    when (raw) {
+        is String -> raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        is List<*> -> raw.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        else -> emptyList()
+    }
 
 internal fun parsePlugin(plugin: Any?): PluginConfig {
     if (plugin == null) return PluginConfig()

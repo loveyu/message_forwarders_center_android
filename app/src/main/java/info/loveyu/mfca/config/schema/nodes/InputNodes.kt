@@ -110,6 +110,10 @@ object InputNodes {
                     description = "Whether this m2m candidate is enabled by default"
                     default = true
                 }
+                int("priority") {
+                    description = "Auto-switch priority (higher value wins; ties keep config order)"
+                    default = 0
+                }
                 boolean("insecure") {
                     description = "Skip TLS certificate verification for config download"
                     default = false

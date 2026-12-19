@@ -206,6 +206,25 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 context.stopService(Intent(context, MfcaM2mService::class.java))
                 putM2mSnapshot(extra)
             }
+            "m2mSetAuto" -> {
+                M2mManager.switchToAutoMode()
+                if (M2mManager.state.value.isEnabled) {
+                    MfcaM2mService.sync(context)
+                }
+                putM2mSnapshot(extra)
+            }
+            "m2mBatchDownload" -> {
+                putBatchResults(extra, M2mManager.downloadAllConfigs(context))
+                putM2mSnapshot(extra)
+            }
+            "m2mBatchValidate" -> {
+                putBatchResults(extra, M2mManager.validateAllCachedConfigs(context))
+                putM2mSnapshot(extra)
+            }
+            "m2mBatchTest" -> {
+                putBatchResults(extra, M2mManager.testAllConfigUrls(context))
+                putM2mSnapshot(extra)
+            }
             else -> return ApiResult.error(Status.BAD_REQUEST, "未知 action: $action")
         }
 
@@ -345,7 +364,13 @@ internal class DebugApiControlHandlers(private val context: Context) {
             if (state.candidates.none { it.config.name == candidate }) {
                 return ApiResult.error(Status.BAD_REQUEST, "未找到 M2M 候选配置: $candidate")
             }
-            M2mManager.selectCandidate(candidate)
+            val selectResult = M2mManager.selectManualCandidate(candidate)
+            if (selectResult.isFailure) {
+                return ApiResult.error(
+                    Status.CONFLICT,
+                    selectResult.exceptionOrNull()?.message ?: "候选在当前环境不可用",
+                )
+            }
         }
         // 未授予系统 VPN 权限时直接返回 409，避免前台服务静默失败
         if (VpnService.prepare(context) != null) {
@@ -364,6 +389,29 @@ internal class DebugApiControlHandlers(private val context: Context) {
         return null
     }
 
+    private fun putBatchResults(target: JSONObject, results: List<M2mManager.M2mBatchResult>) {
+        val arr = JSONArray()
+        results.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", item.name)
+                    put("success", item.success)
+                    put("message", item.message)
+                },
+            )
+        }
+        val okCount = results.count { it.success }
+        target.put("results", arr)
+        target.put(
+            "summary",
+            JSONObject().apply {
+                put("total", results.size)
+                put("succeeded", okCount)
+                put("failed", results.size - okCount)
+            },
+        )
+    }
+
     private fun putM2mSnapshot(target: JSONObject) {
         val state = M2mManager.state.value
         target.put(
@@ -375,6 +423,10 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 put("statusMessage", state.statusMessage)
                 put("activeCandidateName", state.activeCandidateName ?: JSONObject.NULL)
                 put("runningCandidateName", state.runningCandidateName ?: JSONObject.NULL)
+                put("switchMode", state.switchMode.name)
+                put("manualCandidateName", state.manualCandidateName ?: JSONObject.NULL)
+                put("pendingSwitchCandidateName", state.pendingSwitchCandidateName ?: JSONObject.NULL)
+                put("lastSwitchReason", state.lastSwitchReason ?: JSONObject.NULL)
             },
         )
     }

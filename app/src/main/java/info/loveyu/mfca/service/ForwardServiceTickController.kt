@@ -248,7 +248,24 @@ internal class ForwardServiceTickController(
                                     MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
                                 )
                             } else {
-                                MfcaM2mService.sync(appCtx)
+                                val target = M2mManager.state.value.activeCandidateName
+                                val remainingMs = M2mManager.checkSwitchDebounceRemainingMs(target)
+                                if (remainingMs <= 0L) {
+                                    MfcaM2mService.sync(appCtx)
+                                } else {
+                                    // 5 秒防抖到期后再触发一次同步确认，避免网络抖动反复重建 TUN
+                                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                                        {
+                                            if (M2mManager.state.value.isEnabled) {
+                                                val recheckTarget = M2mManager.state.value.activeCandidateName
+                                                if (M2mManager.checkSwitchDebounceRemainingMs(recheckTarget) <= 0L) {
+                                                    MfcaM2mService.sync(appCtx)
+                                                }
+                                            }
+                                        },
+                                        remainingMs + 100L,
+                                    )
+                                }
                             }
                             MfcaM2mService.tryApplyPendingLogLevel()
                         }

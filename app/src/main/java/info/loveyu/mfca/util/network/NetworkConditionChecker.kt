@@ -1,49 +1,41 @@
 package info.loveyu.mfca.util.network
 
 import android.content.Context
+import info.loveyu.mfca.config.models.NetworkGroupConfig
 import info.loveyu.mfca.util.LogManager
 import java.net.URLDecoder
 
 internal data class ConditionResult(val matched: Boolean, val reason: String?)
 
 internal object NetworkConditionChecker {
+    @Volatile
+    private var networkGroups: Map<String, NetworkGroupConfig> = emptyMap()
+
+    fun setNetworkGroups(groups: Map<String, NetworkGroupConfig>) {
+        networkGroups = groups
+    }
+
+    fun getNetworkGroups(): Map<String, NetworkGroupConfig> = networkGroups
 
     fun checkCondition(
         context: Context,
         condition: String,
         getSnapshot: (Context, Boolean) -> NetworkChecker.NetworkSnapshot,
         forceRefresh: Boolean = false,
-    ): Boolean {
-        val params = parseCondition(condition)
-        val snapshot = getSnapshot(context, forceRefresh)
-
-        params["network"]?.let { network ->
-            if (!checkNetworkType(snapshot, network)) return false
-        }
-
-        params["ipRanges"]?.let { ranges ->
-            if (!checkIpRange(snapshot, ranges)) return false
-        }
-
-        params["ssid"]?.let { ssid ->
-            if (!checkWifiSsid(snapshot, ssid)) return false
-        }
-
-        params["bssid"]?.let { bssid ->
-            if (!checkWifiBssid(snapshot, bssid)) return false
-        }
-
-        return true
-    }
+    ): Boolean = checkConditionSnapshot(getSnapshot(context, forceRefresh), condition).matched
 
     fun checkConditionWithReason(
         context: Context,
         condition: String,
         getSnapshot: (Context, Boolean) -> NetworkChecker.NetworkSnapshot,
         forceRefresh: Boolean = false,
+    ): ConditionResult = checkConditionSnapshot(getSnapshot(context, forceRefresh), condition)
+
+    internal fun checkConditionSnapshot(
+        snapshot: NetworkChecker.NetworkSnapshot,
+        condition: String,
     ): ConditionResult {
         val params = parseCondition(condition)
-        val snapshot = getSnapshot(context, forceRefresh)
 
         params["network"]?.let { network ->
             if (!checkNetworkType(snapshot, network)) {
@@ -70,6 +62,17 @@ internal object NetworkConditionChecker {
             if (!checkWifiBssid(snapshot, bssid)) {
                 val currentBssid = snapshot.bssid ?: "unknown"
                 return ConditionResult(false, "BSSID mismatch: required=$bssid, current=$currentBssid")
+            }
+        }
+
+        params["wifiGroup"]?.let { groupNames ->
+            if (!checkWifiGroup(snapshot, groupNames)) {
+                val currentSsid = snapshot.ssid ?: "unknown"
+                val currentBssid = snapshot.bssid ?: "unknown"
+                return ConditionResult(
+                    false,
+                    "WiFi group mismatch: required=$groupNames, current=($currentSsid / $currentBssid)",
+                )
             }
         }
 
@@ -145,6 +148,29 @@ internal object NetworkConditionChecker {
             return false
         }
         val bssids = bssidPattern.split(",").map { it.trim() }
-        return bssids.any { it == currentBssid }
+        return bssids.any { it.equals(currentBssid, ignoreCase = true) }
+    }
+
+    /**
+     * 校验是否命中任一指定 wifiGroup：
+     * - 多个分组名（逗号分隔）为 OR；
+     * - 组内 ssid 列表与 bssid 列表为 OR（ssid 支持 ~正则 前缀，bssid 忽略大小写）。
+     */
+    private fun checkWifiGroup(snapshot: NetworkChecker.NetworkSnapshot, groupNames: String): Boolean {
+        if (snapshot.networkType != "wifi") return false
+        val names = groupNames.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (names.isEmpty()) return false
+        return names.any { name ->
+            val group = networkGroups[name]
+            if (group == null) {
+                LogManager.logWarn("NETWORK", "Unknown wifiGroup in condition: '$name'")
+                return@any false
+            }
+            val ssidMatched =
+                group.ssid.isNotEmpty() && checkWifiSsid(snapshot, group.ssid.joinToString(","))
+            val bssidMatched =
+                group.bssid.isNotEmpty() && checkWifiBssid(snapshot, group.bssid.joinToString(","))
+            ssidMatched || bssidMatched
+        }
     }
 }

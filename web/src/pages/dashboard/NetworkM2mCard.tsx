@@ -1,5 +1,18 @@
-import { Card, Descriptions, Space, Tag, Typography } from "antd"
+import { useState } from "react"
+import { Button, Card, Descriptions, List, Modal, Space, Tag, Typography, message } from "antd"
+import { debugApi } from "@/core/api/endpoints"
 import type { CellTowerItem, M2mData, NetworkData } from "@/core/api/types"
+
+interface BatchResultItem {
+  name: string
+  success: boolean
+  message: string
+}
+
+interface BatchResponse {
+  results?: BatchResultItem[]
+  summary?: { total: number; succeeded: number; failed: number }
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -37,8 +50,42 @@ interface NetworkM2mCardProps {
   isMobile: boolean
 }
 
-/** 概览页「网络与 M2M / VPN」状态卡片。 */
+/** 概览页「网络与 M2M / VPN」状态卡片，包含 M2M 批量下载 / 校验 / 测试入口。 */
 export function NetworkM2mCard({ net, m2m, loading, isMobile }: NetworkM2mCardProps) {
+  const [batchLoading, setBatchLoading] = useState<string | null>(null)
+  const [modalTitle, setModalTitle] = useState<string | null>(null)
+  const [batchData, setBatchData] = useState<BatchResponse | null>(null)
+
+  const runBatchAction = async (
+    action: "m2mBatchDownload" | "m2mBatchValidate" | "m2mBatchTest",
+    title: string,
+  ) => {
+    setBatchLoading(action)
+    setModalTitle(title)
+    setBatchData(null)
+    try {
+      const res = (await debugApi.runAction(action)) as BatchResponse
+      setBatchData(res)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "操作失败")
+      setModalTitle(null)
+    } finally {
+      setBatchLoading(null)
+    }
+  }
+
+  const handleResetAuto = async () => {
+    setBatchLoading("m2mSetAuto")
+    try {
+      await debugApi.runAction("m2mSetAuto")
+      message.success("已恢复自动规则模式")
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "恢复自动失败")
+    } finally {
+      setBatchLoading(null)
+    }
+  }
+
   return (
     <Card size="small" title="网络与 M2M / VPN" loading={loading}>
       <Descriptions
@@ -115,20 +162,133 @@ export function NetworkM2mCard({ net, m2m, loading, isMobile }: NetworkM2mCardPr
           )}
         </Descriptions.Item>
         <Descriptions.Item label="M2M 状态">
-          <Tag color={m2m?.enabled ? "blue" : "default"}>
-            {m2m?.runtimeStatus ?? "UNKNOWN"}
-          </Tag>
+          <Space size={4} wrap>
+            <Tag color={m2m?.enabled ? "blue" : "default"}>
+              {m2m?.runtimeStatus ?? "UNKNOWN"}
+            </Tag>
+            {m2m?.switchMode && (
+              <Tag color={m2m.switchMode === "manual" ? "orange" : "green"}>
+                {m2m.switchMode === "manual" ? "当前网络临时" : "自动规则"}
+              </Tag>
+            )}
+            {m2m?.needsRestart && (
+              <Tag color="red">需重启生效</Tag>
+            )}
+          </Space>
         </Descriptions.Item>
         <Descriptions.Item label="当前通道">
           {m2m?.runningCandidateName || m2m?.activeCandidateName || "-"}
+          {m2m?.pendingSwitchCandidateName && (
+            <Typography.Text type="secondary" className="ml-1.5 text-xs">
+              (待切换: {m2m.pendingSwitchCandidateName})
+            </Typography.Text>
+          )}
         </Descriptions.Item>
+        {m2m?.needsRestart && m2m.restartReason && (
+          <Descriptions.Item label="待生效变更" span={2}>
+            <Typography.Text type="danger" className="text-xs">
+              {m2m.restartReason}
+            </Typography.Text>
+          </Descriptions.Item>
+        )}
+        {m2m?.lastSwitchReason && (
+          <Descriptions.Item label="决策原因" span={2}>
+            <Typography.Text type="secondary" className="text-xs">
+              {m2m.lastSwitchReason}
+            </Typography.Text>
+          </Descriptions.Item>
+        )}
         {m2m?.traffic && (
           <Descriptions.Item label="M2M 流量" span={2}>
             ↓ {formatBytes(m2m.traffic.totalRxBytes)} ({formatBytes(m2m.traffic.rxSpeed)}/s)
             {" · "}↑ {formatBytes(m2m.traffic.totalTxBytes)} ({formatBytes(m2m.traffic.txSpeed)}/s)
           </Descriptions.Item>
         )}
+        {m2m?.hasVpnConfig && (
+          <Descriptions.Item label="批量操作" span={2}>
+            <Space wrap size={6}>
+              <Button
+                size="small"
+                loading={batchLoading === "m2mBatchDownload"}
+                disabled={batchLoading !== null}
+                onClick={() => runBatchAction("m2mBatchDownload", "批量下载全部配置")}
+              >
+                批量下载
+              </Button>
+              <Button
+                size="small"
+                loading={batchLoading === "m2mBatchValidate"}
+                disabled={batchLoading !== null}
+                onClick={() => runBatchAction("m2mBatchValidate", "批量校验全部配置")}
+              >
+                批量校验
+              </Button>
+              <Button
+                size="small"
+                loading={batchLoading === "m2mBatchTest"}
+                disabled={batchLoading !== null}
+                onClick={() => runBatchAction("m2mBatchTest", "批量测试全部 URL")}
+              >
+                批量测试
+              </Button>
+              {m2m.switchMode === "manual" && (
+                <Button
+                  size="small"
+                  type="primary"
+                  loading={batchLoading === "m2mSetAuto"}
+                  disabled={batchLoading !== null}
+                  onClick={handleResetAuto}
+                >
+                  恢复自动
+                </Button>
+              )}
+            </Space>
+          </Descriptions.Item>
+        )}
       </Descriptions>
+
+      <Modal
+        open={modalTitle !== null}
+        title={
+          <Space>
+            <span>{modalTitle}</span>
+            {batchData?.summary && (
+              <Tag color={batchData.summary.failed === 0 ? "green" : "red"}>
+                成功 {batchData.summary.succeeded} / 失败 {batchData.summary.failed}
+              </Tag>
+            )}
+          </Space>
+        }
+        onCancel={() => {
+          if (!batchLoading) setModalTitle(null)
+        }}
+        footer={null}
+        width={560}
+      >
+        {batchLoading ? (
+          <Typography.Text type="secondary">正在逐项处理，请稍候…</Typography.Text>
+        ) : (
+          <List
+            size="small"
+            dataSource={batchData?.results ?? []}
+            renderItem={(item) => (
+              <List.Item>
+                <List.Item.Meta
+                  title={
+                    <Space size={6}>
+                      <Tag color={item.success ? "green" : "red"} className="!m-0">
+                        {item.success ? "OK" : "FAIL"}
+                      </Tag>
+                      <span className="mono">{item.name}</span>
+                    </Space>
+                  }
+                  description={<span className="text-xs">{item.message}</span>}
+                />
+              </List.Item>
+            )}
+          />
+        )}
+      </Modal>
     </Card>
   )
 }
