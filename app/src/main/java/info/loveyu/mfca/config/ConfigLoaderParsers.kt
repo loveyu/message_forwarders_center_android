@@ -1,5 +1,6 @@
 package info.loveyu.mfca.config
 
+import info.loveyu.mfca.config.models.AppMatchProfileConfig
 import info.loveyu.mfca.config.models.BackoffConfig
 import info.loveyu.mfca.config.models.BackoffType
 import info.loveyu.mfca.config.models.CallConfig
@@ -13,6 +14,7 @@ import info.loveyu.mfca.config.models.InternalOutputConfig
 import info.loveyu.mfca.config.models.InternalOutputType
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkOutputConfig
+import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.MemoryQueueConfig
 import info.loveyu.mfca.config.models.NetworkGroupConfig
 import info.loveyu.mfca.config.models.OutputFormatStep
@@ -57,6 +59,37 @@ internal fun parseNetworkGroups(raw: Any?): Map<String, NetworkGroupConfig> {
                 LogManager.logWarn("CONFIG", "networkGroups.$groupName 的 ssid 与 bssid 均为空，将不会匹配任何网络")
             }
             put(groupName, NetworkGroupConfig(ssid = ssid, bssid = bssid))
+        }
+    }
+}
+
+internal fun parseAppMatchProfiles(raw: Any?): Map<String, AppMatchProfileConfig> {
+    val map = raw as? Map<*, *> ?: return emptyMap()
+    return buildMap {
+        map.forEach { (key, value) ->
+            val profileName = key?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+            val body = value as? Map<*, *>
+            if (body == null) {
+                LogManager.logWarn("CONFIG", "appMatchProfiles.$profileName 结构非法（需为映射对象），已忽略")
+                return@forEach
+            }
+            val modeRaw = (body["mode"] as? String)?.trim()?.lowercase()
+            val mode =
+                when (modeRaw) {
+                    "include" -> M2mAccessControlMode.include
+                    "exclude" -> M2mAccessControlMode.exclude
+                    "proxyonly" -> M2mAccessControlMode.proxyOnly
+                    "acceptall", null, "" -> M2mAccessControlMode.acceptAll
+                    else -> {
+                        LogManager.logWarn(
+                            "CONFIG",
+                            "appMatchProfiles.$profileName.mode '$modeRaw' 非法，已回退为 acceptAll",
+                        )
+                        M2mAccessControlMode.acceptAll
+                    }
+                }
+            val packages = parseStringListFlexible(body["packages"])
+            put(profileName, AppMatchProfileConfig(mode = mode, packages = packages))
         }
     }
 }

@@ -122,11 +122,114 @@ class M2mStateStore(context: Context) {
         preferences.edit().putString(KEY_SELECTION_HISTORY, JSONArray(values.toList()).toString()).apply()
     }
 
+    fun getCustomAppMatchProfileNames(): List<String> {
+        val raw = preferences.getString(KEY_CUSTOM_APP_MATCH_PROFILES, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val value = array.optString(index).trim()
+                    if (value.isNotEmpty()) add(value)
+                }
+            }.distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    fun addCustomAppMatchProfileName(profileName: String) {
+        val trimmed = profileName.trim()
+        if (trimmed.isEmpty()) return
+        val next = (getCustomAppMatchProfileNames() + trimmed).distinct()
+        preferences.edit().putString(KEY_CUSTOM_APP_MATCH_PROFILES, JSONArray(next).toString()).apply()
+    }
+
+    fun removeCustomAppMatchProfileName(profileName: String) {
+        val next = getCustomAppMatchProfileNames().filterNot { it == profileName }
+        preferences.edit().putString(KEY_CUSTOM_APP_MATCH_PROFILES, JSONArray(next).toString()).apply()
+    }
+
+    fun getSelectedAppMatchProfile(): String? =
+        preferences.getString(KEY_SELECTED_APP_MATCH_PROFILE, null)?.takeIf { it.isNotBlank() }
+
+    fun setSelectedAppMatchProfile(profileName: String?) {
+        val editor = preferences.edit()
+        if (profileName.isNullOrBlank()) {
+            editor.remove(KEY_SELECTED_APP_MATCH_PROFILE)
+        } else {
+            editor.putString(KEY_SELECTED_APP_MATCH_PROFILE, profileName)
+        }
+        editor.apply()
+    }
+
+    fun getCandidateAppMatchProfileOverride(candidateName: String): String? {
+        val key = candidateAppMatchProfileKey(candidateName)
+        if (!preferences.contains(key)) return null
+        return preferences.getString(key, null)
+    }
+
+    /**
+     * 设置候选分应用匹配绑定覆盖。
+     * - null：清除覆盖，跟随 YAML 的 inputs.m2m[].appMatchProfile
+     * - ""：强制覆盖为「跟随全局」
+     * - 非空：强制覆盖为指定方案名
+     */
+    fun setCandidateAppMatchProfileOverride(candidateName: String, profileName: String?) {
+        val editor = preferences.edit()
+        val key = candidateAppMatchProfileKey(candidateName)
+        if (profileName == null) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, profileName)
+        }
+        editor.apply()
+    }
+
+    fun hasAppMatchProfileOverride(profileName: String): Boolean =
+        preferences.contains(profileModeKey(profileName)) ||
+            preferences.contains(profilePackagesKey(profileName))
+
+    fun getAppMatchProfileMode(profileName: String, defaultValue: M2mAccessControlMode): M2mAccessControlMode {
+        val value = preferences.getString(profileModeKey(profileName), null) ?: return defaultValue
+        return when (value) {
+            M2mAccessControlMode.include.name -> M2mAccessControlMode.include
+            M2mAccessControlMode.exclude.name -> M2mAccessControlMode.exclude
+            M2mAccessControlMode.proxyOnly.name -> M2mAccessControlMode.proxyOnly
+            else -> M2mAccessControlMode.acceptAll
+        }
+    }
+
+    fun getAppMatchProfilePackages(profileName: String, defaultValue: List<String>): List<String> {
+        val raw = preferences.getString(profilePackagesKey(profileName), null) ?: return defaultValue
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val value = array.optString(index)
+                    if (value.isNotBlank()) add(value)
+                }
+            }
+        }.getOrDefault(defaultValue)
+    }
+
+    fun setAppMatchProfileOverride(profileName: String, mode: M2mAccessControlMode, packages: List<String>) {
+        preferences.edit()
+            .putString(profileModeKey(profileName), mode.name)
+            .putString(profilePackagesKey(profileName), JSONArray(packages.distinct()).toString())
+            .apply()
+    }
+
+    fun clearAppMatchProfileOverride(profileName: String) {
+        preferences.edit()
+            .remove(profileModeKey(profileName))
+            .remove(profilePackagesKey(profileName))
+            .apply()
+    }
+
     fun getAccessControlMode(candidateName: String, defaultValue: M2mAccessControlMode): M2mAccessControlMode {
         val value = preferences.getString(modeKey(candidateName), null) ?: return defaultValue
         return when (value) {
             M2mAccessControlMode.include.name -> M2mAccessControlMode.include
             M2mAccessControlMode.exclude.name -> M2mAccessControlMode.exclude
+            M2mAccessControlMode.proxyOnly.name -> M2mAccessControlMode.proxyOnly
             else -> M2mAccessControlMode.acceptAll
         }
     }
@@ -303,7 +406,16 @@ class M2mStateStore(context: Context) {
         private const val KEY_DOWNLOAD_PROXY = "download_proxy"
         private const val KEY_GLOBAL_EXCLUDE_PACKAGES = "global_exclude_packages"
         private const val KEY_GLOBAL_LOCAL_PORT = "global_local_port"
+        private const val KEY_SELECTED_APP_MATCH_PROFILE = "selected_app_match_profile"
+        private const val KEY_CUSTOM_APP_MATCH_PROFILES = "custom_app_match_profiles"
         private const val KEY_API_SECRET = "api_secret"
+
+        private fun candidateAppMatchProfileKey(candidateName: String): String =
+            "candidate_app_match_profile_${sanitize(candidateName)}"
+
+        private fun profileModeKey(profileName: String): String = "profile_mode_${sanitize(profileName)}"
+
+        private fun profilePackagesKey(profileName: String): String = "profile_packages_${sanitize(profileName)}"
 
         private fun modeKey(candidateName: String): String = "mode_${sanitize(candidateName)}"
 

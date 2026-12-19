@@ -80,6 +80,7 @@ data class M2mInputConfig(
     val enabled: Boolean = true,
     val priority: Int = 0,
     val insecure: Boolean = false,
+    val appMatchProfile: String? = null,
     val accessControlMode: M2mAccessControlMode = M2mAccessControlMode.acceptAll,
     val packages: List<String> = emptyList(),
 )
@@ -94,7 +95,10 @@ data class Udp2RawInputConfig(
 )
 
 enum class M2mAccessControlMode {
-    acceptAll, include, exclude
+    acceptAll,
+    include,
+    exclude,
+    proxyOnly,
 }
 
 data class ReplayConfig(

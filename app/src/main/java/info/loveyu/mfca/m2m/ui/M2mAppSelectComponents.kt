@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import info.loveyu.mfca.R
@@ -56,13 +58,13 @@ fun AppIcon(packageName: String, modifier: Modifier = Modifier) {
     }
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         if (icon != null) {
-            Image(bitmap = icon!!, contentDescription = null, modifier = Modifier.size(36.dp))
+            Image(bitmap = icon!!, contentDescription = null, modifier = Modifier.size(30.dp))
         } else {
             Icon(
                 imageVector = Icons.Default.Android,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(24.dp),
             )
         }
     }
@@ -148,17 +150,27 @@ fun AppSelectRow(
     onToggle: (Boolean) -> Unit,
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier =
+            Modifier.fillMaxWidth()
+                .clickable { onToggle(!isSelected) }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
     ) {
-        AppIcon(packageName = app.packageName, modifier = Modifier.size(40.dp))
+        AppIcon(packageName = app.packageName, modifier = Modifier.size(34.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(app.label, style = MaterialTheme.typography.bodyMedium)
             Text(
-                app.packageName,
-                style = MaterialTheme.typography.bodySmall,
+                text = app.label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = app.packageName,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Checkbox(checked = isSelected, onCheckedChange = onToggle)

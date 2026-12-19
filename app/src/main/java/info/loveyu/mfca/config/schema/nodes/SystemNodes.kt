@@ -14,6 +14,17 @@ object NetworkGroupsNode {
     }
 }
 
+object AppMatchProfilesNode {
+    fun ObjectNodeBuilder.appMatchProfiles() {
+        objectNode("appMatchProfiles") {
+            description = "全局 m2m 分应用匹配方案定义（客户端可手动切换全局方案，并可按方案覆盖修改）"
+            any("*") {
+                description = "方案对象：{ mode: acceptAll|include|exclude, packages: [...] }"
+            }
+        }
+    }
+}
+
 object PluginNode {
     fun ObjectNodeBuilder.plugin() {
         objectNode("plugin") {

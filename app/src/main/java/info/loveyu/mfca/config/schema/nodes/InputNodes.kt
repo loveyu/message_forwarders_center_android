@@ -118,12 +118,15 @@ object InputNodes {
                     description = "Skip TLS certificate verification for config download"
                     default = false
                 }
+                string("appMatchProfile") {
+                    description = "Optional binding to a global appMatchProfiles entry; omit to follow the global selection"
+                }
                 enum("accessControlMode", listOf("acceptAll", "include", "exclude")) {
-                    description = "App access control mode for this m2m profile"
+                    description = "Deprecated fallback app access control mode when appMatchProfiles is not configured"
                     default = "acceptAll"
                 }
                 stringList("packages") {
-                    description = "Package names for include/exclude access control"
+                    description = "Deprecated fallback package names when appMatchProfiles is not configured"
                 }
                 string("when") { description = "Enable condition" }
                 string("deny") { description = "Disable condition" }

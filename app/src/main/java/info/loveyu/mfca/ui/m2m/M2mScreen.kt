@@ -5,19 +5,21 @@ package info.loveyu.mfca.ui.m2m
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -57,6 +59,8 @@ fun M2mScreen(contentPadding: PaddingValues) {
     var showGlobalPortSheet by remember { mutableStateOf(false) }
     var globalPortText by remember { mutableStateOf(M2mManager.getGlobalLocalPort()?.toString() ?: "") }
     var globalPortError by remember { mutableStateOf(false) }
+    var showCandidatesSheet by remember { mutableStateOf(false) }
+    var showAppMatchProfileSheet by remember { mutableStateOf(false) }
     var showHiddenSheet by remember { mutableStateOf(false) }
     var batchSheetTitle by remember { mutableStateOf<String?>(null) }
     var batchWorking by remember { mutableStateOf(false) }
@@ -136,6 +140,9 @@ fun M2mScreen(contentPadding: PaddingValues) {
                     globalPortError = false
                     showGlobalPortSheet = true
                 },
+                onOpenAppMatchProfileSheet = {
+                    showAppMatchProfileSheet = true
+                },
                 onBatchDownloadAll = {
                     batchSheetTitle = "批量下载全部配置"
                     batchWorking = true
@@ -169,82 +176,53 @@ fun M2mScreen(contentPadding: PaddingValues) {
             )
         }
 
-        if (uiState.runtimeStatus == M2mRuntimeStatus.running) {
-            item {
-                M2mTrafficCard(trafficStats = trafficStats)
-            }
-        }
-
-        if (visibleCandidates.isNotEmpty()) {
-            item(key = "header_matched") {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
+        if (uiState.hasVpnConfig) {
+            item(key = "candidate_switch_entry") {
+                val activeName = uiState.runningCandidateName ?: uiState.activeCandidateName ?: "未选择"
+                val subtitle =
+                    buildString {
+                        append("当前：$activeName · 可用 ${visibleCandidates.size} 项")
+                        if (hiddenCandidates.isNotEmpty()) {
+                            append(" · 已隐藏 ${hiddenCandidates.size} 项")
+                        }
+                    }
+                ElevatedCard(
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { showCandidatesSheet = true },
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        Text(
-                            text = "当前环境可用",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            text = "${visibleCandidates.size} 项",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "配置切换",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "打开配置切换",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-            items(visibleCandidates, key = { it.config.name }) { candidate ->
-                M2mCandidateCard(
-                    candidate = candidate,
-                    uiState = uiState,
-                    isWorking = workingConfigCandidateName == candidate.config.name,
-                    actionError =
-                        if (configActionErrorCandidateName == candidate.config.name) {
-                            configActionError
-                        } else {
-                            null
-                        },
-                    onDownloadConfig = { handleDownloadConfig(candidate.config.name) },
-                    onDeleteConfig = { handleDeleteConfig(candidate.config.name) },
-                )
-            }
-        } else if (uiState.hasVpnConfig) {
-            item(key = "empty_matched") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "当前网络环境没有匹配的配置",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    )
-                }
-            }
         }
 
-        if (hiddenCandidates.isNotEmpty()) {
-            item(key = "hidden_hint") {
-                androidx.compose.material3.TextButton(
-                    onClick = { showHiddenSheet = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "查看已隐藏的 ${hiddenCandidates.size} 项（不适用当前环境）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        if (uiState.runtimeStatus == M2mRuntimeStatus.running) {
+            item {
+                M2mTrafficCard(trafficStats = trafficStats)
             }
         }
     }
@@ -287,6 +265,28 @@ fun M2mScreen(contentPadding: PaddingValues) {
                 M2mManager.setGlobalLocalPort(port)
                 showGlobalPortSheet = false
             },
+        )
+    }
+
+    if (showAppMatchProfileSheet) {
+        AppMatchProfileSheet(
+            uiState = uiState,
+            onDismiss = { showAppMatchProfileSheet = false },
+        )
+    }
+
+    if (showCandidatesSheet) {
+        CandidatesSwitchSheet(
+            uiState = uiState,
+            visibleCandidates = visibleCandidates,
+            hiddenCount = hiddenCandidates.size,
+            workingCandidateName = workingConfigCandidateName,
+            configActionError = configActionError,
+            configActionErrorCandidateName = configActionErrorCandidateName,
+            onDownloadConfig = ::handleDownloadConfig,
+            onDeleteConfig = ::handleDeleteConfig,
+            onOpenHidden = { showHiddenSheet = true },
+            onDismiss = { showCandidatesSheet = false },
         )
     }
 

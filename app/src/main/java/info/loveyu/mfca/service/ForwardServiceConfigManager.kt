@@ -113,7 +113,13 @@ internal class ForwardServiceConfigManager(
         ForwardService.currentConfig = config
         legacyMode = false
         info.loveyu.mfca.util.network.NetworkConditionChecker.setNetworkGroups(config.networkGroups)
-        M2mManager.initialize(service, config.inputs.m2m, config.plugin.m2mCore, config.plugin.downloadProxy)
+        M2mManager.initialize(
+            service,
+            config.inputs.m2m,
+            config.plugin.m2mCore,
+            config.plugin.downloadProxy,
+            config.appMatchProfiles,
+        )
 
         try {
             LogManager.logDebug("CONFIG", "Initializing links...")

@@ -15,11 +15,16 @@ class M2mAppSelectActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_CANDIDATE_NAME = "candidate_name"
+        private const val EXTRA_PROFILE_NAME = "profile_name"
         private const val EXTRA_GLOBAL_EXCLUDE = "global_exclude"
 
         fun intent(context: Context, candidateName: String): Intent =
             Intent(context, M2mAppSelectActivity::class.java)
                 .putExtra(EXTRA_CANDIDATE_NAME, candidateName)
+
+        fun profileIntent(context: Context, profileName: String): Intent =
+            Intent(context, M2mAppSelectActivity::class.java)
+                .putExtra(EXTRA_PROFILE_NAME, profileName)
 
         fun globalExcludeIntent(context: Context): Intent =
             Intent(context, M2mAppSelectActivity::class.java).putExtra(EXTRA_GLOBAL_EXCLUDE, true)
@@ -42,6 +47,31 @@ class M2mAppSelectActivity : ComponentActivity() {
                         subtitle = getString(R.string.vpn_global_exclude_packages_desc),
                         onSave = { _, packages ->
                             M2mManager.setGlobalExcludePackages(packages)
+                            finish()
+                        },
+                        onBack = { finish() },
+                    )
+                }
+            }
+            return
+        }
+
+        val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)?.takeIf { it.isNotBlank() }
+        if (profileName != null) {
+            val profile =
+                M2mManager.state.value.appMatchProfiles.firstOrNull { it.name == profileName }
+            val initialMode = profile?.mode ?: M2mAccessControlMode.acceptAll
+            val initialPackages = profile?.packages ?: emptyList()
+            setContent {
+                MfcaTheme {
+                    AppPackageSelectScreen(
+                        title = "方案：$profileName",
+                        initialMode = initialMode,
+                        initialPackages = initialPackages,
+                        showModeSelector = true,
+                        subtitle = "保存后将在本地覆盖 YAML 定义，重启 m2m 生效",
+                        onSave = { mode, packages ->
+                            M2mManager.updateAppMatchProfile(profileName, mode, packages)
                             finish()
                         },
                         onBack = { finish() },

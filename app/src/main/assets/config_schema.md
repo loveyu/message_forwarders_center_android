@@ -4,6 +4,7 @@
 |------|------|:----:|--------|------|
 | `version` | string |  | `` | Config version identifier |
 | `networkGroups` | object |  |  | WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wifiGroup=... 复用） |
+| `appMatchProfiles` | object |  |  | 全局 m2m 分应用匹配方案定义（客户端可手动切换全局方案，并可按方案覆盖修改） |
 | `plugin` | object |  |  | 插件下载配置 |
 | `scheduler` | object |  |  | Unified scheduler configuration |
 | `geo` | object |  |  | Global geo data file download URLs |
@@ -26,6 +27,17 @@ WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wi
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `*` | any |  |  | 分组对象：{ ssid: [...], bssid: [...] } |
+
+## `appMatchProfiles`
+
+全局 m2m 分应用匹配方案定义（客户端可手动切换全局方案，并可按方案覆盖修改）
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | 方案对象：{ mode: acceptAll\|include\|exclude, packages: [...] } |
 
 ## `plugin`
 
@@ -330,8 +342,9 @@ m2m inputs backed by a remote m2m config and a m2m JNI plugin
 | `enabled` | boolean |  | `true` | Whether this m2m candidate is enabled by default |
 | `priority` | int |  | `0` | Auto-switch priority (higher value wins; ties keep config order) |
 | `insecure` | boolean |  | `false` | Skip TLS certificate verification for config download |
-| `accessControlMode` | enum |  | `acceptAll` | App access control mode for this m2m profile `acceptAll` / `include` / `exclude` |
-| `packages` | list[string] |  |  | Package names for include/exclude access control |
+| `appMatchProfile` | string |  |  | Optional binding to a global appMatchProfiles entry; omit to follow the global selection |
+| `accessControlMode` | enum |  | `acceptAll` | Deprecated fallback app access control mode when appMatchProfiles is not configured `acceptAll` / `include` / `exclude` |
+| `packages` | list[string] |  |  | Deprecated fallback package names when appMatchProfiles is not configured |
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
 

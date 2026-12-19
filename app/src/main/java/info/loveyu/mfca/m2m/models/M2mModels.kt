@@ -57,10 +57,22 @@ data class M2mConfigCacheState(
     val filePath: String? = null,
 )
 
+data class M2mAppMatchProfileState(
+    val name: String,
+    val mode: M2mAccessControlMode,
+    val packages: List<String>,
+    val isOverridden: Boolean = false,
+    val isSelected: Boolean = false,
+    val isEditable: Boolean = true,
+    val isCustomOnly: Boolean = false,
+)
+
 data class M2mCandidateState(
     val config: M2mInputConfig,
     val effectiveAccessControlMode: M2mAccessControlMode,
     val effectivePackages: List<String>,
+    val boundAppMatchProfileName: String? = null,
+    val effectiveAppMatchProfileName: String? = null,
     val coreState: M2mCoreState,
     val configCacheState: M2mConfigCacheState,
     val isAvailable: Boolean,
@@ -118,6 +130,14 @@ data class M2mUiState(
     val statusMessage: String = "",
     val activeCandidateName: String? = null,
     val runningCandidateName: String? = null,
+    val activeRuleMode: M2mRuleMode? = null,
+    val activeLogLevel: M2mLogLevel? = null,
+    val activeAccessControlMode: M2mAccessControlMode? = null,
+    val activeAccessControlPackageCount: Int = 0,
+    val activeAppMatchProfileName: String? = null,
+    val activeAppMatchProfileBound: Boolean = false,
+    val selectedAppMatchProfileName: String? = null,
+    val appMatchProfiles: List<M2mAppMatchProfileState> = emptyList(),
     val isRuntimeOutOfSync: Boolean = false,
     val needsRestart: Boolean = false,
     val restartReason: String? = null,

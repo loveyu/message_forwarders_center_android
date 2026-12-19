@@ -44,6 +44,10 @@ internal object MfcaM2mTunHelper {
 
         val globalExcluded = (M2mManager.getGlobalExcludePackages() + service.packageName).distinct()
         when (accessControl) {
+            M2mAccessControlMode.proxyOnly -> {
+                LogManager.logWarn("VPN", "TUN establish skipped/called unexpectedly in proxyOnly mode")
+                return null
+            }
             M2mAccessControlMode.acceptAll -> {
                 LogManager.logDebug("VPN", "TUN: acceptAll mode, disallowing ${globalExcluded.size} global apps: $globalExcluded")
                 globalExcluded.forEach { pkg ->

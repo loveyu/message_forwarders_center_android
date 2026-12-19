@@ -95,6 +95,7 @@ internal object InputConfigParser {
                     enabled = map["enabled"] as? Boolean ?: true,
                     priority = (map["priority"] as? Number)?.toInt() ?: 0,
                     insecure = map["insecure"] as? Boolean ?: false,
+                    appMatchProfile = (map["appMatchProfile"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                     accessControlMode = parseM2mAccessControlMode(map["accessControlMode"] as? String),
                     packages = parseStringOrList(map["packages"]),
                 )
@@ -122,6 +123,7 @@ internal object InputConfigParser {
         return when (mode?.lowercase()) {
             "include" -> M2mAccessControlMode.include
             "exclude" -> M2mAccessControlMode.exclude
+            "proxyonly" -> M2mAccessControlMode.proxyOnly
             else -> M2mAccessControlMode.acceptAll
         }
     }

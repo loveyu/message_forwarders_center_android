@@ -77,15 +77,20 @@ class M2mCandidateSettingsActivity : ComponentActivity() {
             MfcaTheme {
                 val uiState by M2mManager.state.collectAsState()
                 val candidateState = uiState.candidates.firstOrNull { it.config.name == candidateName }
+                val profileNames = remember(uiState.appMatchProfiles) { uiState.appMatchProfiles.map { it.name } }
+                val initialBindingOverride = remember { M2mManager.getCandidateAppMatchProfileOverride(candidateName) }
                 VpnCandidateSettingsScreen(
                     candidateName = candidateName,
                     candidateState = candidateState,
+                    availableAppMatchProfiles = profileNames,
+                    initialAppMatchProfileOverride = initialBindingOverride,
                     initialRuleMode = store.getRuleMode(candidateName),
                     initialLogLevel = store.getLogLevel(candidateName),
                     initialUdpRelay = store.getUdpRelay(candidateName),
                     initialIpv6 = store.getIpv6(candidateName),
                     initialDnsHijack = store.getDnsHijack(candidateName),
-                    onSave = { ruleMode, logLevel, udpRelay, ipv6, dnsHijack ->
+                    onSave = { appMatchProfileOverride, ruleMode, logLevel, udpRelay, ipv6, dnsHijack ->
+                        M2mManager.setCandidateAppMatchProfileOverride(candidateName, appMatchProfileOverride)
                         M2mManager.setOverrideRuleMode(candidateName, ruleMode)
                         M2mManager.setOverrideLogLevel(candidateName, logLevel)
                         M2mManager.setUdpRelay(candidateName, udpRelay)
@@ -105,14 +110,17 @@ class M2mCandidateSettingsActivity : ComponentActivity() {
 private fun VpnCandidateSettingsScreen(
     candidateName: String,
     candidateState: M2mCandidateState?,
+    availableAppMatchProfiles: List<String>,
+    initialAppMatchProfileOverride: String?,
     initialRuleMode: M2mRuleMode?,
     initialLogLevel: M2mLogLevel?,
     initialUdpRelay: Boolean,
     initialIpv6: Boolean,
     initialDnsHijack: Boolean,
-    onSave: (M2mRuleMode?, M2mLogLevel?, Boolean, Boolean, Boolean) -> Unit,
+    onSave: (String?, M2mRuleMode?, M2mLogLevel?, Boolean, Boolean, Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
+    var appMatchProfileOverride by remember { mutableStateOf(initialAppMatchProfileOverride) }
     var ruleMode by remember { mutableStateOf(initialRuleMode) }
     var logLevel by remember { mutableStateOf(initialLogLevel) }
     var udpRelay by remember { mutableStateOf(initialUdpRelay) }
@@ -120,7 +128,7 @@ private fun VpnCandidateSettingsScreen(
     var dnsHijack by remember { mutableStateOf(initialDnsHijack) }
 
     fun saveAndFinish() {
-        onSave(ruleMode, logLevel, udpRelay, ipv6, dnsHijack)
+        onSave(appMatchProfileOverride, ruleMode, logLevel, udpRelay, ipv6, dnsHijack)
     }
 
     Scaffold(
@@ -156,6 +164,27 @@ private fun VpnCandidateSettingsScreen(
                 text = stringResource(R.string.vpn_settings_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // 分应用匹配绑定下拉（null=跟随YAML，""=强制跟随全局，其他=强制绑定方案）
+            val bindingSelectedLabel =
+                when (appMatchProfileOverride) {
+                    null -> null
+                    "" -> "跟随全局"
+                    else -> appMatchProfileOverride
+                }
+            OverrideDropdown(
+                label = "分应用匹配方案绑定",
+                selected = bindingSelectedLabel,
+                options = listOf("跟随全局") + availableAppMatchProfiles,
+                onSelect = { selected ->
+                    appMatchProfileOverride =
+                        when (selected) {
+                            null -> null
+                            "跟随全局" -> ""
+                            else -> selected
+                        }
+                },
             )
 
             // Rule mode dropdown

@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import info.loveyu.mfca.config.ConfigLoadException
 import info.loveyu.mfca.config.ConfigLoader
+import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.schema.AppConfigSchema
 import info.loveyu.mfca.config.schema.SchemaError
@@ -372,8 +373,9 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 )
             }
         }
-        // 未授予系统 VPN 权限时直接返回 409，避免前台服务静默失败
-        if (VpnService.prepare(context) != null) {
+        // 非纯代理模式下未授予系统 VPN 权限时直接返回 409，避免前台服务静默失败
+        val isProxyOnly = M2mManager.state.value.activeAccessControlMode == M2mAccessControlMode.proxyOnly
+        if (!isProxyOnly && VpnService.prepare(context) != null) {
             return ApiResult.error(
                 Status.CONFLICT,
                 "尚未授予系统 VPN 权限，请先在手机 App 内手动开启一次并允许授权",

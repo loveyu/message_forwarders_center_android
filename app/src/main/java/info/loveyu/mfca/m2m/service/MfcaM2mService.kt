@@ -9,6 +9,7 @@ import android.net.VpnService
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
+import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
 import info.loveyu.mfca.m2m.core.M2mCoreManager
 import info.loveyu.mfca.m2m.core.M2mManager
@@ -357,6 +358,19 @@ class MfcaM2mService : VpnService() {
         }
 
         setPendingLogLevel(artifacts.apiPort, artifacts.apiSecret, artifacts.logLevel)
+
+        // 纯代理模式：不建立 Android VPN TUN，也不启动 bridge，仅运行 m2m 核心提供本地代理服务
+        if (selected.effectiveAccessControlMode == M2mAccessControlMode.proxyOnly) {
+            M2mManager.onTunDestroyed()
+            M2mManager.onApiReady(artifacts.apiPort, artifacts.apiSecret, serviceScope)
+            retryHandler.cancelPendingRetry("proxy-only runtime started")
+            retryHandler.retryAttempts = 0
+            val message = "m2m 纯代理运行中: ${runningCore.candidateName} (127.0.0.1:${artifacts.localProxyPort})"
+            M2mManager.markRunning(runningCore.candidateName, message)
+            MfcaM2mNotificationHelper.updateNotification(this)
+            LogManager.logInfo("VPN", "Proxy-only m2m runtime started for ${runningCore.candidateName} on 127.0.0.1:${artifacts.localProxyPort}")
+            return
+        }
 
         val ifacesBefore = MfcaM2mTunHelper.snapshotInterfaceNames()
         val tun = MfcaM2mTunHelper.establish(this, selected, artifacts) ?: run {

@@ -90,14 +90,14 @@ fun M2mTrafficCard(trafficStats: M2mTrafficStats?) {
 }
 
 fun runtimeStatusLabel(status: M2mRuntimeStatus): String = when (status) {
-    M2mRuntimeStatus.disabled -> "Disabled"
-    M2mRuntimeStatus.idle -> "Idle"
-    M2mRuntimeStatus.preparing -> "Preparing"
-    M2mRuntimeStatus.prepared -> "Prepared"
-    M2mRuntimeStatus.starting -> "Starting"
-    M2mRuntimeStatus.running -> "Running"
-    M2mRuntimeStatus.stopping -> "Stopping"
-    M2mRuntimeStatus.error -> "Error"
+    M2mRuntimeStatus.disabled -> "已关闭"
+    M2mRuntimeStatus.idle -> "待启动"
+    M2mRuntimeStatus.preparing -> "准备中"
+    M2mRuntimeStatus.prepared -> "已就绪"
+    M2mRuntimeStatus.starting -> "启动中"
+    M2mRuntimeStatus.running -> "运行中"
+    M2mRuntimeStatus.stopping -> "停止中"
+    M2mRuntimeStatus.error -> "异常"
 }
 
 fun formatSpeed(bytesPerSec: Long): String {

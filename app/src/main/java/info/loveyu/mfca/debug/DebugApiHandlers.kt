@@ -243,6 +243,8 @@ internal class DebugApiHandlers(private val context: Context) {
                         put("availabilityReason", c.availabilityReason ?: JSONObject.NULL)
                         put("accessControlMode", c.effectiveAccessControlMode.name)
                         put("packageCount", c.effectivePackages.size)
+                        put("boundAppMatchProfile", c.boundAppMatchProfileName ?: JSONObject.NULL)
+                        put("effectiveAppMatchProfile", c.effectiveAppMatchProfileName ?: JSONObject.NULL)
                         put("coreReady", c.coreState.isReady)
                         put("coreVersion", c.coreState.pluginVersion ?: JSONObject.NULL)
                         put("configCached", c.configCacheState.isCached)
@@ -261,6 +263,30 @@ internal class DebugApiHandlers(private val context: Context) {
                 put("statusMessage", state.statusMessage)
                 put("activeCandidateName", state.activeCandidateName ?: JSONObject.NULL)
                 put("runningCandidateName", state.runningCandidateName ?: JSONObject.NULL)
+                put("activeRuleMode", state.activeRuleMode?.name ?: JSONObject.NULL)
+                put("activeLogLevel", state.activeLogLevel?.name ?: JSONObject.NULL)
+                put("activeAccessControlMode", state.activeAccessControlMode?.name ?: JSONObject.NULL)
+                put("activeAccessControlPackageCount", state.activeAccessControlPackageCount)
+                put("activeAppMatchProfileName", state.activeAppMatchProfileName ?: JSONObject.NULL)
+                put("activeAppMatchProfileBound", state.activeAppMatchProfileBound)
+                put("selectedAppMatchProfileName", state.selectedAppMatchProfileName ?: JSONObject.NULL)
+                put(
+                    "appMatchProfiles",
+                    JSONArray().apply {
+                        state.appMatchProfiles.forEach { p ->
+                            put(
+                                JSONObject().apply {
+                                    put("name", p.name)
+                                    put("mode", p.mode.name)
+                                    put("packageCount", p.packages.size)
+                                    put("overridden", p.isOverridden)
+                                    put("selected", p.isSelected)
+                                },
+                            )
+                        }
+                    },
+                )
+                put("appLogLevel", LogManager.getLogLevel().name)
                 put("isRuntimeOutOfSync", state.isRuntimeOutOfSync)
                 put("needsRestart", state.needsRestart)
                 put("restartReason", state.restartReason ?: JSONObject.NULL)

@@ -10,37 +10,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,19 +38,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.R
+import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.M2mSwitchMode
-import info.loveyu.mfca.m2m.models.M2mSwitchRecord
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.service.MfcaM2mService
-import info.loveyu.mfca.m2m.ui.GeoManageActivity
-import info.loveyu.mfca.m2m.ui.M2mAppSelectActivity
-import info.loveyu.mfca.m2m.ui.M2mLogActivity
-import info.loveyu.mfca.m2m.ui.M2mProvidersActivity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,13 +58,15 @@ fun M2mRuntimeCard(
     onCoreActionErrorChange: (String?) -> Unit,
     onOpenDownloadProxySheet: () -> Unit,
     onOpenGlobalPortSheet: () -> Unit,
+    onOpenAppMatchProfileSheet: () -> Unit,
     onBatchDownloadAll: () -> Unit,
     onBatchValidateAll: () -> Unit,
     onBatchTestAll: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var showHistorySheet by remember { mutableStateOf(false) }
+    var showRuleModeSheet by remember { mutableStateOf(false) }
+    var showLogLevelSheet by remember { mutableStateOf(false) }
     val sdf = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
 
     val statusDotColor =
@@ -130,13 +112,14 @@ fun M2mRuntimeCard(
                         )
                     }
                     Text(
-                        text = buildString {
-                            append(runtimeStatusLabel(uiState.runtimeStatus))
-                            if (uiState.currentNetworkSummary.isNotBlank()) {
-                                append(" · ")
-                                append(uiState.currentNetworkSummary)
-                            }
-                        },
+                        text =
+                            buildString {
+                                append(runtimeStatusLabel(uiState.runtimeStatus))
+                                if (uiState.currentNetworkSummary.isNotBlank()) {
+                                    append(" · ")
+                                    append(uiState.currentNetworkSummary)
+                                }
+                            },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -145,7 +128,8 @@ fun M2mRuntimeCard(
                     checked = uiState.isEnabled,
                     onCheckedChange = { enabled ->
                         if (enabled) {
-                            val prepareIntent = VpnService.prepare(context)
+                            val isProxyOnly = uiState.activeAccessControlMode == M2mAccessControlMode.proxyOnly
+                            val prepareIntent = if (isProxyOnly) null else VpnService.prepare(context)
                             if (prepareIntent != null) {
                                 vpnPermissionLauncher.launch(prepareIntent)
                             } else {
@@ -166,54 +150,82 @@ fun M2mRuntimeCard(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // ── 切换模式指示条 ──
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                FilterChip(
-                    selected = uiState.switchMode == M2mSwitchMode.auto,
-                    onClick = {
-                        if (uiState.switchMode == M2mSwitchMode.manual) {
-                            M2mManager.switchToAutoMode()
-                            if (uiState.isEnabled) {
-                                MfcaM2mService.sync(context)
-                            }
-                        }
-                    },
-                    label = { Text("自动规则", style = MaterialTheme.typography.labelMedium) },
+            // ── 核心状态概览：规则模式 / 切换模式 / 分应用匹配 / m2m 日志等级 ──
+            val ruleModeText = formatRuleModeLabel(uiState.activeRuleMode)
+            val switchModeText =
+                if (uiState.switchMode == M2mSwitchMode.manual) "手动临时" else "自动规则"
+            val accessModeText =
+                formatAccessControlLabel(
+                    uiState.activeAccessControlMode,
+                    uiState.activeAccessControlPackageCount,
                 )
-                FilterChip(
-                    selected = uiState.switchMode == M2mSwitchMode.manual,
-                    onClick = { /* 需在命中候选中点击「临时使用」进入手动模式 */ },
-                    enabled = uiState.switchMode == M2mSwitchMode.manual,
-                    label = {
-                        Text(
-                            text =
-                                if (uiState.switchMode == M2mSwitchMode.manual) {
-                                    "当前网络临时: ${uiState.manualCandidateName ?: "-"}"
-                                } else {
-                                    "手动（切网恢复）"
-                                },
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    },
-                )
+            val m2mLogLevelText = formatM2mLogLevelLabel(uiState.activeLogLevel)
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    StatusMetricCell(
+                        label = "分应用匹配",
+                        value = uiState.activeAppMatchProfileName ?: accessModeText,
+                        subValue =
+                            buildString {
+                                append(accessModeText)
+                                if (uiState.activeAppMatchProfileBound) {
+                                    append(" · 绑定")
+                                }
+                            },
+                        onClick = onOpenAppMatchProfileSheet,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusMetricCell(
+                        label = "规则模式",
+                        value = ruleModeText,
+                        subValue = "点击切换",
+                        onClick = { showRuleModeSheet = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    StatusMetricCell(
+                        label = "切换模式",
+                        value = switchModeText,
+                        subValue =
+                            if (uiState.switchMode == M2mSwitchMode.manual) "点击恢复自动" else "按优先级自动匹配",
+                        highlight = uiState.switchMode == M2mSwitchMode.manual,
+                        onClick =
+                            if (uiState.switchMode == M2mSwitchMode.manual) {
+                                {
+                                    M2mManager.switchToAutoMode()
+                                    if (uiState.isEnabled) {
+                                        MfcaM2mService.sync(context)
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusMetricCell(
+                        label = "日志等级",
+                        value = m2mLogLevelText,
+                        subValue = "点击切换",
+                        onClick = { showLogLevelSheet = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
             // ── 提示条：核心缺失 / 防抖等待 / 不同步 ──
             if (uiState.hasVpnConfig && !uiState.coreState.isReady) {
-                NoticeBanner(
-                    text = stringResource(R.string.vpn_core_unavailable),
-                    isError = true,
-                )
+                NoticeBanner(text = stringResource(R.string.vpn_core_unavailable), isError = true)
             }
             uiState.pendingSwitchCandidateName?.let { pendingName ->
-                NoticeBanner(
-                    text = "网络稳定中（5s 防抖），即将切换至 $pendingName",
-                    isError = false,
-                )
+                NoticeBanner(text = "网络稳定中（5s 防抖），即将切换至 $pendingName", isError = false)
             }
             if (uiState.needsRestart && uiState.pendingSwitchCandidateName == null) {
                 Surface(
@@ -232,7 +244,7 @@ fun M2mRuntimeCard(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f),
                         )
-                        androidx.compose.material3.TextButton(
+                        TextButton(
                             enabled = !uiState.isBusy && uiState.activeCandidateName != null,
                             onClick = {
                                 ContextCompat.startForegroundService(
@@ -265,24 +277,18 @@ fun M2mRuntimeCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().clickable { showHistorySheet = true },
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = uiState.lastSwitchReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        uiState.lastSwitchAtMs?.let { ms ->
                             Text(
-                                text = uiState.lastSwitchReason,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                text = "${sdf.format(Date(ms))} · 点击查看切换记录 (${uiState.switchHistory.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            uiState.lastSwitchAtMs?.let { ms ->
-                                Text(
-                                    text = "${sdf.format(Date(ms))} · 点击查看切换记录 (${uiState.switchHistory.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                         }
                     }
                 }
@@ -315,155 +321,18 @@ fun M2mRuntimeCard(
 
                 Box(modifier = Modifier.weight(1f))
 
-                var showOverflowMenu by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { showOverflowMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = stringResource(R.string.more_options),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showOverflowMenu,
-                        onDismissRequest = { showOverflowMenu = false },
-                    ) {
-                        if (uiState.hasVpnConfig && uiState.m2mCoreUrl.isNotBlank()) {
-                            DropdownMenuItem(
-                                text = {
-                                    if (coreActionWorking) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else {
-                                        Text(
-                                            stringResource(
-                                                if (uiState.coreState.isReady) R.string.vpn_core_redownload
-                                                else R.string.vpn_core_download,
-                                            ),
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onCoreActionWorkingChange(true)
-                                    onCoreActionErrorChange(null)
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.IO) {
-                                            M2mManager.downloadCorePlugin(context)
-                                        }
-                                        result.onFailure { e ->
-                                            onCoreActionErrorChange(e.message ?: e.toString())
-                                        }
-                                        M2mManager.refresh()
-                                        onCoreActionWorkingChange(false)
-                                    }
-                                },
-                                enabled = !coreActionWorking && !uiState.isBusy,
-                            )
-                        }
-                        if (uiState.hasVpnConfig && uiState.coreState.isReady) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.vpn_core_delete)) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onCoreActionWorkingChange(true)
-                                    onCoreActionErrorChange(null)
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.IO) {
-                                            M2mManager.deleteCorePlugin(context)
-                                        }
-                                        result.onFailure { e ->
-                                            onCoreActionErrorChange(e.message ?: e.toString())
-                                        }
-                                        M2mManager.refresh()
-                                        onCoreActionWorkingChange(false)
-                                    }
-                                },
-                                enabled = !coreActionWorking && !uiState.isBusy,
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("切换记录") },
-                            onClick = {
-                                showOverflowMenu = false
-                                showHistorySheet = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.vpn_view_log)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                context.startActivity(M2mLogActivity.intent(context))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.geo_manage_menu)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                context.startActivity(
-                                    android.content.Intent(context, GeoManageActivity::class.java),
-                                )
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.providers_manage_menu)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                context.startActivity(
-                                    android.content.Intent(context, M2mProvidersActivity::class.java),
-                                )
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.vpn_download_proxy)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenDownloadProxySheet()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("全局本地端口") },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenGlobalPortSheet()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("批量下载全部配置") },
-                            onClick = {
-                                showOverflowMenu = false
-                                onBatchDownloadAll()
-                            },
-                            enabled = uiState.hasVpnConfig && !uiState.isBusy,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("批量校验全部配置") },
-                            onClick = {
-                                showOverflowMenu = false
-                                onBatchValidateAll()
-                            },
-                            enabled = uiState.hasVpnConfig,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("批量测试全部 URL") },
-                            onClick = {
-                                showOverflowMenu = false
-                                onBatchTestAll()
-                            },
-                            enabled = uiState.hasVpnConfig,
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.vpn_global_exclude_packages)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                context.startActivity(
-                                    M2mAppSelectActivity.globalExcludeIntent(context),
-                                )
-                            },
-                        )
-                    }
-                }
+                M2mRuntimeOverflowMenu(
+                    uiState = uiState,
+                    coreActionWorking = coreActionWorking,
+                    onCoreActionWorkingChange = onCoreActionWorkingChange,
+                    onCoreActionErrorChange = onCoreActionErrorChange,
+                    onShowHistorySheet = { showHistorySheet = true },
+                    onOpenDownloadProxySheet = onOpenDownloadProxySheet,
+                    onOpenGlobalPortSheet = onOpenGlobalPortSheet,
+                    onBatchDownloadAll = onBatchDownloadAll,
+                    onBatchValidateAll = onBatchValidateAll,
+                    onBatchTestAll = onBatchTestAll,
+                )
             }
         }
     }
@@ -474,96 +343,18 @@ fun M2mRuntimeCard(
             onDismiss = { showHistorySheet = false },
         )
     }
-}
 
-@Composable
-private fun NoticeBanner(text: String, isError: Boolean) {
-    Surface(
-        color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+    if (showRuleModeSheet) {
+        M2mRuleModeSheet(
+            uiState = uiState,
+            onDismiss = { showRuleModeSheet = false },
         )
     }
-}
 
-@Composable
-private fun SwitchHistoryBottomSheet(
-    records: List<M2mSwitchRecord>,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val formatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
-    val formatTime: (Long) -> String = remember(formatter) {
-        { ts: Long -> synchronized(formatter) { formatter.format(Date(ts)) } }
-    }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = "最近切换记录", style = MaterialTheme.typography.titleMedium)
-            if (records.isEmpty()) {
-                Text(
-                    text = "暂无切换记录",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(
-                        items = records,
-                        key = { "${it.timestampMs}_${it.fromCandidate}_${it.toCandidate}_${it.mode.name}" },
-                    ) { item ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = "${item.fromCandidate ?: "无"} → ${item.toCandidate ?: "无"}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = if (item.mode == M2mSwitchMode.manual) "手动" else "自动",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (item.mode == M2mSwitchMode.manual) {
-                                            MaterialTheme.colorScheme.tertiary
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                    )
-                                }
-                                Text(
-                                    text = item.reason,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "${formatTime(item.timestampMs)} · ${item.networkSummary}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if (showLogLevelSheet) {
+        M2mLogLevelSheet(
+            uiState = uiState,
+            onDismiss = { showLogLevelSheet = false },
+        )
     }
 }

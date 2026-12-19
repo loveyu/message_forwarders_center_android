@@ -1,11 +1,13 @@
 package info.loveyu.mfca.m2m.core
 
 import android.content.Context
+import info.loveyu.mfca.config.models.AppMatchProfileConfig
 import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.M2mInputConfig
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.config.M2mProfileManager
 import info.loveyu.mfca.m2m.config.M2mProviderClient
+import info.loveyu.mfca.m2m.models.M2mAppMatchProfileState
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
 import info.loveyu.mfca.m2m.models.M2mLogLevel
@@ -48,6 +50,7 @@ object M2mManager {
     @Volatile private var appContext: Context? = null
     @Volatile private var store: M2mStateStore? = null
     @Volatile private var configs: List<M2mInputConfig> = emptyList()
+    @Volatile private var appMatchProfiles: Map<String, AppMatchProfileConfig> = emptyMap()
     @Volatile private var m2mCoreUrl: String? = null
     @Volatile private var configDownloadProxy: String? = null
 
@@ -74,15 +77,22 @@ object M2mManager {
         return override ?: configDownloadProxy
     }
 
-    fun initialize(context: Context, vpnConfigs: List<M2mInputConfig>, pluginUrl: String? = null, downloadProxy: String? = null) {
+    fun initialize(
+        context: Context,
+        vpnConfigs: List<M2mInputConfig>,
+        pluginUrl: String? = null,
+        downloadProxy: String? = null,
+        globalAppMatchProfiles: Map<String, AppMatchProfileConfig> = emptyMap(),
+    ) {
         appContext = context.applicationContext
         store = M2mStateStore(context.applicationContext)
         configs = vpnConfigs
+        appMatchProfiles = globalAppMatchProfiles
         m2mCoreUrl = pluginUrl
         configDownloadProxy = downloadProxy
         LogManager.logInfo(
             "VPN",
-            "M2mManager initialized: ${vpnConfigs.size} configs, pluginUrl=${pluginUrl?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}, downloadProxy=${downloadProxy?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}"
+            "M2mManager initialized: ${vpnConfigs.size} configs, ${globalAppMatchProfiles.size} appMatchProfiles, pluginUrl=${pluginUrl?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}, downloadProxy=${downloadProxy?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}"
         )
         rebuildState()
     }
@@ -91,6 +101,7 @@ object M2mManager {
         val prevCount = configs.size
         synchronized(stateLock) {
             configs = emptyList()
+            appMatchProfiles = emptyMap()
             m2mCoreUrl = null
             pendingRestartReason = null
             lastPrefetchCandidateName = null
@@ -278,6 +289,142 @@ object M2mManager {
         rebuildState()
     }
 
+    private val builtInLockedProfiles = setOf("global", "proxyOnly")
+
+    private val defaultAppMatchProfiles: Map<String, AppMatchProfileConfig> =
+        linkedMapOf(
+            "global" to AppMatchProfileConfig(mode = M2mAccessControlMode.acceptAll, packages = emptyList()),
+            "proxyOnly" to AppMatchProfileConfig(mode = M2mAccessControlMode.proxyOnly, packages = emptyList()),
+        )
+
+    private fun effectiveAppMatchProfileDefs(): Map<String, AppMatchProfileConfig> {
+        val base = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
+        val customNames = store?.getCustomAppMatchProfileNames().orEmpty()
+        if (customNames.isEmpty()) return base
+        val merged = LinkedHashMap(base)
+        customNames.forEach { name ->
+            if (name !in builtInLockedProfiles && !merged.containsKey(name)) {
+                merged[name] = AppMatchProfileConfig(mode = M2mAccessControlMode.include, packages = emptyList())
+            }
+        }
+        return merged
+    }
+
+    fun createAppMatchProfile(
+        profileName: String,
+        mode: M2mAccessControlMode = M2mAccessControlMode.include,
+        packages: List<String> = emptyList(),
+    ): Result<Unit> {
+        val trimmed = profileName.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("方案名称不能为空"))
+        }
+        if (trimmed in builtInLockedProfiles) {
+            return Result.failure(IllegalArgumentException("不能覆盖内置方案 $trimmed"))
+        }
+        val stateStore = store ?: return Result.failure(IllegalStateException("M2mManager 尚未初始化"))
+        val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
+        if (!baseDefs.containsKey(trimmed)) {
+            stateStore.addCustomAppMatchProfileName(trimmed)
+        }
+        stateStore.setAppMatchProfileOverride(trimmed, mode, packages)
+        val running = stateFlow.value.runningCandidateName
+        val runningProfile =
+            running?.let { name ->
+                stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+            }
+        if (running != null && runningProfile == trimmed) {
+            markNeedsRestartIfRunning("分应用方案 $trimmed 已更新，需重启生效")
+        }
+        rebuildState()
+        return Result.success(Unit)
+    }
+
+    fun deleteCustomAppMatchProfile(profileName: String) {
+        val stateStore = store ?: return
+        if (profileName in builtInLockedProfiles) return
+        val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
+        if (baseDefs.containsKey(profileName)) {
+            // YAML 中已定义的方案只允许恢复默认，不删除
+            resetAppMatchProfile(profileName)
+            return
+        }
+        stateStore.removeCustomAppMatchProfileName(profileName)
+        stateStore.clearAppMatchProfileOverride(profileName)
+        if (stateStore.getSelectedAppMatchProfile() == profileName) {
+            stateStore.setSelectedAppMatchProfile(null)
+        }
+        rebuildState()
+    }
+
+    fun selectGlobalAppMatchProfile(profileName: String) {
+        if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
+            LogManager.logWarn("VPN", "Attempted to select unknown appMatchProfile: $profileName")
+            return
+        }
+        val stateStore = store ?: return
+        val prev = stateStore.getSelectedAppMatchProfile()
+        stateStore.setSelectedAppMatchProfile(profileName)
+        if (prev != profileName) {
+            val running = stateFlow.value.runningCandidateName
+            val runningBound =
+                running?.let { name ->
+                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.boundAppMatchProfileName
+                }
+            if (running != null && runningBound == null) {
+                markNeedsRestartIfRunning("全局分应用方案已切换至 $profileName，需重启生效")
+            }
+            rebuildState()
+        }
+    }
+
+    fun updateAppMatchProfile(profileName: String, mode: M2mAccessControlMode, packages: List<String>) {
+        if (profileName in builtInLockedProfiles) {
+            LogManager.logWarn("VPN", "Attempted to modify built-in read-only appMatchProfile: $profileName")
+            return
+        }
+        if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
+            LogManager.logWarn("VPN", "Attempted to update unknown appMatchProfile: $profileName")
+            return
+        }
+        store?.setAppMatchProfileOverride(profileName, mode, packages)
+        val running = stateFlow.value.runningCandidateName
+        val runningProfile =
+            running?.let { name ->
+                stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+            }
+        if (running != null && runningProfile == profileName) {
+            markNeedsRestartIfRunning("分应用方案 $profileName 已修改，需重启生效")
+        }
+        rebuildState()
+    }
+
+    fun resetAppMatchProfile(profileName: String) {
+        store?.clearAppMatchProfileOverride(profileName)
+        val running = stateFlow.value.runningCandidateName
+        val runningProfile =
+            running?.let { name ->
+                stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+            }
+        if (running != null && runningProfile == profileName) {
+            markNeedsRestartIfRunning("分应用方案 $profileName 已恢复 YAML 默认，需重启生效")
+        }
+        rebuildState()
+    }
+
+    fun setCandidateAppMatchProfileOverride(candidateName: String, profileName: String?) {
+        val stateStore = store ?: return
+        val prev = stateStore.getCandidateAppMatchProfileOverride(candidateName)
+        stateStore.setCandidateAppMatchProfileOverride(candidateName, profileName)
+        if (prev != profileName) {
+            markNeedsRestartIfRunning("分应用匹配绑定已修改，需重启生效", targetCandidateName = candidateName)
+            rebuildState()
+        }
+    }
+
+    fun getCandidateAppMatchProfileOverride(candidateName: String): String? =
+        store?.getCandidateAppMatchProfileOverride(candidateName)
+
     fun getGlobalLocalPort(): Int? = store?.getGlobalLocalPort()
 
     fun setGlobalLocalPort(port: Int?) {
@@ -412,154 +559,26 @@ object M2mManager {
 
     /** 批量下载配置（有界并发，内部复用 YAML 合法性预检与原子写入）。 */
     fun downloadAllConfigs(context: Context, onlyMatched: Boolean = false): List<M2mBatchResult> {
-        val targets =
-            if (onlyMatched) {
-                configs.filter {
-                    it.enabled &&
-                        NetworkChecker.getEnableReason(context, it.whenCondition, it.deny).enabled
-                }
-            } else {
-                configs
-            }
-        if (targets.isEmpty()) return emptyList()
         val results =
-            runBatchBounded(targets) { config ->
-                M2mConfigCacheManager.downloadConfig(context, config).fold(
-                    onSuccess = { changed ->
-                        prefetchRetryAfterMs.remove(config.name)
-                        if (changed) {
-                            markNeedsRestartIfRunning("当前配置内容已更新，需重启生效", targetCandidateName = config.name)
-                        }
-                        M2mBatchResult(
-                            name = config.name,
-                            success = true,
-                            message = if (changed) "已下载并更新缓存" else "已是最新（内容未变化）",
-                        )
-                    },
-                    onFailure = { error ->
-                        M2mBatchResult(
-                            name = config.name,
-                            success = false,
-                            message = error.message ?: "下载失败",
-                        )
-                    },
-                )
+            M2mBatchOps.downloadAllConfigs(context, configs, onlyMatched) { configName, changed ->
+                prefetchRetryAfterMs.remove(configName)
+                if (changed) {
+                    markNeedsRestartIfRunning("当前配置内容已更新，需重启生效", targetCandidateName = configName)
+                }
             }
-        rebuildState()
-        LogManager.logInfo(
-            "VPN",
-            "Batch download finished: ${results.count { it.success }}/${results.size} succeeded",
-        )
+        if (results.isNotEmpty()) {
+            rebuildState()
+        }
         return results
     }
 
     /** 批量校验本地缓存配置是否为合法 YAML 映射，并附带当前环境命中状态。 */
-    fun validateAllCachedConfigs(context: Context): List<M2mBatchResult> {
-        val loader =
-            org.snakeyaml.engine.v2.api.Load(
-                org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
-            )
-        return configs.map { config ->
-            val file = M2mConfigCacheManager.getCachedSourceFile(context, config.name)
-            val envStatus =
-                when {
-                    !config.enabled -> "已禁用"
-                    NetworkChecker.getEnableReason(context, config.whenCondition, config.deny).enabled -> "当前命中"
-                    else -> "当前未命中"
-                }
-            if (file == null || !file.exists()) {
-                return@map M2mBatchResult(
-                    name = config.name,
-                    success = false,
-                    message = "未缓存（$envStatus）",
-                )
-            }
-            runCatching {
-                val parsed = loader.loadFromString(file.readText())
-                require(parsed is Map<*, *> && parsed.isNotEmpty()) {
-                    "缓存内容不是有效的 YAML 映射"
-                }
-                val proxyCount = (parsed["proxies"] as? List<*>)?.size ?: 0
-                val groupCount = (parsed["proxy-groups"] as? List<*>)?.size ?: 0
-                M2mBatchResult(
-                    name = config.name,
-                    success = true,
-                    message = "YAML 有效 · ${proxyCount} 节点 / ${groupCount} 分组（$envStatus）",
-                )
-            }.getOrElse { error ->
-                M2mBatchResult(
-                    name = config.name,
-                    success = false,
-                    message = "${error.message ?: "YAML 校验失败"}（$envStatus）",
-                )
-            }
-        }
-    }
+    fun validateAllCachedConfigs(context: Context): List<M2mBatchResult> =
+        M2mBatchOps.validateAllCachedConfigs(context, configs)
 
     /** 批量测试所有候选的远端 configUrl 连通性、耗时与 YAML 有效性（有界并发，不覆盖本地缓存）。 */
-    fun testAllConfigUrls(context: Context): List<M2mBatchResult> {
-        val targets = configs
-        if (targets.isEmpty()) return emptyList()
-        return runBatchBounded(targets) { config ->
-            val loader =
-                org.snakeyaml.engine.v2.api.Load(
-                    org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
-                )
-            val envStatus =
-                when {
-                    !config.enabled -> "已禁用"
-                    NetworkChecker.getEnableReason(context, config.whenCondition, config.deny).enabled -> "当前命中"
-                    else -> "当前未命中"
-                }
-            val startNs = System.nanoTime()
-            runCatching {
-                val content =
-                    info.loveyu.mfca.util.http.HttpDownloader.downloadString(
-                        config.configUrl,
-                        info.loveyu.mfca.util.http.HttpDownloader.Config(
-                            connectTimeoutMs = 6_000L,
-                            readTimeoutMs = 8_000L,
-                            writeTimeoutMs = 6_000L,
-                            callTimeoutMs = 10_000L,
-                            sslRetryCount = 1,
-                            tag = "vpn_config_test",
-                            userAgent = "FlowGate-Android",
-                            insecure = config.insecure,
-                        ),
-                    )
-                val parsed = loader.loadFromString(content)
-                require(parsed is Map<*, *> && parsed.isNotEmpty()) {
-                    "返回内容不是有效的 YAML 映射"
-                }
-                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                val proxyCount = (parsed["proxies"] as? List<*>)?.size ?: 0
-                val groupCount = (parsed["proxy-groups"] as? List<*>)?.size ?: 0
-                M2mBatchResult(
-                    name = config.name,
-                    success = true,
-                    message = "${elapsedMs}ms · ${proxyCount} 节点 / ${groupCount} 分组（$envStatus）",
-                )
-            }.getOrElse { error ->
-                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                M2mBatchResult(
-                    name = config.name,
-                    success = false,
-                    message = "${elapsedMs}ms · ${error.message ?: "请求失败"}（$envStatus）",
-                )
-            }
-        }
-    }
-
-    private fun <T, R> runBatchBounded(items: List<T>, block: (T) -> R): List<R> {
-        if (items.size <= 1) return items.map(block)
-        val executor = Executors.newFixedThreadPool(minOf(BATCH_MAX_CONCURRENCY, items.size))
-        return try {
-            val futures = executor.invokeAll(items.map { item -> Callable { block(item) } })
-            futures.map { it.get() }
-        } finally {
-            executor.shutdownNow()
-        }
-    }
+    fun testAllConfigUrls(context: Context): List<M2mBatchResult> =
+        M2mBatchOps.testAllConfigUrls(context, configs)
 
     fun deleteConfigCache(context: Context, candidateName: String): Result<M2mConfigCacheState> {
         val config =
@@ -776,9 +795,57 @@ object M2mManager {
         val networkSummary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
         val globalCoreState = M2mCoreManager.inspectCore(context)
 
+        val baseProfileDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
+        val profileDefs = effectiveAppMatchProfileDefs()
+        val savedGlobalProfile = stateStore.getSelectedAppMatchProfile()
+        val selectedGlobalProfileName =
+            when {
+                savedGlobalProfile != null && profileDefs.containsKey(savedGlobalProfile) -> savedGlobalProfile
+                profileDefs.isNotEmpty() -> profileDefs.keys.first()
+                else -> null
+            }
+        val profileStates =
+            profileDefs.entries.map { (name, cfg) ->
+                val isEditable = name !in builtInLockedProfiles
+                val isCustomOnly = !baseProfileDefs.containsKey(name)
+                val effectiveProfileMode =
+                    if (isEditable) stateStore.getAppMatchProfileMode(name, cfg.mode) else cfg.mode
+                val effectiveProfilePackages =
+                    if (isEditable) stateStore.getAppMatchProfilePackages(name, cfg.packages) else cfg.packages
+                M2mAppMatchProfileState(
+                    name = name,
+                    mode = effectiveProfileMode,
+                    packages = effectiveProfilePackages,
+                    isOverridden = isEditable && !isCustomOnly && stateStore.hasAppMatchProfileOverride(name),
+                    isSelected = name == selectedGlobalProfileName,
+                    isEditable = isEditable,
+                    isCustomOnly = isCustomOnly,
+                )
+            }
+        val profileStateByName = profileStates.associateBy { it.name }
+
         val unsortedCandidates = configs.map { config ->
-            val effectiveMode = stateStore.getAccessControlMode(config.name, config.accessControlMode)
-            val effectivePackages = stateStore.getPackages(config.name, config.packages)
+            val overrideBinding = stateStore.getCandidateAppMatchProfileOverride(config.name)
+            val boundProfileName =
+                when {
+                    overrideBinding == null -> config.appMatchProfile?.takeIf { it.isNotBlank() }
+                    overrideBinding.isBlank() -> null
+                    else -> overrideBinding
+                }
+            val targetProfileName = boundProfileName ?: selectedGlobalProfileName
+            val matchedProfile =
+                targetProfileName?.let { name ->
+                    profileStateByName[name]
+                        ?: run {
+                            LogManager.logWarn(
+                                "VPN",
+                                "Candidate ${config.name} references unknown appMatchProfile '$name', fallback to acceptAll",
+                            )
+                            null
+                        }
+                }
+            val effectiveMode = matchedProfile?.mode ?: M2mAccessControlMode.acceptAll
+            val effectivePackages = matchedProfile?.packages ?: emptyList()
             val networkAvailability = if (!config.enabled) {
                 NetworkChecker.EnableResult(enabled = false, reason = "已在配置中禁用")
             } else {
@@ -789,6 +856,8 @@ object M2mManager {
                 config = config,
                 effectiveAccessControlMode = effectiveMode,
                 effectivePackages = effectivePackages,
+                boundAppMatchProfileName = boundProfileName,
+                effectiveAppMatchProfileName = matchedProfile?.name,
                 coreState = globalCoreState,
                 configCacheState = configCacheState,
                 isAvailable = networkAvailability.enabled && configCacheState.isCached,
@@ -834,6 +903,10 @@ object M2mManager {
         lastDecisionReason = decision.reason
 
         val activeName = decision.activeCandidateName
+        val focusName = runningCandidateName ?: activeName
+        val focusCandidate = focusName?.let { name -> sortedCandidates.firstOrNull { it.config.name == name } }
+        val activeRuleMode = focusName?.let { stateStore.getRuleMode(it) }
+        val activeLogLevel = focusName?.let { stateStore.getLogLevel(it) }
         if (activeName == null && enabled) {
             LogManager.logWarn(
                 "VPN",
@@ -869,6 +942,14 @@ object M2mManager {
                 statusMessage = normalizedMessage,
                 activeCandidateName = activeName,
                 runningCandidateName = runningCandidateName,
+                activeRuleMode = activeRuleMode,
+                activeLogLevel = activeLogLevel,
+                activeAccessControlMode = focusCandidate?.effectiveAccessControlMode,
+                activeAccessControlPackageCount = focusCandidate?.effectivePackages?.size ?: 0,
+                activeAppMatchProfileName = focusCandidate?.effectiveAppMatchProfileName,
+                activeAppMatchProfileBound = focusCandidate?.boundAppMatchProfileName != null,
+                selectedAppMatchProfileName = selectedGlobalProfileName,
+                appMatchProfiles = profileStates,
                 isRuntimeOutOfSync = outOfSync,
                 needsRestart = effectiveRestartReason != null,
                 restartReason = effectiveRestartReason,

@@ -1,5 +1,6 @@
 package info.loveyu.mfca.config.schema
 
+import info.loveyu.mfca.config.schema.nodes.AppMatchProfilesNode.appMatchProfiles
 import info.loveyu.mfca.config.schema.nodes.CallNodes.call
 import info.loveyu.mfca.config.schema.nodes.DeadLetterNodes.deadLetter
 import info.loveyu.mfca.config.schema.nodes.GeoNode.geo
@@ -21,6 +22,7 @@ object AppConfigSchema {
             default = ""
         }
         networkGroups()
+        appMatchProfiles()
         plugin()
         scheduler()
         geo()

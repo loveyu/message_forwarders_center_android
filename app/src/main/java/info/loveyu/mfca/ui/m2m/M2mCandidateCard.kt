@@ -323,13 +323,32 @@ fun M2mCandidateCard(
                                 enabled = !isWorking && !uiState.isBusy,
                             )
                         }
+                        val targetProfileName = candidate.effectiveAppMatchProfileName
+                        val targetProfileEditable =
+                            targetProfileName != null &&
+                                uiState.appMatchProfiles.firstOrNull { it.name == targetProfileName }?.isEditable == true
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.vpn_edit_apps)) },
+                            text = {
+                                Text(
+                                    if (targetProfileName != null) {
+                                        if (targetProfileEditable) {
+                                            "${stringResource(R.string.vpn_edit_apps)} ($targetProfileName)"
+                                        } else {
+                                            "${stringResource(R.string.vpn_edit_apps)} ($targetProfileName·内置)"
+                                        }
+                                    } else {
+                                        stringResource(R.string.vpn_edit_apps)
+                                    },
+                                )
+                            },
+                            enabled = targetProfileEditable,
                             onClick = {
                                 showMenu = false
-                                context.startActivity(
-                                    M2mAppSelectActivity.intent(context, candidate.config.name),
-                                )
+                                if (targetProfileEditable && targetProfileName != null) {
+                                    context.startActivity(
+                                        M2mAppSelectActivity.profileIntent(context, targetProfileName),
+                                    )
+                                }
                             },
                         )
                         DropdownMenuItem(

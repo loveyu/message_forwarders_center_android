@@ -14,9 +14,15 @@ data class NetworkGroupConfig(
     val bssid: List<String> = emptyList(),
 )
 
+data class AppMatchProfileConfig(
+    val mode: M2mAccessControlMode = M2mAccessControlMode.acceptAll,
+    val packages: List<String> = emptyList(),
+)
+
 data class AppConfig(
     val version: String = "",
     val networkGroups: Map<String, NetworkGroupConfig> = emptyMap(),
+    val appMatchProfiles: Map<String, AppMatchProfileConfig> = emptyMap(),
     val plugin: PluginConfig = PluginConfig(),
     val scheduler: SchedulerConfig = SchedulerConfig(),
     val geo: GeoConfig = GeoConfig(),
