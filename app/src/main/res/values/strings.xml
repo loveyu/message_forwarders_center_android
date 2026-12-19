@@ -161,6 +161,8 @@
     <string name="vpn_settings">高级设置</string>
     <string name="vpn_download_proxy">下载代理</string>
     <string name="vpn_download_proxy_hint">留空使用默认代理，如 socks5://127.0.0.1:1080</string>
+    <string name="vpn_global_exclude_packages">全局排除名单</string>
+    <string name="vpn_global_exclude_packages_desc">对所有模式生效并自动排除当前应用，适合排除调试相关应用；保存后重启 m2m 生效</string>
     <string name="vpn_port_override">端口覆盖（mixed-port）</string>
     <string name="vpn_port_hint">留空使用默认（17890）</string>
     <string name="vpn_port_invalid">端口号无效，请输入 1024–65535</string>

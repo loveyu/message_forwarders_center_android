@@ -3,6 +3,8 @@ package info.loveyu.mfca.app
 import android.app.Activity
 import android.app.Application
 import android.os.Process
+import android.os.StrictMode
+import info.loveyu.mfca.BuildConfig
 import info.loveyu.mfca.debug.DebugApiManager
 import info.loveyu.mfca.debug.DebugScreenshotHelper
 import info.loveyu.mfca.link.LinkManager
@@ -18,6 +20,15 @@ class Application : Application() {
     override fun onCreate() {
         super.onCreate()
         val preferences = Preferences(this)
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectNetwork()
+                    .detectDiskWrites()
+                    .penaltyLog()
+                    .build(),
+            )
+        }
         LogManager.init(this, preferences)
         DebugApiManager.init(this)
         ThemeModeManager.initialize(this)

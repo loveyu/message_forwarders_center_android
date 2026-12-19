@@ -2,12 +2,15 @@ package info.loveyu.mfca.link
 
 import android.content.Context
 import android.net.ConnectivityManager
+import androidx.annotation.WorkerThread
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -43,10 +46,26 @@ object LinkManager {
         onCheckAllLinkConditions = { checkAllLinkConditions() },
         onTriggerMqttKeepAliveProbe = { triggerImmediateMqttKeepAliveProbe(it) },
         isInitialized = { initialized },
+        onRunAsync = { task ->
+            refreshExecutor.execute {
+                try {
+                    task()
+                } catch (e: Exception) {
+                    LogManager.logWarn("LINK", "Async network callback task failed: ${e.message}")
+                }
+            }
+        },
     )
 
     val networkStateVersion: StateFlow<Int> get() = networkMonitor.networkStateVersion
     private val linkStateListeners = mutableSetOf<(String, Boolean) -> Unit>()
+
+    // 统一在后台单线程执行网络状态刷新与重连检查，避免在 Activity/UI 主线程阻塞导致 ANR
+    private val refreshExecutor =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "link-network-refresh").apply { isDaemon = true }
+        }
+    private val refreshPending = AtomicBoolean(false)
 
     enum class NetworkType {
         WIFI, MOBILE, ETHERNET, UNKNOWN
@@ -354,6 +373,20 @@ object LinkManager {
 
     fun refreshNetworkState() {
         val ctx = applicationContext ?: return
+        if (!refreshPending.compareAndSet(false, true)) return
+        refreshExecutor.execute {
+            try {
+                // 在真正执行前复位，允许执行期间到达的新请求合并为下一轮刷新
+                refreshPending.set(false)
+                refreshNetworkStateInternal(ctx)
+            } catch (e: Exception) {
+                LogManager.logWarn("LINK", "refreshNetworkState failed: ${e.message}")
+            }
+        }
+    }
+
+    @WorkerThread
+    private fun refreshNetworkStateInternal(ctx: Context) {
         NetworkChecker.invalidateCache()
         NetworkChecker.refreshCache(ctx)
         networkMonitor.isNetworkAvailable = (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetwork != null

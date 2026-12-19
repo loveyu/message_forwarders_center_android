@@ -306,6 +306,15 @@ fun M2mRuntimeCard(
                                 onOpenDownloadProxySheet()
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.vpn_global_exclude_packages)) },
+                            onClick = {
+                                showOverflowMenu = false
+                                context.startActivity(
+                                    M2mAppSelectActivity.globalExcludeIntent(context),
+                                )
+                            },
+                        )
                     }
                 }
             }

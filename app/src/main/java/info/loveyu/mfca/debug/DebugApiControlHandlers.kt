@@ -2,6 +2,8 @@ package info.loveyu.mfca.debug
 
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
+import androidx.core.content.ContextCompat
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import info.loveyu.mfca.config.ConfigLoadException
 import info.loveyu.mfca.config.ConfigLoader
@@ -11,6 +13,8 @@ import info.loveyu.mfca.config.schema.SchemaError
 import info.loveyu.mfca.config.schema.SchemaProcessor
 import info.loveyu.mfca.config.schema.SchemaValidationException
 import info.loveyu.mfca.input.InputMessage
+import info.loveyu.mfca.m2m.core.M2mManager
+import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.pipeline.core.RuleEngine
 import info.loveyu.mfca.pipeline.core.traceMessage
 import info.loveyu.mfca.service.ForwardService
@@ -186,6 +190,22 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 DebugApiManager.disableAsync(reason = "api_request")
                 extra.put("closing", true)
             }
+            "m2mStart" -> {
+                handleM2mStartOrRestart(query, json, restart = false, extra = extra)?.let {
+                    return it
+                }
+            }
+            "m2mRestart" -> {
+                handleM2mStartOrRestart(query, json, restart = true, extra = extra)?.let {
+                    return it
+                }
+            }
+            "m2mStop" -> {
+                M2mManager.setEnabled(false)
+                // 使用 stopService 避免 Android 8+ 后台/未启动时 startService 抛 IllegalStateException
+                context.stopService(Intent(context, MfcaM2mService::class.java))
+                putM2mSnapshot(extra)
+            }
             else -> return ApiResult.error(Status.BAD_REQUEST, "未知 action: $action")
         }
 
@@ -307,6 +327,57 @@ internal class DebugApiControlHandlers(private val context: Context) {
     }
 
     // ── 辅助方法 ──
+
+    private fun handleM2mStartOrRestart(
+        query: Map<String, String>,
+        json: JSONObject?,
+        restart: Boolean,
+        extra: JSONObject,
+    ): ApiResult? {
+        val state = M2mManager.state.value
+        if (!state.hasVpnConfig) {
+            return ApiResult.error(Status.BAD_REQUEST, "当前配置未包含 M2M / VPN 配置，无法启动")
+        }
+        val candidate =
+            query["candidate"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: json?.optString("candidate")?.trim()?.takeIf { it.isNotEmpty() }
+        if (candidate != null) {
+            if (state.candidates.none { it.config.name == candidate }) {
+                return ApiResult.error(Status.BAD_REQUEST, "未找到 M2M 候选配置: $candidate")
+            }
+            M2mManager.selectCandidate(candidate)
+        }
+        // 未授予系统 VPN 权限时直接返回 409，避免前台服务静默失败
+        if (VpnService.prepare(context) != null) {
+            return ApiResult.error(
+                Status.CONFLICT,
+                "尚未授予系统 VPN 权限，请先在手机 App 内手动开启一次并允许授权",
+            )
+        }
+        if (restart && M2mManager.state.value.isEnabled) {
+            MfcaM2mService.sync(context, forceRestart = true)
+        } else {
+            ContextCompat.startForegroundService(context, MfcaM2mService.enableIntent(context))
+        }
+        extra.put("dispatched", true)
+        putM2mSnapshot(extra)
+        return null
+    }
+
+    private fun putM2mSnapshot(target: JSONObject) {
+        val state = M2mManager.state.value
+        target.put(
+            "m2m",
+            JSONObject().apply {
+                put("hasVpnConfig", state.hasVpnConfig)
+                put("enabled", state.isEnabled)
+                put("runtimeStatus", state.runtimeStatus.name)
+                put("statusMessage", state.statusMessage)
+                put("activeCandidateName", state.activeCandidateName ?: JSONObject.NULL)
+                put("runningCandidateName", state.runningCandidateName ?: JSONObject.NULL)
+            },
+        )
+    }
 
     internal fun sendServiceAction(serviceAction: String) {
         val intent = Intent(context, ForwardService::class.java).apply { action = serviceAction }

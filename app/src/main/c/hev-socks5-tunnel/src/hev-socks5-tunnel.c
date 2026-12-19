@@ -714,14 +714,14 @@ hev_socks5_tunnel_stats (size_t *tx_packets, size_t *tx_bytes,
     LOG_D ("socks5 tunnel stats");
 
     if (tx_packets)
-        *tx_packets = stat_tx_packets;
+        *tx_packets = READ_ONCE (stat_tx_packets);
 
     if (tx_bytes)
-        *tx_bytes = stat_tx_bytes;
+        *tx_bytes = READ_ONCE (stat_tx_bytes);
 
     if (rx_packets)
-        *rx_packets = stat_rx_packets;
+        *rx_packets = READ_ONCE (stat_rx_packets);
 
     if (rx_bytes)
-        *rx_bytes = stat_rx_bytes;
+        *rx_bytes = READ_ONCE (stat_rx_bytes);
 }

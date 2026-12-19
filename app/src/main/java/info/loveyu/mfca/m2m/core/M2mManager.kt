@@ -179,6 +179,12 @@ object M2mManager {
         rebuildState()
     }
 
+    fun getGlobalExcludePackages(): List<String> = store?.getGlobalExcludePackages() ?: emptyList()
+
+    fun setGlobalExcludePackages(packages: List<String>) {
+        store?.setGlobalExcludePackages(packages)
+    }
+
     fun getSelectedCandidate(): M2mCandidateState? {
         return stateFlow.value.candidates.firstOrNull { it.isSelected && it.isAvailable }
     }

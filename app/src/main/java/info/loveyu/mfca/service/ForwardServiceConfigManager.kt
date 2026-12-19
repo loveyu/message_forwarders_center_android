@@ -174,19 +174,41 @@ internal class ForwardServiceConfigManager(
     }
 
     fun startWithStoredConfig(): Boolean {
-        val savedConfig = preferences.loadFullConfig()
-        if (savedConfig != null && savedConfig.isNotBlank()) {
-            try {
-                val config = ConfigLoader.loadConfig(savedConfig)
-                applyConfig(config)
-                return true
-            } catch (e: Exception) {
-                LogManager.logWarn("CONFIG", "Failed to load saved config: ${e.message}")
-            }
+        if (service.isDestroyedFlag) return false
+        if (!isApplyingConfig.compareAndSet(false, true)) {
+            LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
+            return true
         }
-        ForwardService.isRunning = false
-        LogManager.logInfo("SERVICE", "No valid config found, service not started")
-        return false
+        ForwardService.isStarting = true
+        ForwardService.onStatsChanged?.invoke()
+        try {
+            appScheduler.execute {
+                try {
+                    val savedConfig = preferences.loadFullConfig()
+                    if (savedConfig != null && savedConfig.isNotBlank()) {
+                        val config = ConfigLoader.loadConfig(savedConfig)
+                        applyConfigInternal(config)
+                    } else {
+                        ForwardService.isRunning = false
+                        LogManager.logInfo("SERVICE", "No valid config found, service not started")
+                    }
+                } catch (e: Exception) {
+                    ForwardService.isRunning = false
+                    LogManager.logWarn("CONFIG", "Failed to load saved config: ${e.message}")
+                } finally {
+                    isApplyingConfig.set(false)
+                    ForwardService.isStarting = false
+                    ForwardService.onStatsChanged?.invoke()
+                }
+            }
+            return true
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            isApplyingConfig.set(false)
+            ForwardService.isStarting = false
+            ForwardService.onStatsChanged?.invoke()
+            LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting stored config load")
+            return false
+        }
     }
 
     fun startLegacyMode() {

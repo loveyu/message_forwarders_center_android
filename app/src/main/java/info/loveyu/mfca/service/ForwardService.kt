@@ -210,12 +210,13 @@ class ForwardService : Service() {
             ACTION_STOP -> {
                 destroyReason = "user_stop"
                 cancelWatchdogJob()
-                stopAll()
+                markStoppedState()
                 saveStatus()
                 updateNotification()
                 onStatsChanged?.invoke()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
+                stopAllAsync()
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_RECEIVE -> {
@@ -323,13 +324,9 @@ class ForwardService : Service() {
         unregisterScreenEvents()
         serviceInstance = null
         tickController.stop()
-        appScheduler.shutdown()
-        try {
-            appScheduler.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-        stopAll()
+        appScheduler.shutdownNow()
+        markStoppedState()
+        stopAllAsync()
         super.onDestroy()
         // 自重启：仅在被系统强杀时尝试，用户主动停止时 wasRunning=false 跳过
         if (wasRunning) {
@@ -381,6 +378,23 @@ class ForwardService : Service() {
     internal var isDestroyedFlag = false
     private val stopLock = Any()
 
+    private fun markStoppedState() {
+        lifecycleGeneration.incrementAndGet()
+        tickController.cancelEarlyTick()
+        isRunning = false
+        receivedCount = 0
+        forwardedCount = 0
+    }
+
+    /** 后台线程异步执行阻塞型停机清理（如 MQTT disconnect），避免主线程等待连接锁引发 ANR。 */
+    private fun stopAllAsync() {
+        Thread({ stopAll() }, "forward-service-stop").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    @androidx.annotation.WorkerThread
     internal fun stopAll() {
         lifecycleGeneration.incrementAndGet()
         synchronized(stopLock) {

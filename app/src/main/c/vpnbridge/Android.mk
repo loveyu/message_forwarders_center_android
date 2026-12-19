@@ -1,4 +1,7 @@
 # Android.mk for VPN bridge (hev-socks5-tunnel wrapper executable)
+# Note: Gradle builds libvpnbridge.so via the `buildVpnBridgeBinaries` task in
+# app/build.gradle.kts (arm64-v8a / x86_64). This file is kept for manual
+# ndk-build reference only.
 
 LOCAL_PATH := $(call my-dir)
 HEV_SOCKS5_TUNNEL_DIR := $(HEV_SOCKS5_TUNNEL_DIR)

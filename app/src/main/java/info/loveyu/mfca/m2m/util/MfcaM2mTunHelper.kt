@@ -8,6 +8,7 @@ import android.content.Intent
 import info.loveyu.mfca.ui.main.MainActivity
 import info.loveyu.mfca.R
 import info.loveyu.mfca.config.models.M2mAccessControlMode
+import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
 import info.loveyu.mfca.m2m.service.MfcaM2mService
@@ -41,13 +42,17 @@ internal object MfcaM2mTunHelper {
             builder.addRoute("::", 0)
         }
 
+        val globalExcluded = (M2mManager.getGlobalExcludePackages() + service.packageName).distinct()
         when (accessControl) {
             M2mAccessControlMode.acceptAll -> {
-                LogManager.logDebug("VPN", "TUN: acceptAll mode, disallowing self (${service.packageName})")
-                runCatching { builder.addDisallowedApplication(service.packageName) }
+                LogManager.logDebug("VPN", "TUN: acceptAll mode, disallowing ${globalExcluded.size} global apps: $globalExcluded")
+                globalExcluded.forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                        .onFailure { LogManager.logWarn("VPN", "Skipping unknown disallowed package: $pkg") }
+                }
             }
             M2mAccessControlMode.exclude -> {
-                val pkgs = (candidate.effectivePackages + service.packageName).distinct()
+                val pkgs = (candidate.effectivePackages + globalExcluded).distinct()
                 LogManager.logDebug("VPN", "TUN: exclude mode, disallowing ${pkgs.size} apps: ${pkgs.take(5)}${if (pkgs.size > 5) "..." else ""}")
                 pkgs.forEach { pkg ->
                     runCatching { builder.addDisallowedApplication(pkg) }
@@ -55,12 +60,26 @@ internal object MfcaM2mTunHelper {
                 }
             }
             M2mAccessControlMode.include -> {
-                // include 模式下必须排除自身包名，避免出站流量回环
-                val pkgs = candidate.effectivePackages.distinct().filter { it != service.packageName }
-                LogManager.logDebug("VPN", "TUN: include mode, allowing ${pkgs.size} apps: ${pkgs.take(5)}${if (pkgs.size > 5) "..." else ""}")
-                pkgs.forEach { pkg ->
-                    runCatching { builder.addAllowedApplication(pkg) }
-                        .onFailure { LogManager.logWarn("VPN", "Skipping unknown allowed package: $pkg") }
+                // include 模式下必须排除自身包名及全局排除名单，避免调试/出站流量回环
+                val excludedSet = globalExcluded.toSet()
+                val pkgs = candidate.effectivePackages.distinct().filter { it !in excludedSet }
+                if (pkgs.isEmpty()) {
+                    // Android VpnService 在既无 allow 也无 disallow 时会接管全机所有应用；
+                    // include 空名单时退化为排除自身及全局排除名单，防止误劫持调试流量。
+                    LogManager.logWarn(
+                        "VPN",
+                        "TUN: include mode has 0 allowed apps; disallowing ${globalExcluded.size} global apps instead: $globalExcluded",
+                    )
+                    globalExcluded.forEach { pkg ->
+                        runCatching { builder.addDisallowedApplication(pkg) }
+                            .onFailure { LogManager.logWarn("VPN", "Skipping unknown disallowed package: $pkg") }
+                    }
+                } else {
+                    LogManager.logDebug("VPN", "TUN: include mode, allowing ${pkgs.size} apps: ${pkgs.take(5)}${if (pkgs.size > 5) "..." else ""}")
+                    pkgs.forEach { pkg ->
+                        runCatching { builder.addAllowedApplication(pkg) }
+                            .onFailure { LogManager.logWarn("VPN", "Skipping unknown allowed package: $pkg") }
+                    }
                 }
             }
         }

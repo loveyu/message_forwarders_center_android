@@ -19,6 +19,7 @@ internal class LinkNetworkMonitor(
     private val onCheckAllLinkConditions: () -> Unit,
     private val onTriggerMqttKeepAliveProbe: (String) -> Unit,
     private val isInitialized: () -> Boolean,
+    private val onRunAsync: (() -> Unit) -> Unit,
 ) {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -66,9 +67,12 @@ internal class LinkNetworkMonitor(
                 isNetworkAvailable = hasNetwork
 
                 if (!hasNetwork && isInitialized()) {
-                    onDisconnectAll()
-                    InputManager.stopAllLinkBased()
-                    InputManager.stopAllUdp2Raw()
+                    // 避免在系统共享的 ConnectivityThread 上同步断连或停输入阻塞回调队列
+                    onRunAsync {
+                        onDisconnectAll()
+                        InputManager.stopAllLinkBased()
+                        InputManager.stopAllUdp2Raw()
+                    }
                 }
 
                 if (!hasNetwork) {
@@ -103,7 +107,7 @@ internal class LinkNetworkMonitor(
                 LogManager.logDebug("LINK", "Transport changed: $lastTransportType -> $newType")
                 lastTransportType = newType
                 onResetAllFailureCounts()
-                InputManager.stopAllUdp2Raw()
+                onRunAsync { InputManager.stopAllUdp2Raw() }
                 updateNetworkType(ctx)
                 ForwardService.triggerTick()
             }

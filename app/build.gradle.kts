@@ -82,9 +82,6 @@ val buildVpnBridgeBinaries =
         val ndkRoot = androidNdkRootDir.get()
         val hevDir = socks5TunnelDir.asFile.absolutePath
         val wrapperDir = vpnBridgeWrapperDir.asFile.absolutePath
-        onlyIf {
-            !outputRoot.resolve("arm64-v8a/libvpnbridge.so").exists()
-        }
         // A shell helper function to compile sources preserving directory structure
         // so that files with the same basename (e.g. lwip mem.c) don't collide.
         val compileHelper = """
@@ -126,7 +123,8 @@ val buildVpnBridgeBinaries =
                     appendLine("echo '=== Building VPN bridge for $abi ==='")
                     appendLine("ABI_OUT=\"\$OUT/$abi\"")
                     appendLine("OBJDIR=\"\$ABI_OUT/obj\"")
-                    appendLine("mkdir -p \"\$ABI_OUT\"")
+                    appendLine("rm -rf \"\$OBJDIR\"")
+                    appendLine("mkdir -p \"\$ABI_OUT\" \"\$OBJDIR\"")
                     // yaml
                     appendLine("YAML_FLAGS=\"-DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING=\\\"0.2.5\\\"\"")
                     appendLine("for f in \$(find \"\$HEV/third-part/yaml/src\" -name '*.c'); do")
@@ -153,7 +151,7 @@ val buildVpnBridgeBinaries =
                     appendLine("done")
                     // wrapper
                     appendLine("mkdir -p \"\$OBJDIR/wrapper\"")
-                    appendLine("$cc \$COMMON_FLAGS $extraFlags \$COMMON_INC -c '$wrapperDir/main.c' -o \"\$OBJDIR/wrapper/main.o\"")
+                    appendLine("$cc \$COMMON_FLAGS $extraFlags -Wall -Wextra -Wformat=2 \$COMMON_INC -c '$wrapperDir/main.c' -o \"\$OBJDIR/wrapper/main.o\"")
                     // Link
                     appendLine(
                         "$cc -Wl,-z,max-page-size=16384 -o \"\$ABI_OUT/libvpnbridge.so\" \"\$OBJDIR/wrapper/main.o\" \$(find \"\$OBJDIR/tunnel\" -name '*.o') \"\$OBJDIR/libyaml.a\" \"\$OBJDIR/liblwip.a\" \"\$OBJDIR/libhev-task-system.a\"",

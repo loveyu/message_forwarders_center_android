@@ -1,6 +1,7 @@
 package info.loveyu.mfca.link
 
 import android.content.Context
+import androidx.annotation.WorkerThread
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.service.ForwardService
@@ -15,6 +16,8 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import java.net.InetAddress
 import java.net.URI
 import java.security.cert.X509Certificate
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MQTT 连接实现
@@ -23,9 +26,12 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
     override val id: String = config.id
 
+    private val clientLock = Any()
+    private val connectingFlag = AtomicBoolean(false)
+    private val connectEpoch = AtomicLong(0L)
+
     @Volatile private var client: MqttAsyncClient? = null
     @Volatile private var connected = false
-    @Volatile private var connecting = false
     private var messageListener: ((String, MqttMessage) -> Unit)? = null
     private var errorListener: ((Exception) -> Unit)? = null
 
@@ -69,34 +75,35 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         }
     }
 
-    @Synchronized
+    @WorkerThread
     override fun connect(): Boolean {
         if (connected) return true
-        if (connecting) return false
+        if (!connectingFlag.compareAndSet(false, true)) return false
 
-        // Backoff: too many consecutive failures
-        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            LogManager.logWarn("MQTT", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
-            return false
-        }
-
-        // Backoff: exponential backoff based on consecutive failures
-        val now = System.currentTimeMillis()
-        val currentInterval = minOf(
-            retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
-            maxReconnectDelay * 1000
-        )
-        if (now - lastConnectAttempt < currentInterval) {
-            return false
-        }
-        lastConnectAttempt = now
-        connecting = true
-
+        val myEpoch: Long
         try {
+            // Backoff: too many consecutive failures
+            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                LogManager.logWarn("MQTT", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
+                return false
+            }
+
+            // Backoff: exponential backoff based on consecutive failures
+            val now = System.currentTimeMillis()
+            val currentInterval = minOf(
+                retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
+                maxReconnectDelay * 1000
+            )
+            if (now - lastConnectAttempt < currentInterval) {
+                return false
+            }
+            lastConnectAttempt = now
+            myEpoch = connectEpoch.incrementAndGet()
+
             val broker = config.dsn ?: return false
 
             // 重连前显式关闭旧 Paho 客户端，防止每次重连泄漏 ScheduledExecutorService 线程池
-            cleanupClient()
+            cleanupClient(expectedEpoch = null)
 
             // Parse DSN first to extract params
             val (rawBroker, params) = parseMqttBrokerUrl(broker)
@@ -128,7 +135,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             val persistence = MemoryPersistence()
             val timer = ElapsedRealtimeHighResolutionTimer()
             val tickPingSender = TickDrivenMqttPingSender(timer::currentTimeMillis)
-            client =
+            val localClient =
                 TickDrivenMqttAsyncClient(
                     parsedBroker,
                     resolvedClientId,
@@ -166,8 +173,9 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 }
             }
 
-            client?.setCallback(object : MqttCallback {
+            localClient.setCallback(object : MqttCallback {
                 override fun connectionLost(cause: Throwable?) {
+                    if (connectEpoch.get() != myEpoch) return
                     val uptime = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else -1
                     connected = false
                     LinkManager.notifyLinkStateChanged(id, connected = false)
@@ -195,10 +203,30 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 }
             })
 
-            val result = client?.connect(options)
+            // 仅在发布 client 引用时短时持锁；若期间已被 disconnect() 取消则直接丢弃
+            val installed = synchronized(clientLock) {
+                if (connectEpoch.get() != myEpoch) {
+                    false
+                } else {
+                    client = localClient
+                    true
+                }
+            }
+            if (!installed) {
+                closeClientQuietly(localClient)
+                return false
+            }
+
+            val result = localClient.connect(options)
             result?.waitForCompletion(10000)
 
-            if (client?.isConnected == true) {
+            // 握手等待期间可能已被 disconnect() 抢占，此时绝不能把状态置回 connected
+            if (connectEpoch.get() != myEpoch) {
+                closeClientQuietly(localClient)
+                return false
+            }
+
+            if (localClient.isConnected) {
                 connected = true
                 LinkManager.notifyLinkStateChanged(id, connected = true)
                 val shouldNotify = hadMaxFailure && consecutiveFailures > 0
@@ -211,7 +239,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                         resolvedIp = InetAddress.getByName(h).hostAddress
                     }
                 } catch (_: Exception) {}
-                (client as? TickDrivenMqttAsyncClient)?.applyKeepAliveSeconds(effectiveKeepAliveSeconds)
+                localClient.applyKeepAliveSeconds(effectiveKeepAliveSeconds)
                 LogManager.logInfo("MQTT", "Connected successfully for $id (keepAlive=${effectiveKeepAliveSeconds}s)")
                 connectedAt = System.currentTimeMillis()
                 lastOutboundActivity = connectedAt
@@ -225,7 +253,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 if (topics.isNotEmpty()) {
                     LogManager.logDebug("MQTT", "Re-subscribing to ${topics.size} topics for $id")
                     topics.forEach { (topic, qos) ->
-                        client?.subscribe(topic, qos)
+                        localClient.subscribe(topic, qos)
                     }
                 }
                 return true
@@ -236,7 +264,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) {
                     maxFailureCallback?.invoke()
                 }
-                cleanupClient()
+                cleanupClient(expectedEpoch = myEpoch)
                 return false
             }
         } catch (e: Exception) {
@@ -247,35 +275,49 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 maxFailureCallback?.invoke()
             }
             errorListener?.invoke(e)
-            cleanupClient()
+            cleanupClient(expectedEpoch = null)
             return false
         } finally {
-            connecting = false
+            connectingFlag.set(false)
         }
     }
 
-    @Synchronized
+    @WorkerThread
     override fun disconnect() {
-        connecting = false
+        connectEpoch.incrementAndGet()
+        connectingFlag.set(false)
         consecutiveFailures = 0
-        cleanupClient()
+        cleanupClient(expectedEpoch = null)
         LinkManager.notifyLinkStateChanged(id, connected = false)
         LogManager.logDebug("MQTT", "Disconnected: $id")
     }
 
-    private fun cleanupClient() {
+    private fun cleanupClient(expectedEpoch: Long?) {
+        val toClose = synchronized(clientLock) {
+            if (expectedEpoch != null && connectEpoch.get() != expectedEpoch) {
+                return
+            }
+            val current = client
+            client = null
+            connected = false
+            current
+        }
+        if (toClose != null) {
+            closeClientQuietly(toClose)
+        }
+    }
+
+    private fun closeClientQuietly(target: MqttAsyncClient) {
         try {
-            client?.disconnect(0)
+            target.disconnect(0)
         } catch (e: Exception) {
             LogManager.logDebug("MQTT", "Error during disconnect cleanup for $id: ${e.message}")
         }
         try {
-            client?.close()
+            target.close()
         } catch (e: Exception) {
             LogManager.logDebug("MQTT", "Error closing client for $id: ${e.message}")
         }
-        client = null
-        connected = false
     }
 
     /**
@@ -316,7 +358,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     }
 
     override fun isConnected(): Boolean = connected
-    override fun isConnecting(): Boolean = connecting
+    override fun isConnecting(): Boolean = connectingFlag.get()
 
     /**
      * Reset failure count so the next health check cycle can retry.

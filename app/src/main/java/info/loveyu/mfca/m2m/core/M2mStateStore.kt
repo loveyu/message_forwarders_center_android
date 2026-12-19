@@ -134,6 +134,26 @@ class M2mStateStore(context: Context) {
         editor.apply()
     }
 
+    fun getGlobalExcludePackages(): List<String> {
+        val raw = preferences.getString(KEY_GLOBAL_EXCLUDE_PACKAGES, "[]") ?: "[]"
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val value = array.optString(index).trim()
+                    if (value.isNotEmpty()) {
+                        add(value)
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun setGlobalExcludePackages(packages: List<String>) {
+        val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        preferences.edit().putString(KEY_GLOBAL_EXCLUDE_PACKAGES, JSONArray(cleaned).toString()).apply()
+    }
+
     fun getGeoUrlOverride(type: String): String? = preferences.getString(geoUrlKey(type), null)
 
     fun setGeoUrlOverride(type: String, url: String?) {
@@ -187,6 +207,7 @@ class M2mStateStore(context: Context) {
         private const val KEY_SHOW_SYSTEM_APPS = "show_system_apps"
         private const val KEY_APP_SORT_MODE = "app_sort_mode"
         private const val KEY_DOWNLOAD_PROXY = "download_proxy"
+        private const val KEY_GLOBAL_EXCLUDE_PACKAGES = "global_exclude_packages"
         private const val KEY_API_SECRET = "api_secret"
 
         private fun modeKey(candidateName: String): String = "mode_${sanitize(candidateName)}"
