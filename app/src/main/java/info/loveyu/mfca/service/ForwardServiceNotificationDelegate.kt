@@ -25,6 +25,7 @@ internal class ForwardServiceNotificationDelegate(
     private val service: ForwardService
 ) {
     // 缓存包含统计文本、运行态与快捷按钮开关，避免按钮变化被误去重
+    @Volatile
     private var lastNotificationSignature: String? = null
 
     fun invalidateStatsCache() {

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -63,6 +64,19 @@ class ClipboardCaptureActivity : ComponentActivity() {
         if (isLatestImageMode()) {
             handled = true
             ensureMediaPermissionAndDispatch()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handled = false
+        if (isLatestImageMode()) {
+            handled = true
+            ensureMediaPermissionAndDispatch()
+        } else if (hasWindowFocus()) {
+            handled = true
+            dispatchClipboard()
         }
     }
 
@@ -140,7 +154,10 @@ class ClipboardCaptureActivity : ComponentActivity() {
                 val result = withContext(Dispatchers.IO) { readUriImageAsBase64(uri) }
                 when (result) {
                     is EncodeResult.Success -> {
-                        val sent = ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_IMAGE, result.base64, result.mimeType)
+                        val sent =
+                            withContext(Dispatchers.IO) {
+                                ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_IMAGE, result.base64, result.mimeType)
+                            }
                         if (sent > 0) {
                             showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardImage, inputs=$sent")
                         } else {
@@ -162,13 +179,15 @@ class ClipboardCaptureActivity : ComponentActivity() {
             finish()
             return
         }
-        val sent = ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_TEXT, text)
-        if (sent > 0) {
-            showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardText len=${text.length}, inputs=$sent")
-        } else {
-            showToastAndLog("未配置 action 输入源", "clipboardText, no active ActionInput")
+        lifecycleScope.launch {
+            val sent = withContext(Dispatchers.IO) { ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_TEXT, text) }
+            if (sent > 0) {
+                showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardText len=${text.length}, inputs=$sent")
+            } else {
+                showToastAndLog("未配置 action 输入源", "clipboardText, no active ActionInput")
+            }
+            finish()
         }
-        finish()
     }
 
     private fun dispatchLatestImage() {
@@ -177,7 +196,10 @@ class ClipboardCaptureActivity : ComponentActivity() {
             when (result) {
                 is GalleryResult.Success -> {
                     val img = result.image
-                    val sent = ActionInput.emitAction(ActionInput.TYPE_LATEST_IMAGE, img.base64, img.mimeType, img.fileName)
+                    val sent =
+                        withContext(Dispatchers.IO) {
+                            ActionInput.emitAction(ActionInput.TYPE_LATEST_IMAGE, img.base64, img.mimeType, img.fileName)
+                        }
                     if (sent > 0) {
                         showToastAndLog(
                             getString(R.string.image_action_sent),
@@ -217,11 +239,17 @@ class ClipboardCaptureActivity : ComponentActivity() {
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.MIME_TYPE,
                 )
+            val selection =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    "${MediaStore.Images.Media.IS_PENDING} = 0"
+                } else {
+                    null
+                }
             val cursor =
                 contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     projection,
-                    null,
+                    selection,
                     null,
                     "${MediaStore.Images.Media.DATE_ADDED} DESC",
                 ) ?: return GalleryResult.Failure("MediaStore query returned null")
