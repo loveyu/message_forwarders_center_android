@@ -493,9 +493,41 @@ Manual quick-action input (foreground notification clipboard / latest image)
 |------|------|:----:|--------|------|
 | `name` | string | ✓ |  | Unique action input name referenced by rules |
 | `deviceName` | string |  |  | Device name injected into action payload |
+| `relay` | object |  |  | Optional HTTP V2 relay config for clipboard payloads exceeding thresholdKb (default 50, max 256) |
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
 | `plugins` | object |  |  | Input SO plugin interception configuration |
+
+#### `relay`
+
+Optional HTTP V2 relay config for clipboard payloads exceeding thresholdKb (default 50, max 256)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `thresholdKb` | int |  | `50` | Size threshold in KB above which payloads upload via HTTP center (1..256) |
+| `endpoints` | list[object] |  |  | Network-scoped relay center endpoints matched in order via when/deny |
+
+##### `endpoints`
+
+Network-scoped relay center endpoints matched in order via when/deny
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `url` | string | ✓ |  | Clipboard center HTTP base URL (e.g. http://10.11.11.8:17280) |
+| `centerId` | string |  | `home` |  |
+| `client` | string |  |  | Client name used in /client/{client}/{msgId}; defaults to deviceName |
+| `token` | string |  | `` |  |
+| `imageMsgId` | string |  | `clipboard-image` |  |
+| `textMsgId` | string |  | `clipboard-text` |  |
+| `encoding` | enum |  | `base64` | `base64` / `raw` |
+| `when` | string |  |  | Network enable condition for this endpoint |
+| `deny` | string |  |  | Network disable condition for this endpoint |
 
 #### `plugins`
 

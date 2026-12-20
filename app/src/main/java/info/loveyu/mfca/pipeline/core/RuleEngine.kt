@@ -12,6 +12,7 @@ import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.pipeline.enrich.Enricher
 import info.loveyu.mfca.pipeline.enrich.GotifyIconEnricher
+import info.loveyu.mfca.pipeline.enrich.ClipboardRelayEnricher
 import info.loveyu.mfca.pipeline.enrich.IconUploadEnricher
 import info.loveyu.mfca.pipeline.expression.*
 import info.loveyu.mfca.util.LogManager
@@ -68,6 +69,8 @@ class RuleEngine(
         enrichers[gotifyIconEnricher.type] = gotifyIconEnricher
         val iconUploadEnricher = IconUploadEnricher(context)
         enrichers[iconUploadEnricher.type] = iconUploadEnricher
+        val clipboardRelayEnricher = ClipboardRelayEnricher(context)
+        enrichers[clipboardRelayEnricher.type] = clipboardRelayEnricher
 
         context?.let { ctx ->
             val appCtx = ctx.applicationContext

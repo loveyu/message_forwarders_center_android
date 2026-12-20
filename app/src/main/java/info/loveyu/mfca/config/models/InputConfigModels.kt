@@ -189,9 +189,38 @@ data class IconUploadConfig(
 data class ActionInputConfig(
     val name: String,
     val deviceName: String? = null,
+    val relay: ClipboardRelayConfig? = null,
     val whenCondition: String? = null,
     val deny: String? = null,
     val plugins: InputPluginConfig? = null,
+)
+
+/** 剪贴板大内容 HTTP 中继配置（超过阈值时走 V2 中转，避免突破 MQTT 报文上限）。 */
+data class ClipboardRelayConfig(
+    val thresholdKb: Int = DEFAULT_THRESHOLD_KB,
+    val endpoints: List<ClipboardRelayEndpointConfig> = emptyList(),
+) {
+    val thresholdBytes: Int
+        get() = thresholdKb.coerceIn(MIN_THRESHOLD_KB, MAX_THRESHOLD_KB) * 1024
+
+    companion object {
+        const val MIN_THRESHOLD_KB = 1
+        const val DEFAULT_THRESHOLD_KB = 50
+        const val MAX_THRESHOLD_KB = 256
+    }
+}
+
+/** 按网络条件匹配的单个剪贴板中继服务器配置。 */
+data class ClipboardRelayEndpointConfig(
+    val url: String,
+    val centerId: String = "home",
+    val client: String = "",
+    val token: String = "",
+    val imageMsgId: String = "clipboard-image",
+    val textMsgId: String = "clipboard-text",
+    val encoding: String = "base64",
+    val whenCondition: String? = null,
+    val deny: String? = null,
 )
 
 data class SystemInputConfig(

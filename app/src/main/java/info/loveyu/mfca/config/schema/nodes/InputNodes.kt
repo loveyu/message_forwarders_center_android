@@ -250,6 +250,30 @@ object InputNodes {
                     description = "Unique action input name referenced by rules"
                 }
                 string("deviceName") { description = "Device name injected into action payload" }
+                objectNode("relay") {
+                    description = "Optional HTTP V2 relay config for clipboard payloads exceeding thresholdKb (default 50, max 256)"
+                    int("thresholdKb") {
+                        description = "Size threshold in KB above which payloads upload via HTTP center (1..256)"
+                        default = 50
+                    }
+                    objectList(
+                        "endpoints",
+                        block = { description = "Network-scoped relay center endpoints matched in order via when/deny" },
+                    ) {
+                        string("url") {
+                            required()
+                            description = "Clipboard center HTTP base URL (e.g. http://10.11.11.8:17280)"
+                        }
+                        string("centerId") { default = "home" }
+                        string("client") { description = "Client name used in /client/{client}/{msgId}; defaults to deviceName" }
+                        string("token") { default = "" }
+                        string("imageMsgId") { default = "clipboard-image" }
+                        string("textMsgId") { default = "clipboard-text" }
+                        enum("encoding", listOf("base64", "raw")) { default = "base64" }
+                        string("when") { description = "Network enable condition for this endpoint" }
+                        string("deny") { description = "Network disable condition for this endpoint" }
+                    }
+                }
                 string("when") { description = "Enable condition" }
                 string("deny") { description = "Disable condition" }
                 inputPluginsNode()

@@ -6,6 +6,7 @@ import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkInputConfig
 import info.loveyu.mfca.config.models.LinkType
+import info.loveyu.mfca.config.models.ActionInputConfig
 import info.loveyu.mfca.config.models.NotificationInputConfig
 import info.loveyu.mfca.input.http.HttpInput
 import info.loveyu.mfca.input.http.HttpVirtualInput
@@ -42,6 +43,7 @@ object InputManager {
     private var linkInputConfigs: List<LinkInputConfig> = emptyList()
     @Volatile
     private var notificationInputConfigs: List<NotificationInputConfig> = emptyList()
+    private var actionInputConfigs: List<ActionInputConfig> = emptyList()
     private var globalMessageListener: ((InputMessage) -> Unit)? = null
     private var applicationContext: Context? = null
     private var inputPluginEngine: PluginEngine? = null
@@ -196,6 +198,7 @@ object InputManager {
 
         linkInputConfigs = newLinkInputConfigs
         notificationInputConfigs = newNotificationInputConfigs
+        actionInputConfigs = config.inputs.action.toList()
         entries = newEntries.toList()
         LogManager.logDebug("INPUT", "InputManager initialized: ${newEntries.size} inputs registered")
     }
@@ -383,6 +386,7 @@ object InputManager {
         entries = emptyList()
         linkInputConfigs = emptyList()
         notificationInputConfigs = emptyList()
+        actionInputConfigs = emptyList()
         globalMessageListener = null
         stopEntries(oldEntries)
         inputPluginEngine?.unloadAll()
@@ -421,6 +425,12 @@ object InputManager {
      */
     fun getNotificationInputConfigByName(name: String): NotificationInputConfig? =
         notificationInputConfigs.firstOrNull { it.name == name }
+
+    /**
+     * 查找指定名称的 action input 配置（供 ClipboardRelayEnricher 读取 relay 配置）。
+     */
+    fun getActionInputConfigByName(name: String): ActionInputConfig? =
+        actionInputConfigs.firstOrNull { it.name == name }
 
     /** 获取当前输入插件引擎实例（供调试 API 查询统计与加载状态）。 */
     internal fun getInputPluginEngine(): PluginEngine? = inputPluginEngine

@@ -1,6 +1,8 @@
 package info.loveyu.mfca.config
 
 import info.loveyu.mfca.config.models.ActionInputConfig
+import info.loveyu.mfca.config.models.ClipboardRelayConfig
+import info.loveyu.mfca.config.models.ClipboardRelayEndpointConfig
 import info.loveyu.mfca.config.models.Duration
 import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.models.IconUploadConfig
@@ -262,12 +264,39 @@ internal object InputConfigParser {
                 ActionInputConfig(
                     name = map["name"] as? String ?: return@mapNotNull null,
                     deviceName = map["deviceName"] as? String,
+                    relay = parseClipboardRelay(map["relay"]),
                     whenCondition = map["when"] as? String,
                     deny = map["deny"] as? String,
                     plugins = parseInputPluginConfig(map["plugins"] as? Map<String, Any>),
                 )
             }
         }
+    }
+
+    private fun parseClipboardRelay(raw: Any?): ClipboardRelayConfig? {
+        val map = raw as? Map<*, *> ?: return null
+        val thresholdKb =
+            ((map["thresholdKb"] as? Number)?.toInt() ?: ClipboardRelayConfig.DEFAULT_THRESHOLD_KB)
+                .coerceIn(ClipboardRelayConfig.MIN_THRESHOLD_KB, ClipboardRelayConfig.MAX_THRESHOLD_KB)
+        val endpoints =
+            (map["endpoints"] as? List<*>)?.mapNotNull { item ->
+                val ep = item as? Map<*, *> ?: return@mapNotNull null
+                val url = (ep["url"] as? String)?.trim().orEmpty()
+                if (url.isEmpty()) return@mapNotNull null
+                val encoding = if ((ep["encoding"] as? String)?.lowercase() == "raw") "raw" else "base64"
+                ClipboardRelayEndpointConfig(
+                    url = url,
+                    centerId = (ep["centerId"] as? String)?.takeIf { it.isNotBlank() } ?: "home",
+                    client = (ep["client"] as? String)?.trim().orEmpty(),
+                    token = (ep["token"] as? String)?.trim().orEmpty(),
+                    imageMsgId = (ep["imageMsgId"] as? String)?.takeIf { it.isNotBlank() } ?: "clipboard-image",
+                    textMsgId = (ep["textMsgId"] as? String)?.takeIf { it.isNotBlank() } ?: "clipboard-text",
+                    encoding = encoding,
+                    whenCondition = ep["when"] as? String,
+                    deny = ep["deny"] as? String,
+                )
+            } ?: emptyList()
+        return ClipboardRelayConfig(thresholdKb = thresholdKb, endpoints = endpoints)
     }
 
     private fun parseSystemInputs(raw: Any?): List<SystemInputConfig> {
