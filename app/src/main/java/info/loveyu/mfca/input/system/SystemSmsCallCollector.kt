@@ -14,7 +14,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.provider.CallLog
 import android.provider.Telephony
-import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.config.models.SystemCallConfig
 import info.loveyu.mfca.config.models.SystemSmsConfig
@@ -39,14 +38,8 @@ internal class SystemSmsCallCollector(
     private var sentSmsObserver: ContentObserver? = null
     private var lastSentSmsId: Long = -1L
 
-    private var phoneStateReceiver: BroadcastReceiver? = null
-    private var lastCallState: Int = TelephonyManager.CALL_STATE_IDLE
-    private var pendingFallbackType: String? = null
-    private var pendingFallbackSlotId: Int = -1
-    private var incomingEmittedForRing: Boolean = false
-    private var outgoingEmittedForCall: Boolean = false
-    private var lastKnownCallLogDate: Long = 0L
-    private var pendingFallbackRunnable: Runnable? = null
+    private var callLogObserver: ContentObserver? = null
+    private var lastCallLogId: Long = -1L
 
     fun start() {
         stop()
@@ -59,7 +52,7 @@ internal class SystemSmsCallCollector(
 
         if (smsConfig.received) registerSmsReceived()
         if (smsConfig.sent) registerSmsSentObserver(handler)
-        if (callConfig.incoming || callConfig.outgoing) registerCallStateReceiver(handler)
+        if (callConfig.incoming || callConfig.outgoing) registerCallLogObserver(handler)
     }
 
     fun stop() {
@@ -69,8 +62,6 @@ internal class SystemSmsCallCollector(
         workerHandler = null
         workerThread = null
 
-        pendingFallbackRunnable?.let { handler?.removeCallbacks(it) }
-        pendingFallbackRunnable = null
         handler?.removeCallbacksAndMessages(null)
 
         smsReceiver?.let {
@@ -89,23 +80,18 @@ internal class SystemSmsCallCollector(
         }
         sentSmsObserver = null
 
-        phoneStateReceiver?.let {
+        callLogObserver?.let {
             try {
-                context.unregisterReceiver(it)
+                context.contentResolver.unregisterContentObserver(it)
             } catch (_: Exception) {
             }
         }
-        phoneStateReceiver = null
+        callLogObserver = null
 
         thread?.quitSafely()
         contactHelper?.shutdown()
         contactHelper = null
-        lastCallState = TelephonyManager.CALL_STATE_IDLE
-        pendingFallbackType = null
-        pendingFallbackSlotId = -1
-        incomingEmittedForRing = false
-        outgoingEmittedForCall = false
-        lastKnownCallLogDate = 0L
+        lastCallLogId = -1L
     }
 
     // ── SMS Received ──
@@ -241,148 +227,142 @@ internal class SystemSmsCallCollector(
 
     // ── Calls ──
 
-    private fun registerCallStateReceiver(handler: Handler) {
-        if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) {
-            LogManager.logWarn("SYS_INPUT", "缺少 READ_PHONE_STATE 权限，跳过通话监听")
+    private fun registerCallLogObserver(handler: Handler) {
+        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) {
+            LogManager.logWarn("SYS_INPUT", "缺少 READ_CALL_LOG 权限，跳过通话监听")
             return
         }
         handler.post {
             if (!started) return@post
-            lastKnownCallLogDate = queryLatestCall()?.second ?: 0L
+            // Android 15 对动态注册的 ACTION_PHONE_STATE_CHANGED 广播施加 READ_PRIVILEGED_PHONE_STATE 拦截，
+            // 直接监听 CallLog 内容变化可在无特权权限下可靠获取来/去电号码与发生时间。
+            lastCallLogId = queryLatestCallLogId()
             if (!started) return@post
-            val receiver =
-                object : BroadcastReceiver() {
-                    override fun onReceive(ctx: Context?, intent: Intent?) {
-                        if (!started || intent?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
-                        val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-                        @Suppress("DEPRECATION")
-                        val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.trim().orEmpty()
-                        val slotId =
-                            intent.getIntExtra(
-                                "subscription",
-                                intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1),
-                            )
-                        handler.post {
-                            if (!started) return@post
-                            handlePhoneStateChanged(handler, stateStr, number, slotId)
-                        }
+            val observer =
+                object : ContentObserver(handler) {
+                    override fun onChange(selfChange: Boolean) {
+                        if (!started) return
+                        checkNewCallLogs()
                     }
                 }
             try {
-                ContextCompat.registerReceiver(
-                    context,
-                    receiver,
-                    IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED),
-                    ContextCompat.RECEIVER_EXPORTED,
-                )
+                context.contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, observer)
                 if (!started) {
-                    try {
-                        context.unregisterReceiver(receiver)
-                    } catch (_: Exception) {
-                    }
+                    context.contentResolver.unregisterContentObserver(observer)
                 } else {
-                    phoneStateReceiver = receiver
+                    callLogObserver = observer
                 }
             } catch (e: Exception) {
-                LogManager.logWarn("SYS_INPUT", "Register ACTION_PHONE_STATE_CHANGED receiver failed: ${e.message}")
+                LogManager.logWarn("SYS_INPUT", "Register CallLog observer failed: ${e.message}")
             }
         }
     }
 
-    private fun handlePhoneStateChanged(handler: Handler, stateStr: String, number: String, slotId: Int) {
-        when (stateStr) {
-            TelephonyManager.EXTRA_STATE_RINGING -> {
-                cancelPendingFallback(handler)
-                val enteringRing = lastCallState != TelephonyManager.CALL_STATE_RINGING
-                if (enteringRing) {
-                    // 同时覆盖 IDLE->RINGING 与通话中来电等待 OFFHOOK->RINGING。
-                    incomingEmittedForRing = false
-                    lastKnownCallLogDate = queryLatestCall()?.second ?: lastKnownCallLogDate
-                    if (callConfig.incoming) {
-                        pendingFallbackType = "in-call"
-                        pendingFallbackSlotId = slotId
-                    }
+    private fun queryLatestCallLogId(): Long {
+        return try {
+            val queryArgs =
+                Bundle().apply {
+                    putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(CallLog.Calls._ID))
+                    putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+                    putInt(ContentResolver.QUERY_ARG_LIMIT, 1)
                 }
-                lastCallState = TelephonyManager.CALL_STATE_RINGING
-                if (callConfig.incoming && !incomingEmittedForRing && number.isNotEmpty()) {
-                    incomingEmittedForRing = true
-                    pendingFallbackType = null
-                    pendingFallbackSlotId = -1
-                    emitCallEvent("in-call", number, slotId)
-                }
-            }
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                cancelPendingFallback(handler)
-                val fromIdle = lastCallState == TelephonyManager.CALL_STATE_IDLE
-                if (fromIdle) {
-                    outgoingEmittedForCall = false
-                    lastKnownCallLogDate = queryLatestCall()?.second ?: lastKnownCallLogDate
-                    if (callConfig.outgoing) {
-                        pendingFallbackType = "out-call"
-                        pendingFallbackSlotId = slotId
-                    }
-                }
-                lastCallState = TelephonyManager.CALL_STATE_OFFHOOK
-                if (callConfig.outgoing && pendingFallbackType == "out-call" && !outgoingEmittedForCall && number.isNotEmpty()) {
-                    outgoingEmittedForCall = true
-                    pendingFallbackType = null
-                    pendingFallbackSlotId = -1
-                    emitCallEvent("out-call", number, slotId)
-                }
-            }
-            TelephonyManager.EXTRA_STATE_IDLE -> {
-                val typeToFallback = pendingFallbackType
-                val fallbackSlotId = pendingFallbackSlotId
-                val baselineDate = lastKnownCallLogDate
-                lastCallState = TelephonyManager.CALL_STATE_IDLE
-                pendingFallbackType = null
-                pendingFallbackSlotId = -1
-                incomingEmittedForRing = false
-                outgoingEmittedForCall = false
-                if (typeToFallback != null) {
-                    scheduleCallLogFallback(handler, typeToFallback, fallbackSlotId, baselineDate, attempt = 0)
-                }
-            }
+            context.contentResolver
+                .query(
+                    CallLog.Calls.CONTENT_URI,
+                    arrayOf(CallLog.Calls._ID),
+                    queryArgs,
+                    null,
+                )
+                ?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
+        } catch (e: Exception) {
+            LogManager.logWarn("SYS_INPUT", "Query latest call log id failed: ${e.message}")
+            0L
         }
     }
 
-    private fun scheduleCallLogFallback(
-        handler: Handler,
+    private fun checkNewCallLogs() {
+        try {
+            val queryArgs =
+                Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${CallLog.Calls._ID} > ?")
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(lastCallLogId.toString()))
+                    putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(CallLog.Calls._ID))
+                    putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_ASCENDING)
+                }
+            context.contentResolver
+                .query(
+                    CallLog.Calls.CONTENT_URI,
+                    arrayOf(
+                        CallLog.Calls._ID,
+                        CallLog.Calls.NUMBER,
+                        CallLog.Calls.TYPE,
+                        CallLog.Calls.DATE,
+                        CallLog.Calls.DURATION,
+                    ),
+                    queryArgs,
+                    null,
+                )
+                ?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (id <= lastCallLogId) continue
+                        lastCallLogId = id
+                        val number = c.getString(1)?.trim().orEmpty()
+                        val callType = c.getInt(2)
+                        val dateMs = c.getLong(3)
+                        val durationSec = c.getLong(4).coerceAtLeast(0L)
+                        if (number.isEmpty()) continue
+                        val eventType =
+                            when {
+                                callType == CallLog.Calls.OUTGOING_TYPE && callConfig.outgoing -> "out-call"
+                                callType != CallLog.Calls.OUTGOING_TYPE && callConfig.incoming -> "in-call"
+                                else -> continue
+                            }
+                        val callStatus = mapCallStatus(callType)
+                        emitCallEvent(
+                            type = eventType,
+                            phone = number,
+                            slotId = -1,
+                            timestampSec = dateMs / 1000.0,
+                            callStatus = callStatus,
+                            durationSec = durationSec,
+                        )
+                    }
+                }
+        } catch (e: Exception) {
+            LogManager.logWarn("SYS_INPUT", "Query new call logs failed: ${e.message}")
+        }
+    }
+
+    private fun mapCallStatus(callType: Int): String =
+        when (callType) {
+            CallLog.Calls.INCOMING_TYPE -> "answered"
+            CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+            CallLog.Calls.MISSED_TYPE -> "missed"
+            CallLog.Calls.VOICEMAIL_TYPE -> "voicemail"
+            CallLog.Calls.REJECTED_TYPE -> "rejected"
+            CallLog.Calls.BLOCKED_TYPE -> "blocked"
+            CallLog.Calls.ANSWERED_EXTERNALLY_TYPE -> "answered_externally"
+            else -> "unknown"
+        }
+
+    private fun emitCallEvent(
         type: String,
+        phone: String,
         slotId: Int,
-        baselineDate: Long,
-        attempt: Int,
+        timestampSec: Double,
+        callStatus: String,
+        durationSec: Long,
     ) {
-        val delayMs = CALL_LOG_FALLBACK_DELAYS_MS[attempt]
-        val runnable = Runnable {
-            pendingFallbackRunnable = null
-            if (!started) return@Runnable
-            val latest = queryLatestCall()
-            if (latest != null && latest.second > baselineDate && latest.first.isNotEmpty()) {
-                lastKnownCallLogDate = latest.second
-                emitCallEvent(type, latest.first, slotId)
-            } else if (attempt + 1 < CALL_LOG_FALLBACK_DELAYS_MS.size) {
-                scheduleCallLogFallback(handler, type, slotId, baselineDate, attempt + 1)
-            } else {
-                LogManager.logWarn("SYS_INPUT", "通话结束兜底未获取到新号码 (type=$type)")
-            }
-        }
-        pendingFallbackRunnable = runnable
-        handler.postDelayed(runnable, delayMs)
-    }
-
-    private fun cancelPendingFallback(handler: Handler) {
-        pendingFallbackRunnable?.let { handler.removeCallbacks(it) }
-        pendingFallbackRunnable = null
-    }
-
-    private fun emitCallEvent(type: String, phone: String, slotId: Int) {
         val contact = contactHelper?.lookup(phone)
         val json =
             JSONObject().apply {
                 put("type", type)
                 put("phone", phone)
                 put("slot_id", slotId)
+                put("call_status", callStatus)
+                put("duration", durationSec)
+                if (timestampSec > 0.0) put("t", timestampSec)
                 if (contact != null) {
                     if (contact.name.isNotEmpty()) put("contact_name", contact.name)
                     if (contact.avatarUrl.isNotEmpty()) put("contact_avatar", contact.avatarUrl)
@@ -391,40 +371,6 @@ internal class SystemSmsCallCollector(
         onEvent(json)
     }
 
-    private fun queryLatestCall(): Pair<String, Long>? {
-        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return null
-        return try {
-            val queryArgs =
-                Bundle().apply {
-                    putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(CallLog.Calls.DATE))
-                    putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
-                    putInt(ContentResolver.QUERY_ARG_LIMIT, 1)
-                }
-            context.contentResolver
-                .query(
-                    CallLog.Calls.CONTENT_URI,
-                    arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE),
-                    queryArgs,
-                    null,
-                )
-                ?.use { c ->
-                    if (c.moveToFirst()) {
-                        (c.getString(0)?.trim().orEmpty()) to c.getLong(1)
-                    } else {
-                        null
-                    }
-                }
-        } catch (e: Exception) {
-            LogManager.logWarn("SYS_INPUT", "Query latest call log failed: ${e.message}")
-            null
-        }
-    }
-
     private fun hasPermission(perm: String): Boolean =
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-
-    private companion object {
-        // 首次 1.5s，若未写入 CallLog 再追加等待 2.5s 重试一次（共 4s 窗口）。
-        val CALL_LOG_FALLBACK_DELAYS_MS = longArrayOf(1500L, 2500L)
-    }
 }
