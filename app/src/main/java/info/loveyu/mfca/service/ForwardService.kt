@@ -179,6 +179,9 @@ class ForwardService : Service() {
         }
         tickController.start()
         registerScreenEvents()
+        info.loveyu.mfca.util.network.WifiEventMonitor.start(this) { event ->
+            info.loveyu.mfca.script.ScriptRuntime.getInstance(this).dispatchWifiEvent(event)
+        }
         scheduleWatchdogJob()
     }
 
@@ -328,6 +331,7 @@ class ForwardService : Service() {
         val stopGen = lifecycleGeneration.incrementAndGet()
         stopForeground(STOP_FOREGROUND_REMOVE)
         unregisterScreenEvents()
+        info.loveyu.mfca.util.network.WifiEventMonitor.stop()
         if (serviceInstance === this) {
             serviceInstance = null
         }

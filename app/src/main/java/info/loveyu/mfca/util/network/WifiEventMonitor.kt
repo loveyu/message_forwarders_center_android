@@ -1,0 +1,229 @@
+package info.loveyu.mfca.util.network
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import info.loveyu.mfca.util.LogManager
+import org.json.JSONObject
+import java.net.Inet4Address
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 标准化 WiFi 网络事件。
+ */
+data class WifiEvent(
+    val event: String,
+    val ssid: String?,
+    val bssid: String?,
+    val ip: String?,
+    val validated: Boolean,
+    val captivePortal: Boolean,
+    val networkHandle: Long,
+    val timestamp: Long = System.currentTimeMillis(),
+) {
+    fun toJsonObject(): JSONObject =
+        JSONObject().apply {
+            put("event", event)
+            put("ssid", ssid ?: JSONObject.NULL)
+            put("bssid", bssid ?: JSONObject.NULL)
+            put("ip", ip ?: JSONObject.NULL)
+            put("validated", validated)
+            put("captivePortal", captivePortal)
+            put("networkHandle", networkHandle)
+            put("timestamp", timestamp)
+        }
+
+    fun toJsonString(): String = toJsonObject().toString()
+}
+
+/**
+ * 独立 WiFi 事件监听器。
+ *
+ * 与现有 [info.loveyu.mfca.link.LinkNetworkMonitor] 解耦，使用 `NetworkRequest(TRANSPORT_WIFI)`
+ * 监听尚未通过二次认证（非默认路由）的 WiFi 网络生命周期，覆盖：
+ * `wifi_available`、`wifi_lost`、`wifi_bssid_changed`、`wifi_captive_portal`、`wifi_validated`。
+ */
+internal object WifiEventMonitor {
+    private const val TAG = "SCRIPT"
+    private const val DEBOUNCE_WINDOW_MS = 2_000L
+
+    private var connectivityManager: ConnectivityManager? = null
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var listener: ((WifiEvent) -> Unit)? = null
+
+    private val activeNetworks = ConcurrentHashMap<Long, Network>()
+    private val lastSignatures = ConcurrentHashMap<Long, Pair<String, Long>>()
+
+    @Volatile
+    private var lastBssid: String? = null
+
+    @Volatile
+    private var lastEvent: WifiEvent? = null
+
+    /** 启动监听；重复调用会先清理旧回调。 */
+    fun start(
+        context: Context,
+        onEvent: (WifiEvent) -> Unit,
+    ) {
+        stop()
+        val appCtx = context.applicationContext
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        listener = onEvent
+        connectivityManager = cm
+
+        val request =
+            NetworkRequest
+                .Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+
+        val cb =
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    activeNetworks[network.networkHandle] = network
+                    NetworkChecker.invalidateCache()
+                    val caps = cm.getNetworkCapabilities(network)
+                    val event = buildEvent(appCtx, cm, network, caps, "wifi_available")
+                    lastBssid = event.bssid
+                    emitIfNeeded(event)
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    caps: NetworkCapabilities,
+                ) {
+                    activeNetworks[network.networkHandle] = network
+                    NetworkChecker.invalidateCache()
+                    val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+                    val currentBssid = NetworkChecker.getCurrentBssid(appCtx)
+
+                    val previousBssid = lastBssid
+                    lastBssid = currentBssid
+
+                    when {
+                        captivePortal -> {
+                            emitIfNeeded(buildEvent(appCtx, cm, network, caps, "wifi_captive_portal"))
+                        }
+                        previousBssid != null && currentBssid != null && previousBssid != currentBssid -> {
+                            emitIfNeeded(buildEvent(appCtx, cm, network, caps, "wifi_bssid_changed"))
+                        }
+                        validated -> {
+                            emitIfNeeded(buildEvent(appCtx, cm, network, caps, "wifi_validated"))
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    activeNetworks.remove(network.networkHandle)
+                    lastSignatures.remove(network.networkHandle)
+                    NetworkChecker.invalidateCache()
+                    val event =
+                        WifiEvent(
+                            event = "wifi_lost",
+                            ssid = lastEvent?.takeIf { it.networkHandle == network.networkHandle }?.ssid,
+                            bssid = lastEvent?.takeIf { it.networkHandle == network.networkHandle }?.bssid,
+                            ip = null,
+                            validated = false,
+                            captivePortal = false,
+                            networkHandle = network.networkHandle,
+                        )
+                    if (activeNetworks.isEmpty()) {
+                        lastBssid = null
+                    }
+                    emitIfNeeded(event, bypassSignatureDedup = true)
+                }
+            }
+
+        try {
+            cm.registerNetworkCallback(request, cb)
+            callback = cb
+            LogManager.logInfo(TAG, "WifiEventMonitor started")
+        } catch (e: Exception) {
+            LogManager.logWarn(TAG, "WifiEventMonitor register failed: ${e.message}")
+        }
+    }
+
+    /** 停止监听并清理活跃网络句柄映射。 */
+    fun stop() {
+        val cb = callback
+        if (cb != null) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        callback = null
+        connectivityManager = null
+        listener = null
+        activeNetworks.clear()
+        lastSignatures.clear()
+    }
+
+    /** 按 `networkHandle` 查找当前活跃的 WiFi [Network] 实例。 */
+    fun getNetwork(networkHandle: Long): Network? = activeNetworks[networkHandle]
+
+    /** 获取当前最近一次捕获的 WiFi 状态（无缓存时尝试从活跃网络构建）。 */
+    fun getCurrentWifi(context: Context): WifiEvent? {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val entry = activeNetworks.entries.firstOrNull()
+        if (cm != null && entry != null) {
+            val caps = cm.getNetworkCapabilities(entry.value)
+            return buildEvent(context.applicationContext, cm, entry.value, caps, "snapshot")
+        }
+        return lastEvent
+    }
+
+    /** 获取最近一次派发的 WiFi 事件。 */
+    fun getLastEvent(): WifiEvent? = lastEvent
+
+    // ── Helpers ──
+
+    private fun buildEvent(
+        context: Context,
+        cm: ConnectivityManager,
+        network: Network,
+        caps: NetworkCapabilities?,
+        eventType: String,
+    ): WifiEvent {
+        val lp: LinkProperties? = cm.getLinkProperties(network)
+        val ipv4 =
+            lp
+                ?.linkAddresses
+                ?.mapNotNull { it.address as? Inet4Address }
+                ?.firstOrNull()
+                ?.hostAddress
+        val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val captivePortal = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+        return WifiEvent(
+            event = eventType,
+            ssid = NetworkChecker.getCurrentSsid(context),
+            bssid = NetworkChecker.getCurrentBssid(context),
+            ip = ipv4,
+            validated = validated,
+            captivePortal = captivePortal,
+            networkHandle = network.networkHandle,
+        )
+    }
+
+    private fun emitIfNeeded(
+        event: WifiEvent,
+        bypassSignatureDedup: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        val signature = "${event.event}|${event.bssid.orEmpty()}|${event.validated}|${event.captivePortal}"
+        if (!bypassSignatureDedup) {
+            val prev = lastSignatures[event.networkHandle]
+            if (prev != null && prev.first == signature && now - prev.second < DEBOUNCE_WINDOW_MS) {
+                return
+            }
+            lastSignatures[event.networkHandle] = signature to now
+        }
+        lastEvent = event
+        LogManager.logDebug(
+            TAG,
+            "WiFi event=${event.event} ssid=${event.ssid ?: "unknown"} portal=${event.captivePortal} validated=${event.validated}",
+        )
+        listener?.invoke(event)
+    }
+}

@@ -1,0 +1,165 @@
+package info.loveyu.mfca.script
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 独立脚本文件与触发规则注册表。
+ *
+ * 第一版直接将脚本文本存放于 App 私有目录 `filesDir/scripts/` 下（`.js` 文件），
+ * 触发规则保存在同目录 `rules.json`，保持轻量零迁移成本。
+ */
+internal class ScriptRegistry(
+    context: Context,
+) {
+    private val scriptsDir: File = File(context.filesDir, SCRIPTS_DIR_NAME).apply { mkdirs() }
+    private val rulesFile: File = File(scriptsDir, RULES_FILE_NAME)
+
+    // ── Script Files ──
+
+    /** 保存脚本文本（自动规范化为 .js 文件）。 */
+    @Synchronized
+    fun saveScript(
+        name: String,
+        content: String,
+    ) {
+        val safeName = sanitizeName(name)
+        writeAtomic(File(scriptsDir, "$safeName.js"), content)
+    }
+
+    /** 读取脚本文本，不存在则返回 null。 */
+    @Synchronized
+    fun readScript(name: String): String? {
+        val safeName = sanitizeName(name)
+        val file = File(scriptsDir, "$safeName.js")
+        return if (file.exists()) file.readText() else null
+    }
+
+    /** 删除脚本及其对应触发规则。 */
+    @Synchronized
+    fun deleteScript(name: String): Boolean {
+        val safeName = sanitizeName(name)
+        val file = File(scriptsDir, "$safeName.js")
+        val deleted = file.exists() && file.delete()
+        val remaining = loadRules().filterNot { it.name == safeName }
+        saveRules(remaining)
+        return deleted
+    }
+
+    /** 列出所有已保存脚本名称（不含 .js 后缀）。 */
+    @Synchronized
+    fun listScripts(): List<String> =
+        scriptsDir
+            .listFiles { f -> f.isFile && f.extension == "js" }
+            ?.map { it.nameWithoutExtension }
+            ?.sorted()
+            ?: emptyList()
+
+    // ── Trigger Rules ──
+
+    /** 读取全部触发规则。 */
+    @Synchronized
+    fun loadRules(): List<ScriptRule> {
+        if (!rulesFile.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(rulesFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val eventsArr = obj.optJSONArray("events")
+                    val events =
+                        if (eventsArr != null) {
+                            (0 until eventsArr.length()).map { eventsArr.getString(it) }
+                        } else {
+                            emptyList()
+                        }
+                    add(
+                        ScriptRule(
+                            name = obj.getString("name"),
+                            enabled = obj.optBoolean("enabled", true),
+                            events = events,
+                            ssid = obj.optString("ssid", "").takeIf { it.isNotBlank() },
+                            captivePortalOnly = obj.optBoolean("captivePortalOnly", false),
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 更新或新增单条触发规则。 */
+    @Synchronized
+    fun upsertRule(rule: ScriptRule) {
+        val safeRule = rule.copy(name = sanitizeName(rule.name))
+        val updated = loadRules().filterNot { it.name == safeRule.name } + safeRule
+        saveRules(updated)
+    }
+
+    /** 按事件参数筛选命中的启用规则。 */
+    @Synchronized
+    fun matchRules(
+        eventType: String,
+        ssid: String?,
+        captivePortal: Boolean,
+    ): List<ScriptRule> =
+        loadRules().filter { rule ->
+            if (!rule.enabled) return@filter false
+            if (rule.events.isNotEmpty() && eventType !in rule.events) return@filter false
+            if (rule.captivePortalOnly && !captivePortal) return@filter false
+            if (rule.ssid != null && rule.ssid != ssid) return@filter false
+            true
+        }
+
+    // ── Helpers ──
+
+    private fun saveRules(rules: List<ScriptRule>) {
+        val arr = JSONArray()
+        rules.forEach { rule ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", rule.name)
+                    put("enabled", rule.enabled)
+                    put("events", JSONArray(rule.events))
+                    if (rule.ssid != null) put("ssid", rule.ssid)
+                    put("captivePortalOnly", rule.captivePortalOnly)
+                },
+            )
+        }
+        writeAtomic(rulesFile, arr.toString(2))
+    }
+
+    private fun writeAtomic(
+        target: File,
+        content: String,
+    ) {
+        val tmp = File(target.parentFile, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                target.writeText(content)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun sanitizeName(name: String): String {
+        val trimmed = name.trim().removeSuffix(".js")
+        require(trimmed.isNotEmpty() && trimmed.matches(SAFE_NAME_REGEX)) {
+            "非法脚本名称：$name（仅允许字母、数字、下划线、短横线）"
+        }
+        return trimmed
+    }
+
+    companion object {
+        private const val SCRIPTS_DIR_NAME = "scripts"
+        private const val RULES_FILE_NAME = "rules.json"
+        private val SAFE_NAME_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+    }
+}

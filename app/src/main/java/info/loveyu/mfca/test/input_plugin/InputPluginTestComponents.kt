@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -145,12 +146,13 @@ fun InputPluginTestScreen(
                                 readOnly = true,
                                 label = { Text("Scenario") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = scenarioDropdownExpanded) },
-                                modifier = Modifier.fillMaxWidth().menuAnchor(),
+                                modifier = Modifier.fillMaxWidth().menuAnchor(androidx.compose.material3.ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                                 singleLine = true,
                             )
-                            ExposedDropdownMenu(
+                            DropdownMenu(
                                 expanded = scenarioDropdownExpanded,
                                 onDismissRequest = { scenarioDropdownExpanded = false },
+                                modifier = Modifier.exposedDropdownSize(),
                             ) {
                                 scenarios.forEachIndexed { index, scenario ->
                                     DropdownMenuItem(

@@ -38,6 +38,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 添加通知权限（Android 13及以上需要） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 后台弹窗与悬浮窗权限（原生 Android 及部分 ROM 后台弹出界面豁免） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 添加读取媒体图片权限（Android 13及以上需要） -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- 添加读取外部存储权限（Android 12及以下需要） -->
@@ -263,6 +265,27 @@
             android:finishOnTaskLaunch="true"
             android:noHistory="true"
             android:taskAffinity="" />
+
+        <!-- 通用弹窗 Activity（支持 card / html / url） -->
+        <activity
+            android:name=".ui.popup.PopupActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FlowGate.Popup"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 独立进程弹窗 Activity（绑定特定未认证 WiFi Network，避免影响主进程长连接） -->
+        <activity
+            android:name=".ui.popup.PortalPopupActivity"
+            android:process=":popup"
+            android:exported="false"
+            android:theme="@style/Theme.FlowGate.Popup"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- 快捷剪贴板/相册图片捕获透明浮动Activity -->
         <activity

@@ -168,6 +168,7 @@ internal class DebugApiServer(
     private val notificationHandlers = DebugApiNotificationHandlers(context.applicationContext)
     private val traceHandlers = DebugApiTraceHandlers(context.applicationContext)
     private val toolHandlers = DebugApiToolHandlers(context.applicationContext)
+    private val scriptHandlers = DebugApiScriptHandlers(context.applicationContext)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -373,6 +374,18 @@ internal class DebugApiServer(
                 toolHandlers.handleListAppCheckTargets()
             uri == "/api/debug/tools/installed-apps" && method == Method.GET ->
                 toolHandlers.handleListInstalledApps(query)
+            uri == "/api/debug/scripts" && method == Method.GET ->
+                scriptHandlers.handleListScripts()
+            uri == "/api/debug/scripts/save" && method == Method.POST ->
+                scriptHandlers.handleSaveScript(body)
+            uri == "/api/debug/scripts/delete" && method == Method.POST ->
+                scriptHandlers.handleDeleteScript(body)
+            uri == "/api/debug/scripts/run" && method == Method.POST ->
+                scriptHandlers.handleRunScript(body)
+            uri == "/api/debug/popup/test" && method == Method.POST ->
+                scriptHandlers.handlePopupTest(body)
+            uri == "/api/debug/wifi/status" && method == Method.GET ->
+                scriptHandlers.handleWifiStatus()
             uri == "/api/debug/tools/app-check/targets" && method == Method.POST ->
                 toolHandlers.handleUpsertAppCheckTarget(body)
             uri == "/api/debug/tools/app-check/targets/delete" && method == Method.POST ->

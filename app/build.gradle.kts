@@ -194,7 +194,11 @@ val prepareUdp2RawLibraries =
 
 android {
     namespace = "info.loveyu.mfca"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "info.loveyu.mfca"
@@ -312,8 +316,10 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.paho.mqtt)
     implementation(libs.okhttp)
+    implementation(libs.quickjs.kt)
     testImplementation(libs.junit)
     testImplementation(libs.json)
+    testImplementation(libs.quickjs.kt.jvm)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

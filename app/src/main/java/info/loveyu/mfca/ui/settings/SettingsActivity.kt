@@ -244,6 +244,9 @@ fun SettingsScreenContent(
                 )
             }
             item {
+                PopupPermissionCard()
+            }
+            item {
                 AutoStartCard(
                     autoStart = autoStart,
                     onAutoStartChange = { enabled ->

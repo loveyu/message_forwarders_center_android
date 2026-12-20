@@ -390,6 +390,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_tt.add_argument("target_action", nargs="?", choices=["list", "delete"], default="list")
     p_tt.add_argument("--id", default="", help="删除时指定检查项 id")
 
+    p_script = sub.add_parser("script", help="独立 JS 脚本管理与试跑")
+    sc_sub = p_script.add_subparsers(dest="script_cmd", required=True)
+    sc_sub.add_parser("list", help="列出已保存脚本与触发规则")
+    p_sc_save = sc_sub.add_parser("save", help="保存本地脚本文件到设备")
+    p_sc_save.add_argument("name", help="脚本名称（不含 .js 后缀）")
+    p_sc_save.add_argument("file", help="本地 JS 文件路径")
+    p_sc_save.add_argument("--events", default="", help="逗号分隔的触发事件名")
+    p_sc_save.add_argument("--ssid", default="", help="可选：限定触发 SSID")
+    p_sc_save.add_argument("--captive-portal-only", action="store_true", help="仅在 Captive Portal 时触发")
+    p_sc_del = sc_sub.add_parser("delete", help="删除脚本及其触发规则")
+    p_sc_del.add_argument("name", help="脚本名称")
+    p_sc_run = sc_sub.add_parser("run", help="试跑一段脚本或已保存脚本")
+    p_sc_run.add_argument("--name", default="", help="已保存脚本名称")
+    p_sc_run.add_argument("--code", default="", help="直接传入 JS 源码")
+    p_sc_run.add_argument("--file", default="", help="从本地 JS 文件读取源码")
+    p_sc_run.add_argument("--event", default="", help="可选：模拟 event JSON 字符串")
+    p_sc_run.add_argument("--timeout", type=int, default=10000, help="超时毫秒数")
+
+    p_popup = sub.add_parser("popup", help="通用弹窗组件测试")
+    pp_sub = p_popup.add_subparsers(dest="popup_cmd", required=True)
+    p_pp_test = pp_sub.add_parser("test", help="发送 JSON 请求弹出 card/html/url 弹窗")
+    p_pp_test.add_argument("--json", required=True, help="PopupRequest JSON 字符串")
+
+    sub.add_parser("wifi-status", help="查看 WifiEventMonitor 当前状态与最近事件")
+
     return parser
 
 
@@ -839,6 +864,50 @@ def main() -> int:
             else:
                 status, payload = request_api(base_url, token, "GET", "/api/debug/tools/app-check/targets")
             return print_result(status, payload, args.raw)
+
+    if args.cmd == "script":
+        if args.script_cmd == "list":
+            status, payload = request_api(base_url, token, "GET", "/api/debug/scripts")
+            return print_result(status, payload, args.raw)
+        if args.script_cmd == "save":
+            content = Path(args.file).read_text(encoding="utf-8")
+            req_data: dict[str, Any] = {"name": args.name, "content": content}
+            if args.events or args.ssid or args.captive_portal_only:
+                req_data["rule"] = {
+                    "enabled": True,
+                    "events": [e.strip() for e in args.events.split(",") if e.strip()],
+                    "ssid": args.ssid or None,
+                    "captivePortalOnly": bool(args.captive_portal_only),
+                }
+            body = json.dumps(req_data).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/scripts/save", body=body)
+            return print_result(status, payload, args.raw)
+        if args.script_cmd == "delete":
+            body = json.dumps({"name": args.name}).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/scripts/delete", body=body)
+            return print_result(status, payload, args.raw)
+        if args.script_cmd == "run":
+            req_data = {"timeoutMs": args.timeout}
+            if args.name:
+                req_data["name"] = args.name
+            if args.code:
+                req_data["script"] = args.code
+            elif args.file:
+                req_data["script"] = Path(args.file).read_text(encoding="utf-8")
+            if args.event:
+                req_data["event"] = json.loads(args.event)
+            body = json.dumps(req_data).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/scripts/run", body=body, timeout=max(20.0, args.timeout / 1000.0 + 10.0))
+            return print_result(status, payload, args.raw)
+
+    if args.cmd == "popup" and args.popup_cmd == "test":
+        body = json.dumps(json.loads(args.json)).encode("utf-8")
+        status, payload = request_api(base_url, token, "POST", "/api/debug/popup/test", body=body, timeout=70.0)
+        return print_result(status, payload, args.raw)
+
+    if args.cmd == "wifi-status":
+        status, payload = request_api(base_url, token, "GET", "/api/debug/wifi/status")
+        return print_result(status, payload, args.raw)
 
     return 1
 
