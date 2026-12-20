@@ -142,6 +142,16 @@
             android:theme="@style/Theme.FlowGate" />
 
         <activity
+            android:name=".m2m.ui.M2mRuntimeDetailActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
+            android:name=".m2m.ui.M2mYamlViewerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
             android:name=".m2m.ui.GeoManageActivity"
             android:exported="false"
             android:theme="@style/Theme.FlowGate" />

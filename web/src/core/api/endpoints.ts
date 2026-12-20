@@ -1,3 +1,10 @@
+import type {
+  M2mCandidateConfigData,
+  M2mConnectionsData,
+  M2mDnsQueryData,
+  M2mProvidersData,
+  M2mProxiesData,
+} from "./m2mRuntimeTypes"
 import { debugRequest } from "./client"
 import type {
   AppCheckRunData,
@@ -423,5 +430,66 @@ export const debugApi = {
       method: "POST",
       body: params ?? {},
       timeoutMs: 20_000,
+    }),
+
+  getM2mProxies: (opt?: SignalOpt) =>
+    debugRequest<M2mProxiesData>("/api/debug/m2m/proxies", { signal: opt?.signal }),
+
+  selectM2mProxy: (group: string, name: string) =>
+    debugRequest<{ group: string; name: string }>("/api/debug/m2m/proxies/select", {
+      method: "POST",
+      body: { group, name },
+    }),
+
+  testM2mProxyDelay: (name: string, timeoutMs = 5000) =>
+    debugRequest<{ name: string; delay: number }>("/api/debug/m2m/proxies/delay", {
+      method: "POST",
+      body: { name, timeoutMs },
+      timeoutMs: Math.max(timeoutMs + 5000, 10_000),
+    }),
+
+  getM2mProviders: (opt?: SignalOpt) =>
+    debugRequest<M2mProvidersData>("/api/debug/m2m/providers", { signal: opt?.signal }),
+
+  updateM2mProvider: (name: string, type: "Proxy" | "Rule") =>
+    debugRequest<{ name: string; type: string }>("/api/debug/m2m/providers/update", {
+      method: "POST",
+      body: { name, type },
+      timeoutMs: 35_000,
+    }),
+
+  healthcheckM2mProvider: (name: string) =>
+    debugRequest<{ name: string }>("/api/debug/m2m/providers/healthcheck", {
+      method: "POST",
+      body: { name },
+      timeoutMs: 35_000,
+    }),
+
+  getM2mConnections: (opt?: SignalOpt) =>
+    debugRequest<M2mConnectionsData>("/api/debug/m2m/connections", { signal: opt?.signal }),
+
+  closeM2mConnections: (params: { id?: string; all?: boolean }) =>
+    debugRequest<{ closedAll?: boolean; closedId?: string }>("/api/debug/m2m/connections/close", {
+      method: "POST",
+      body: params,
+    }),
+
+  getM2mCandidateConfig: (name?: string, opt?: SignalOpt) =>
+    debugRequest<M2mCandidateConfigData>("/api/debug/m2m/candidate-config", {
+      query: name ? { name } : undefined,
+      signal: opt?.signal,
+    }),
+
+  queryM2mDns: (name: string, type = "A", opt?: SignalOpt) =>
+    debugRequest<M2mDnsQueryData>("/api/debug/m2m/dns/query", {
+      query: { name, type },
+      timeoutMs: 12_000,
+      signal: opt?.signal,
+    }),
+
+  setM2mLogLevel: (level: "debug" | "info" | "warning" | "error" | "silent") =>
+    debugRequest<{ level: string }>("/api/debug/m2m/log-level", {
+      method: "POST",
+      body: { level },
     }),
 }

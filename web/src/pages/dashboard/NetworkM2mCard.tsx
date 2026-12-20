@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useNavigate } from "react-router"
 import { Button, Card, Descriptions, List, Modal, Space, Tag, Typography, message } from "antd"
 import { debugApi } from "@/core/api/endpoints"
 import type { CellTowerItem, M2mBatchResponse, M2mData, NetworkData } from "@/core/api/types"
@@ -42,6 +43,7 @@ interface NetworkM2mCardProps {
 
 /** 概览页「网络与 M2M / VPN」状态卡片，包含 M2M 批量下载 / 校验 / 测试入口。 */
 export function NetworkM2mCard({ net, m2m, loading, isMobile, onRefresh }: NetworkM2mCardProps) {
+  const navigate = useNavigate()
   const [batchLoading, setBatchLoading] = useState<string | null>(null)
   const [modalTitle, setModalTitle] = useState<string | null>(null)
   const [batchData, setBatchData] = useState<M2mBatchResponse | null>(null)
@@ -79,7 +81,18 @@ export function NetworkM2mCard({ net, m2m, loading, isMobile, onRefresh }: Netwo
   }
 
   return (
-    <Card size="small" title="网络与 M2M / VPN" loading={loading}>
+    <Card
+      size="small"
+      title="网络与 M2M / VPN"
+      loading={loading}
+      extra={
+        m2m?.runtimeStatus === "running" && (
+          <Button size="small" type="link" onClick={() => navigate("/m2m-proxies")}>
+            代理与连接
+          </Button>
+        )
+      }
+    >
       <Descriptions
         size="small"
         column={{ xs: 1, sm: 2 }}

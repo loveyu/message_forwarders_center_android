@@ -362,7 +362,7 @@ class MfcaM2mService : VpnService() {
         // 纯代理模式：不建立 Android VPN TUN，也不启动 bridge，仅运行 m2m 核心提供本地代理服务
         if (selected.effectiveAccessControlMode == M2mAccessControlMode.proxyOnly) {
             M2mManager.onTunDestroyed()
-            M2mManager.onApiReady(artifacts.apiPort, artifacts.apiSecret, serviceScope)
+            M2mManager.onApiReady(artifacts.apiPort, artifacts.apiSecret, serviceScope, artifacts.localProxyPort)
             retryHandler.cancelPendingRetry("proxy-only runtime started")
             retryHandler.retryAttempts = 0
             val message = "m2m 纯代理运行中: ${runningCore.candidateName} (127.0.0.1:${artifacts.localProxyPort})"
@@ -423,7 +423,7 @@ class MfcaM2mService : VpnService() {
         }
 
         // bridge 启动就绪后再启动按需流量统计采集，避免未就绪前降级拉全量 /connections
-        M2mManager.onApiReady(artifacts.apiPort, artifacts.apiSecret, serviceScope)
+        M2mManager.onApiReady(artifacts.apiPort, artifacts.apiSecret, serviceScope, artifacts.localProxyPort)
         LogManager.logDebug("VPN", "VPN bridge started: ${runningBridge.candidateName}")
 
         retryHandler.cancelPendingRetry("runtime started")

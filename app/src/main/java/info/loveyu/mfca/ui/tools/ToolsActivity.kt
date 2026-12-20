@@ -32,6 +32,11 @@ import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Http
+import androidx.compose.material.icons.filled.NetworkPing
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -92,6 +97,11 @@ private enum class ToolRoute(
     BLUETOOTH("蓝牙扫描", "查看已连接/已配对设备，异步扫描 BLE 与经典蓝牙", Icons.Default.Bluetooth),
     CELL("基站扫描", "主动刷新主服务小区与可见物理邻区（NR / LTE / WCDMA / GSM）", Icons.Default.CellTower),
     APP_CHECK("程序运行状态", "检查应用强停态、常驻通知、文件更新与本地 TCP 端口", Icons.AutoMirrored.Filled.FactCheck),
+    DNS("DNS 工具", "支持系统 DNS、UDP 服务器、DoH（可选代理）及 M2M 本地 API 查询", Icons.Default.Dns),
+    PING("Ping 工具", "支持 ICMP Ping 与 TCPing（可选 HTTP/SOCKS5 代理）", Icons.Default.NetworkPing),
+    TRACEROUTE("Traceroute 工具", "逐跳追踪目标路由路径与每跳耗时", Icons.Default.Route),
+    MTR("MTR 工具", "持续逐跳统计丢包率与延迟（Last / Avg / Best / Wrst）", Icons.Default.Timeline),
+    CURL("curl 工具", "HTTP/HTTPS 请求调试，支持自定义头/Body 与可选代理访问", Icons.Default.Http),
 }
 
 @Composable
@@ -138,6 +148,11 @@ private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
                 onRequestPermissions = { permLauncher.launch(it) },
             )
         ToolRoute.APP_CHECK -> AppCheckToolScreen(onBack = backToList)
+        ToolRoute.DNS -> DnsToolScreen(onBack = backToList)
+        ToolRoute.PING -> PingToolScreen(onBack = backToList)
+        ToolRoute.TRACEROUTE -> TracerouteToolScreen(onBack = backToList)
+        ToolRoute.MTR -> MtrToolScreen(onBack = backToList)
+        ToolRoute.CURL -> CurlToolScreen(onBack = backToList)
     }
 }
 

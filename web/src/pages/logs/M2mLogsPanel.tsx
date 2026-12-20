@@ -273,6 +273,15 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
             onChange={(e) => setKeyword(e.target.value)}
             className="w-full sm:w-[200px]"
           />
+          {source === "m2m" && (
+            <Button
+              size="small"
+              type={keyword === "DNS" ? "primary" : "default"}
+              onClick={() => setKeyword((prev) => (prev === "DNS" ? "" : "DNS"))}
+            >
+              DNS
+            </Button>
+          )}
           <Space size={6}>
             <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
             <Typography.Text className="text-xs">自动滚动</Typography.Text>

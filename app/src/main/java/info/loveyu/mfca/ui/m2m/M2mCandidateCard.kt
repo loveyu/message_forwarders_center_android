@@ -49,6 +49,7 @@ import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.m2m.ui.M2mAppSelectActivity
 import info.loveyu.mfca.m2m.ui.M2mCandidateSettingsActivity
+import info.loveyu.mfca.m2m.ui.M2mYamlViewerActivity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -314,6 +315,15 @@ fun M2mCandidateCard(
                             enabled = !isWorking && !uiState.isBusy,
                         )
                         if (cacheState.isCached) {
+                            DropdownMenuItem(
+                                text = { Text("查看 YAML") },
+                                onClick = {
+                                    showMenu = false
+                                    context.startActivity(
+                                        M2mYamlViewerActivity.intent(context, candidate.config.name),
+                                    )
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.vpn_config_delete)) },
                                 onClick = {

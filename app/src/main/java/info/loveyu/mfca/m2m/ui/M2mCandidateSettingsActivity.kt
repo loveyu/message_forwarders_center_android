@@ -253,14 +253,29 @@ private fun CandidateConfigPreviewCard(candidateState: M2mCandidateState) {
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                TextButton(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("configUrl", config.configUrl))
-                        Toast.makeText(context, "已复制配置地址", Toast.LENGTH_SHORT).show()
-                    },
-                ) {
-                    Text("复制 URL")
+                Row {
+                    if (candidateState.configCacheState.isCached) {
+                        TextButton(
+                            onClick = {
+                                context.startActivity(
+                                    M2mYamlViewerActivity.intent(context, config.name),
+                                )
+                            },
+                        ) {
+                            Text("查看 YAML")
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            val cm =
+                                context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                    as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("configUrl", config.configUrl))
+                            Toast.makeText(context, "已复制配置地址", Toast.LENGTH_SHORT).show()
+                        },
+                    ) {
+                        Text("复制 URL")
+                    }
                 }
             }
 

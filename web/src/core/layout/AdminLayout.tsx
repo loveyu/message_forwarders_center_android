@@ -25,6 +25,7 @@ const { Header, Content } = Layout
 const NAV_TITLES: Record<string, string> = {
   "/": "概览",
   "/components": "组件状态",
+  "/m2m-proxies": "M2M 代理",
   "/plugins": "插件状态",
   "/notifications": "通知数据",
   "/traces": "调用链",

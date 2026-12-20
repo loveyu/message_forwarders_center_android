@@ -68,34 +68,76 @@ class M2mLogActivity : ComponentActivity() {
             intent
                 .getStringExtra(EXTRA_SOURCE)
                 ?.let { runCatching { LogSource.valueOf(it) }.getOrNull() } ?: LogSource.M2M
-        setContent { MfcaTheme { VpnLogScreen(source = source, onBack = { finish() }) } }
+        val initialOnlyDns = intent.getBooleanExtra(EXTRA_ONLY_DNS, false)
+        setContent {
+            MfcaTheme {
+                VpnLogScreen(
+                    source = source,
+                    initialOnlyDns = initialOnlyDns,
+                    onBack = { finish() },
+                )
+            }
+        }
     }
 
     companion object {
         private const val EXTRA_SOURCE = "log_source"
+        private const val EXTRA_ONLY_DNS = "only_dns"
 
-        fun intent(context: Context, source: LogSource = LogSource.M2M): Intent =
-            Intent(context, M2mLogActivity::class.java).apply { putExtra(EXTRA_SOURCE, source.name) }
+        fun intent(
+            context: Context,
+            source: LogSource = LogSource.M2M,
+            onlyDns: Boolean = false,
+        ): Intent =
+            Intent(context, M2mLogActivity::class.java).apply {
+                putExtra(EXTRA_SOURCE, source.name)
+                putExtra(EXTRA_ONLY_DNS, onlyDns)
+            }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VpnLogScreen(source: LogSource, onBack: () -> Unit) {
+private fun VpnLogScreen(
+    source: LogSource,
+    initialOnlyDns: Boolean = false,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     var lines by remember(source) { mutableStateOf<List<LogLine>>(emptyList()) }
     var isRunning by remember(source) { mutableStateOf(false) }
     var hasEverStarted by remember(source) { mutableStateOf(false) }
     var onlyStderr by remember(source) { mutableStateOf(false) }
+    var onlyDns by remember(source) { mutableStateOf(initialOnlyDns) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
     val stderrCount by remember { derivedStateOf { lines.count { it.isStderr } } }
+    val dnsCount by remember {
+        derivedStateOf {
+            lines.count {
+                it.text.contains("[DNS]", ignoreCase = true) ||
+                    it.text.contains(":53 ") ||
+                    it.text.contains(":53]")
+            }
+        }
+    }
     val visibleLines by
-        remember(onlyStderr) {
-            derivedStateOf { if (onlyStderr) lines.filter { it.isStderr } else lines }
+        remember(onlyStderr, onlyDns) {
+            derivedStateOf {
+                when {
+                    onlyStderr -> lines.filter { it.isStderr }
+                    onlyDns ->
+                        lines.filter {
+                            it.text.contains("[DNS]", ignoreCase = true) ||
+                                it.text.contains(":53 ") ||
+                                it.text.contains(":53]")
+                        }
+                    else -> lines
+                }
+            }
         }
     val isAtBottom by remember {
         derivedStateOf {
@@ -285,19 +327,35 @@ private fun VpnLogScreen(source: LogSource, onBack: () -> Unit) {
         },
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            if (lines.isNotEmpty() || onlyStderr) {
+            if (lines.isNotEmpty() || onlyStderr || onlyDns) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
-                        selected = !onlyStderr,
-                        onClick = { onlyStderr = false },
+                        selected = !onlyStderr && !onlyDns,
+                        onClick = {
+                            onlyStderr = false
+                            onlyDns = false
+                        },
                         label = { Text("全部 (${lines.size})") },
                     )
+                    if (source == LogSource.M2M) {
+                        FilterChip(
+                            selected = onlyDns,
+                            onClick = {
+                                onlyDns = !onlyDns
+                                if (onlyDns) onlyStderr = false
+                            },
+                            label = { Text("DNS ($dnsCount)") },
+                        )
+                    }
                     FilterChip(
                         selected = onlyStderr,
-                        onClick = { onlyStderr = true },
+                        onClick = {
+                            onlyStderr = !onlyStderr
+                            if (onlyStderr) onlyDns = false
+                        },
                         label = { Text("仅 stderr ($stderrCount)") },
                     )
                 }

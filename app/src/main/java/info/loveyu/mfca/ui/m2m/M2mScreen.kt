@@ -3,6 +3,7 @@
 package info.loveyu.mfca.ui.m2m
 
 import android.app.Activity
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.service.MfcaM2mService
+import info.loveyu.mfca.m2m.ui.M2mRuntimeDetailActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -221,6 +223,47 @@ fun M2mScreen(contentPadding: PaddingValues) {
         }
 
         if (uiState.runtimeStatus == M2mRuntimeStatus.running) {
+            item(key = "runtime_proxies_entry") {
+                ElevatedCard(
+                    shape = RoundedCornerShape(14.dp),
+                    modifier =
+                        Modifier.fillMaxWidth().clickable {
+                            context.startActivity(
+                                Intent(context, M2mRuntimeDetailActivity::class.java),
+                            )
+                        },
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "代理与连接",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "策略组 · Provider 节点 · 活跃连接与测速",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "打开代理与连接",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             item {
                 M2mTrafficCard(trafficStats = trafficStats)
             }

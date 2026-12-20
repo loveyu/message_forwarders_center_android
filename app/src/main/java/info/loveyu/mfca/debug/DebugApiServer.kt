@@ -162,6 +162,7 @@ internal class DebugApiServer(
     private val pluginHandlers = DebugApiPluginHandlers(context.applicationContext)
     private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
     private val m2mLogHandlers = DebugApiM2mLogHandlers()
+    private val m2mRuntimeHandlers = DebugApiM2mRuntimeHandlers(context)
     private val fileHandlers = DebugApiFileHandlers(context.applicationContext)
     private val backupHandlers = DebugApiBackupHandlers(context.applicationContext)
     private val notificationHandlers = DebugApiNotificationHandlers(context.applicationContext)
@@ -284,6 +285,28 @@ internal class DebugApiServer(
                 m2mLogHandlers.handleGetLogs(query)
             uri == "/api/debug/m2m/logs/clear" && method == Method.POST ->
                 m2mLogHandlers.handleClearLogs(body)
+            uri == "/api/debug/m2m/proxies" && method == Method.GET ->
+                m2mRuntimeHandlers.handleGetProxies()
+            uri == "/api/debug/m2m/proxies/select" && method == Method.POST ->
+                m2mRuntimeHandlers.handleSelectProxy(body)
+            uri == "/api/debug/m2m/proxies/delay" && method == Method.POST ->
+                m2mRuntimeHandlers.handleTestProxyDelay(body)
+            uri == "/api/debug/m2m/providers" && method == Method.GET ->
+                m2mRuntimeHandlers.handleGetProviders()
+            uri == "/api/debug/m2m/providers/update" && method == Method.POST ->
+                m2mRuntimeHandlers.handleUpdateProvider(body)
+            uri == "/api/debug/m2m/providers/healthcheck" && method == Method.POST ->
+                m2mRuntimeHandlers.handleHealthcheckProvider(body)
+            uri == "/api/debug/m2m/connections" && method == Method.GET ->
+                m2mRuntimeHandlers.handleGetConnections()
+            uri == "/api/debug/m2m/connections/close" && method == Method.POST ->
+                m2mRuntimeHandlers.handleCloseConnections(body)
+            uri == "/api/debug/m2m/candidate-config" && method == Method.GET ->
+                m2mRuntimeHandlers.handleGetCandidateConfig(query)
+            uri == "/api/debug/m2m/dns/query" && method == Method.GET ->
+                m2mRuntimeHandlers.handleQueryDns(query)
+            uri == "/api/debug/m2m/log-level" && method == Method.POST ->
+                m2mRuntimeHandlers.handleSetLogLevel(body)
             uri == "/api/debug/logs" && method == Method.GET -> handlers.handleLogs(query)
             uri == "/api/debug/log-files" && method == Method.GET ->
                 logFileHandlers.handleListLogFiles()

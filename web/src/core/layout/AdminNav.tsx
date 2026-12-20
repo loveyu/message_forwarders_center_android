@@ -8,6 +8,7 @@ import {
   DashboardOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
+  GlobalOutlined,
   NodeIndexOutlined,
   SettingOutlined,
   ToolOutlined,
@@ -20,6 +21,7 @@ const { Sider } = Layout
 const NAV_ITEMS = [
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/components", icon: <AppstoreOutlined />, label: "组件状态" },
+  { key: "/m2m-proxies", icon: <GlobalOutlined />, label: "M2M 代理" },
   { key: "/plugins", icon: <ApiOutlined />, label: "插件状态" },
   { key: "/notifications", icon: <BellOutlined />, label: "通知数据" },
   { key: "/traces", icon: <NodeIndexOutlined />, label: "调用链" },

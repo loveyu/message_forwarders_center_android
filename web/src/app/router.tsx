@@ -6,6 +6,7 @@ import { RouteErrorFallback } from "./RouteErrorFallback"
 
 const DashboardPage = lazy(() => import("@/pages/DashboardPage"))
 const ComponentsPage = lazy(() => import("@/pages/ComponentsPage"))
+const M2mProxiesPage = lazy(() => import("@/pages/M2mProxiesPage"))
 const PluginsPage = lazy(() => import("@/pages/PluginsPage"))
 const NotificationsPage = lazy(() => import("@/pages/NotificationsPage"))
 const TracesPage = lazy(() => import("@/pages/TracesPage"))
@@ -42,6 +43,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: wrapLazy(<DashboardPage />) },
           { path: "components", element: wrapLazy(<ComponentsPage />) },
+          { path: "m2m-proxies", element: wrapLazy(<M2mProxiesPage />) },
           { path: "plugins", element: wrapLazy(<PluginsPage />) },
           { path: "notifications", element: wrapLazy(<NotificationsPage />) },
           { path: "traces", element: wrapLazy(<TracesPage />) },

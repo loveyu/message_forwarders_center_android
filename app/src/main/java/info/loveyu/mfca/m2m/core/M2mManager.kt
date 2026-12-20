@@ -7,12 +7,17 @@ import info.loveyu.mfca.config.models.M2mInputConfig
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.config.M2mProfileManager
 import info.loveyu.mfca.m2m.config.M2mProviderClient
+import info.loveyu.mfca.m2m.config.M2mRuntimeApiClient
 import info.loveyu.mfca.m2m.models.M2mAppMatchProfileState
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
+import info.loveyu.mfca.m2m.models.M2mConnectionsSnapshot
+import info.loveyu.mfca.m2m.models.M2mDnsQueryResult
 import info.loveyu.mfca.m2m.models.M2mLogLevel
+import info.loveyu.mfca.m2m.models.M2mProviderDetail
 import info.loveyu.mfca.m2m.models.M2mProviderInfo
 import info.loveyu.mfca.m2m.models.M2mProviderType
+import info.loveyu.mfca.m2m.models.M2mProxyInfo
 import info.loveyu.mfca.m2m.models.M2mRuleMode
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.M2mSwitchMode
@@ -56,6 +61,7 @@ object M2mManager {
 
     @Volatile private var apiPort: Int = 0
     @Volatile private var apiSecret: String = ""
+    @Volatile private var localProxyPort: Int = 0
 
     @Volatile private var pendingSwitchCandidateName: String? = null
     @Volatile private var pendingSwitchSinceMs: Long = 0L
@@ -126,18 +132,23 @@ object M2mManager {
         trafficCollector.onTunEstablished(ifaceName)
     }
 
-    fun onApiReady(port: Int, secret: String, scope: CoroutineScope) {
+    fun onApiReady(port: Int, secret: String, scope: CoroutineScope, proxyPort: Int = 0) {
         apiPort = port
         apiSecret = secret
+        localProxyPort = proxyPort
         trafficCollector.apiPort = port
         trafficCollector.apiSecret = secret
         trafficCollector.onApiReady(port, secret, scope)
     }
 
+    /** 当前运行态 M2M 本地 mixed-port（未运行时返回 0）。 */
+    fun getLocalProxyPort(): Int = localProxyPort
+
     fun onTunDestroyed() {
         trafficCollector.onTunDestroyed()
         apiPort = 0
         apiSecret = ""
+        localProxyPort = 0
     }
 
     fun stopTrafficPolling() {
@@ -1003,4 +1014,45 @@ object M2mManager {
 
     fun updateAllProviders(type: M2mProviderType): Result<Unit> =
         M2mProviderClient.updateAllProviders(apiPort, apiSecret, type)
+
+    // ── Runtime Proxy / Provider Detail / Connections API ──
+
+    fun fetchProxies(): Result<List<M2mProxyInfo>> =
+        M2mRuntimeApiClient.fetchProxies(apiPort, apiSecret)
+
+    fun selectProxy(groupName: String, proxyName: String): Result<Unit> =
+        M2mRuntimeApiClient.selectProxy(apiPort, apiSecret, groupName, proxyName)
+
+    fun testProxyDelay(
+        name: String,
+        url: String = M2mRuntimeApiClient.DEFAULT_DELAY_TEST_URL,
+        timeoutMs: Int = M2mRuntimeApiClient.DEFAULT_DELAY_TIMEOUT_MS,
+    ): Result<Int> = M2mRuntimeApiClient.testProxyDelay(apiPort, apiSecret, name, url, timeoutMs)
+
+    fun fetchProviderDetails(): Result<List<M2mProviderDetail>> =
+        M2mRuntimeApiClient.fetchProviderDetails(apiPort, apiSecret)
+
+    fun healthcheckProvider(name: String): Result<Unit> =
+        M2mRuntimeApiClient.healthcheckProvider(apiPort, apiSecret, name)
+
+    fun fetchConnections(): Result<M2mConnectionsSnapshot> =
+        M2mRuntimeApiClient.fetchConnections(apiPort, apiSecret)
+
+    fun closeConnection(id: String): Result<Unit> =
+        M2mRuntimeApiClient.closeConnection(apiPort, apiSecret, id)
+
+    fun closeAllConnections(): Result<Unit> =
+        M2mRuntimeApiClient.closeAllConnections(apiPort, apiSecret)
+
+    fun queryDns(name: String, type: String = "A"): Result<M2mDnsQueryResult> =
+        M2mRuntimeApiClient.queryDns(apiPort, apiSecret, name, type)
+
+    /** 热更新运行中 mihomo 的 log-level，并同步刷新当前活跃候选状态。 */
+    fun applyRuntimeLogLevel(level: M2mLogLevel): Result<Unit> =
+        M2mRuntimeApiClient.patchLogLevel(apiPort, apiSecret, level).onSuccess {
+            val currentName = stateFlow.value.runningCandidateName ?: stateFlow.value.activeCandidateName
+            if (currentName != null) {
+                setOverrideLogLevel(currentName, level)
+            }
+        }
 }

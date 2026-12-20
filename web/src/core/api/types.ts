@@ -169,6 +169,7 @@ export interface M2mData {
   statusMessage: string
   activeCandidateName: string | null
   runningCandidateName: string | null
+  activeLogLevel?: string | null
   isRuntimeOutOfSync: boolean
   needsRestart?: boolean
   restartReason?: string | null
@@ -378,3 +379,4 @@ export interface ScreenshotData {
 }
 
 export * from "./traceNotificationTypes"
+export * from "./m2mRuntimeTypes"
