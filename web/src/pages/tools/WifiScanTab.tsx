@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Alert, App as AntdApp, Button, Input, Segmented, Space, Spin, Tag } from "antd"
 import { CopyOutlined, ReloadOutlined, WifiOutlined } from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
+import { copyCodeText } from "@/components/codeTextUtils"
 import { debugApi } from "@/core/api/endpoints"
 import type { WifiScanData } from "@/core/api/toolsTypes"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
@@ -75,12 +76,9 @@ export function WifiScanTab() {
   }, [filtered, groupMode])
 
   const copyText = async (label: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      message.success(`已复制 ${label}`)
-    } catch {
-      message.error("复制失败")
-    }
+    const ok = await copyCodeText(text)
+    if (ok) message.success(`已复制 ${label}`)
+    else message.error("复制失败")
   }
 
   const cacheAge = data ? formatCacheAge(data.scannedAtMs, data.latestSeenAtMs) : null

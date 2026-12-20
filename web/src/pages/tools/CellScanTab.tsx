@@ -3,6 +3,7 @@ import { Alert, App as AntdApp, Button, Empty, Space, Spin, Table, Tag, Typograp
 import type { ColumnsType } from "antd/es/table"
 import { CopyOutlined, RadarChartOutlined, ReloadOutlined } from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
+import { copyCodeText } from "@/components/codeTextUtils"
 import { debugApi } from "@/core/api/endpoints"
 import type { CellScanData } from "@/core/api/toolsTypes"
 import type { CellTowerItem } from "@/core/api/types"
@@ -41,12 +42,9 @@ export function CellScanTab() {
   }, [])
 
   const copyText = async (label: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      message.success(`已复制 ${label}`)
-    } catch {
-      message.error("复制失败")
-    }
+    const ok = await copyCodeText(text)
+    if (ok) message.success(`已复制 ${label}`)
+    else message.error("复制失败")
   }
 
   const columns: ColumnsType<CellTowerItem> = [

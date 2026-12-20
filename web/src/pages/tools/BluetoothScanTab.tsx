@@ -15,6 +15,7 @@ import {
 } from "antd"
 import { CopyOutlined, PlayCircleOutlined, ReloadOutlined, StopOutlined } from "@ant-design/icons"
 import { useMutation, useQuery } from "@tanstack/react-query"
+import { copyCodeText } from "@/components/codeTextUtils"
 import { debugApi } from "@/core/api/endpoints"
 import type {
   BluetoothDeviceItem,
@@ -73,10 +74,10 @@ export function BluetoothScanTab({ active }: BluetoothScanTabProps) {
   })
 
   const copyText = (label: string, text: string) => {
-    navigator.clipboard
-      .writeText(text)
-      .then(() => message.success(`已复制 ${label}`))
-      .catch(() => message.error("复制失败"))
+    void copyCodeText(text).then((ok) => {
+      if (ok) message.success(`已复制 ${label}`)
+      else message.error("复制失败")
+    })
   }
 
   const filterList = useMemo(() => {

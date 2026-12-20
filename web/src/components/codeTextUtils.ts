@@ -114,28 +114,41 @@ export function formatTextSize(text: string): string {
  * 复制文本到剪贴板，兼容局域网非 HTTPS 环境下 navigator.clipboard 不可用的场景。
  */
 export async function copyCodeText(text: string): Promise<boolean> {
+  if (!text) return false
+
   if (navigator.clipboard && window.isSecureContext) {
     try {
       await navigator.clipboard.writeText(text)
       return true
     } catch {
-      // 回退到 execCommand
+      // 安全上下文下 await 失败后已丢失瞬态用户手势，不再异步回退 execCommand。
+      return false
     }
   }
 
+  const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const container =
+    prevActive?.closest<HTMLElement>('[role="dialog"], .ant-drawer-content, .ant-modal-content') ??
+    document.body
+
+  const textarea = document.createElement("textarea")
   try {
-    const textarea = document.createElement("textarea")
     textarea.value = text
-    textarea.setAttribute("readonly", "")
+    textarea.readOnly = true
+    textarea.setAttribute("aria-hidden", "true")
     textarea.style.position = "fixed"
-    textarea.style.opacity = "0"
-    textarea.style.pointerEvents = "none"
-    document.body.appendChild(textarea)
+    textarea.style.top = "0"
+    textarea.style.left = "-9999px"
+    textarea.style.fontSize = "16px"
+    container.appendChild(textarea)
+    textarea.focus({ preventScroll: true })
     textarea.select()
-    const ok = document.execCommand("copy")
-    document.body.removeChild(textarea)
-    return ok
+    textarea.setSelectionRange(0, textarea.value.length)
+    return document.execCommand("copy")
   } catch {
     return false
+  } finally {
+    textarea.remove()
+    prevActive?.focus({ preventScroll: true })
   }
 }

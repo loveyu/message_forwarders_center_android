@@ -19,6 +19,7 @@ import {
   ReloadOutlined,
 } from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
+import { copyCodeText } from "@/components/codeTextUtils"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mLogLine, M2mLogSource } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
@@ -241,10 +242,10 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
       message.info("暂无日志")
       return
     }
-    try {
-      await navigator.clipboard.writeText(lines.map((l) => l.text).join("\n"))
+    const ok = await copyCodeText(lines.map((l) => l.text).join("\n"))
+    if (ok) {
       message.success("已复制原始日志")
-    } catch {
+    } else {
       message.error("复制失败")
     }
   }

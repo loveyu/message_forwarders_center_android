@@ -40,7 +40,7 @@ export function AppDataBackupCard() {
       document.body.appendChild(a)
       a.click()
       a.remove()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
       message.success(`已导出备份: ${filename}`)
     } catch (err) {
       message.error(err instanceof Error ? err.message : "导出失败")
