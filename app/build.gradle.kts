@@ -233,6 +233,10 @@ android {
 
             isDebuggable = true
             isMinifyEnabled = false
+            // 开发调试包仅保留当前设备架构（arm64-v8a）
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
 
             val keystorePropertiesFile = rootProject.file("keystore.properties")
             if (keystorePropertiesFile.exists()) {
@@ -277,6 +281,10 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        dex {
+            // 启用 dex 压缩以显著减小 APK 传输体积（如 debug 包无线推送）
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -297,7 +305,7 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.material.icons.core)
     implementation(libs.nanohttpd)
     implementation(libs.syEngine)
     implementation(libs.kotlinx.coroutines.core)
