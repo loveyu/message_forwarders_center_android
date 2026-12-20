@@ -3,6 +3,8 @@ package info.loveyu.mfca.input.system
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
@@ -31,8 +33,6 @@ internal class SystemCallContactHelper(private val context: Context) {
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
             .build()
-
-    private val avatarUrlCache = ConcurrentHashMap<String, String>()
 
     fun lookup(phone: String): CallContactInfo? {
         if (phone.isBlank() || !hasReadContactsPermission()) return null
@@ -78,7 +78,8 @@ internal class SystemCallContactHelper(private val context: Context) {
     private fun resolveAvatarUrl(photoUriStr: String, contactName: String): String {
         val baseCfg = InputManager.getDefaultIconUploadConfig() ?: return ""
         val cfg = baseCfg.copy(tag = AVATAR_UPLOAD_TAG)
-        val bytes = readBytesLimited(Uri.parse(photoUriStr)) ?: return ""
+        val uri = Uri.parse(photoUriStr)
+        val bytes = readBytesLimited(uri) ?: decodeScaledJpeg(uri) ?: return ""
         val md5 = md5Hex(bytes)
         avatarUrlCache[md5]?.let { return it }
         return try {
@@ -116,7 +117,6 @@ internal class SystemCallContactHelper(private val context: Context) {
                     if (read <= 0) break
                     total += read
                     if (total > MAX_AVATAR_BYTES) {
-                        LogManager.logWarn("SYS_INPUT", "Contact avatar exceeds $MAX_AVATAR_BYTES bytes, skipped")
                         return null
                     }
                     out.write(buffer, 0, read)
@@ -126,6 +126,36 @@ internal class SystemCallContactHelper(private val context: Context) {
         } catch (e: Exception) {
             LogManager.logWarn("SYS_INPUT", "Read contact avatar failed: ${e.message}")
             null
+        }
+    }
+
+    /** 头像超过 MAX_AVATAR_BYTES 时两阶段流式采样缩放为最长边 256px 的 JPEG，避免丢图或 OOM。 */
+    private fun decodeScaledJpeg(uri: Uri): ByteArray? {
+        var bitmap: Bitmap? = null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sampleSize = 1
+            var w = bounds.outWidth
+            var h = bounds.outHeight
+            while (maxOf(w, h) > MAX_AVATAR_DIM_PX * 2) {
+                sampleSize *= 2
+                w /= 2
+                h /= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            val src = bitmap ?: return null
+            val out = ByteArrayOutputStream()
+            src.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            LogManager.logWarn("SYS_INPUT", "Scale contact avatar failed: ${e.message}")
+            null
+        } finally {
+            bitmap?.recycle()
         }
     }
 
@@ -158,5 +188,8 @@ internal class SystemCallContactHelper(private val context: Context) {
     private companion object {
         const val AVATAR_UPLOAD_TAG = "phone-call-avatar"
         const val MAX_AVATAR_BYTES = 512 * 1024
+        const val MAX_AVATAR_DIM_PX = 256
+        // 跨启停复用 MD5 -> URL 缓存，避免服务重启后同一联系人重复请求 checkRemote。
+        val avatarUrlCache = ConcurrentHashMap<String, String>()
     }
 }

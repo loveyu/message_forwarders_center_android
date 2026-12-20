@@ -19,6 +19,8 @@ import info.loveyu.mfca.config.models.SystemCallConfig
 import info.loveyu.mfca.config.models.SystemSmsConfig
 import info.loveyu.mfca.util.LogManager
 import org.json.JSONObject
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * 短信与通话系统事件采集器（收短信 / 发短信 / 来电 / 去电）。
@@ -31,6 +33,7 @@ internal class SystemSmsCallCollector(
 ) {
     @Volatile private var started: Boolean = false
     private var contactHelper: SystemCallContactHelper? = null
+    private var contactExecutor: ExecutorService? = null
     private var workerThread: HandlerThread? = null
     private var workerHandler: Handler? = null
 
@@ -49,6 +52,7 @@ internal class SystemSmsCallCollector(
         workerThread = thread
         workerHandler = handler
         contactHelper = SystemCallContactHelper(context)
+        contactExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } }
 
         if (smsConfig.received) registerSmsReceived()
         if (smsConfig.sent) registerSmsSentObserver(handler)
@@ -89,8 +93,11 @@ internal class SystemSmsCallCollector(
         callLogObserver = null
 
         thread?.quitSafely()
+        contactExecutor?.shutdownNow()
+        contactExecutor = null
         contactHelper?.shutdown()
         contactHelper = null
+        lastSentSmsId = -1L
         lastCallLogId = -1L
     }
 
@@ -186,11 +193,15 @@ internal class SystemSmsCallCollector(
                 ?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
         } catch (e: Exception) {
             LogManager.logWarn("SYS_INPUT", "Query latest sent SMS id failed: ${e.message}")
-            0L
+            -1L
         }
     }
 
     private fun checkNewSentSms() {
+        if (lastSentSmsId < 0L) {
+            lastSentSmsId = queryLatestSentSmsId()
+            return
+        }
         try {
             context.contentResolver
                 .query(
@@ -276,11 +287,15 @@ internal class SystemSmsCallCollector(
                 ?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
         } catch (e: Exception) {
             LogManager.logWarn("SYS_INPUT", "Query latest call log id failed: ${e.message}")
-            0L
+            -1L
         }
     }
 
     private fun checkNewCallLogs() {
+        if (lastCallLogId < 0L) {
+            lastCallLogId = queryLatestCallLogId()
+            return
+        }
         try {
             val queryArgs =
                 Bundle().apply {
@@ -354,21 +369,34 @@ internal class SystemSmsCallCollector(
         callStatus: String,
         durationSec: Long,
     ) {
-        val contact = contactHelper?.lookup(phone)
-        val json =
-            JSONObject().apply {
-                put("type", type)
-                put("phone", phone)
-                put("slot_id", slotId)
-                put("call_status", callStatus)
-                put("duration", durationSec)
-                if (timestampSec > 0.0) put("t", timestampSec)
-                if (contact != null) {
-                    if (contact.name.isNotEmpty()) put("contact_name", contact.name)
-                    if (contact.avatarUrl.isNotEmpty()) put("contact_avatar", contact.avatarUrl)
-                }
+        val helper = contactHelper
+        val executor = contactExecutor
+        val dispatch = {
+            if (started) {
+                val contact = helper?.lookup(phone)
+                val json =
+                    JSONObject().apply {
+                        put("type", type)
+                        put("phone", phone)
+                        put("slot_id", slotId)
+                        put("call_status", callStatus)
+                        put("duration", durationSec)
+                        if (timestampSec > 0.0) put("t", timestampSec)
+                        if (contact != null) {
+                            if (contact.name.isNotEmpty()) put("contact_name", contact.name)
+                            if (contact.avatarUrl.isNotEmpty()) put("contact_avatar", contact.avatarUrl)
+                        }
+                    }
+                onEvent(json)
             }
-        onEvent(json)
+        }
+        // 将联系人查询与头像 HTTP 上传异步卸载，避免阻塞 SMS / CallLog 监听线程。
+        if (executor != null && !executor.isShutdown) {
+            try {
+                executor.execute { dispatch() }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun hasPermission(perm: String): Boolean =
