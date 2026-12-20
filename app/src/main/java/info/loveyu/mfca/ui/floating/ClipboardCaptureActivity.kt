@@ -52,7 +52,7 @@ class ClipboardCaptureActivity : ComponentActivity() {
             if (granted) {
                 dispatchLatestImage()
             } else {
-                Toast.makeText(this, "需要相册读取权限才能发送最新图片", Toast.LENGTH_SHORT).show()
+                showToastAndLog("需要相册读取权限才能发送最新图片", "permission denied")
                 finish()
             }
         }
@@ -72,6 +72,13 @@ class ClipboardCaptureActivity : ComponentActivity() {
             handled = true
             dispatchClipboard()
         }
+    }
+
+    /** 统一弹出 Toast 并记录对应的 INFO 日志，避免用户看到提示但日志无迹可寻。 */
+    private fun showToastAndLog(message: String, detail: String? = null) {
+        val logMsg = if (detail.isNullOrBlank()) message else "$message ($detail)"
+        LogManager.logInfo("ACTION_INPUT", logMsg)
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun isLatestImageMode(): Boolean =
@@ -106,7 +113,7 @@ class ClipboardCaptureActivity : ComponentActivity() {
                 if (item != null) break
             }
             if (item == null) {
-                Toast.makeText(this@ClipboardCaptureActivity, getString(R.string.clipboard_action_empty), Toast.LENGTH_SHORT).show()
+                showToastAndLog(getString(R.string.clipboard_action_empty), "primaryClip empty after retry")
                 finish()
             } else {
                 handleClipItem(item)
@@ -130,13 +137,19 @@ class ClipboardCaptureActivity : ComponentActivity() {
         val uri = item.uri
         if (uri != null && (contentResolver.getType(uri)?.startsWith("image/") == true)) {
             lifecycleScope.launch {
-                val encoded = withContext(Dispatchers.IO) { readUriImageAsBase64(uri) }
-                if (encoded != null) {
-                    val sent = ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_IMAGE, encoded.first, encoded.second)
-                    val tip = if (sent > 0) getString(R.string.clipboard_action_sent) else "未配置 action 输入源"
-                    Toast.makeText(this@ClipboardCaptureActivity, tip, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this@ClipboardCaptureActivity, getString(R.string.clipboard_action_empty), Toast.LENGTH_SHORT).show()
+                val result = withContext(Dispatchers.IO) { readUriImageAsBase64(uri) }
+                when (result) {
+                    is EncodeResult.Success -> {
+                        val sent = ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_IMAGE, result.base64, result.mimeType)
+                        if (sent > 0) {
+                            showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardImage, inputs=$sent")
+                        } else {
+                            showToastAndLog("未配置 action 输入源", "clipboardImage, no active ActionInput")
+                        }
+                    }
+                    is EncodeResult.Failure -> {
+                        showToastAndLog(getString(R.string.clipboard_action_empty), "clipboardImage uri=$uri: ${result.reason}")
+                    }
                 }
                 finish()
             }
@@ -145,25 +158,38 @@ class ClipboardCaptureActivity : ComponentActivity() {
 
         val text = item.coerceToText(this)?.toString()
         if (text.isNullOrEmpty()) {
-            Toast.makeText(this, getString(R.string.clipboard_action_empty), Toast.LENGTH_SHORT).show()
+            showToastAndLog(getString(R.string.clipboard_action_empty), "clipboard text empty")
             finish()
             return
         }
         val sent = ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_TEXT, text)
-        val tip = if (sent > 0) getString(R.string.clipboard_action_sent) else "未配置 action 输入源"
-        Toast.makeText(this, tip, Toast.LENGTH_SHORT).show()
+        if (sent > 0) {
+            showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardText len=${text.length}, inputs=$sent")
+        } else {
+            showToastAndLog("未配置 action 输入源", "clipboardText, no active ActionInput")
+        }
         finish()
     }
 
     private fun dispatchLatestImage() {
         lifecycleScope.launch {
-            val img = withContext(Dispatchers.IO) { readLatestGalleryImage() }
-            if (img != null) {
-                val sent = ActionInput.emitAction(ActionInput.TYPE_LATEST_IMAGE, img.base64, img.mimeType, img.fileName)
-                val tip = if (sent > 0) getString(R.string.image_action_sent) else "未配置 action 输入源"
-                Toast.makeText(this@ClipboardCaptureActivity, tip, Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this@ClipboardCaptureActivity, getString(R.string.image_action_empty), Toast.LENGTH_SHORT).show()
+            val result = withContext(Dispatchers.IO) { readLatestGalleryImage() }
+            when (result) {
+                is GalleryResult.Success -> {
+                    val img = result.image
+                    val sent = ActionInput.emitAction(ActionInput.TYPE_LATEST_IMAGE, img.base64, img.mimeType, img.fileName)
+                    if (sent > 0) {
+                        showToastAndLog(
+                            getString(R.string.image_action_sent),
+                            "latestImage file=${img.fileName}, b64Len=${img.base64.length}, inputs=$sent",
+                        )
+                    } else {
+                        showToastAndLog("未配置 action 输入源", "latestImage, no active ActionInput")
+                    }
+                }
+                is GalleryResult.Failure -> {
+                    showToastAndLog(getString(R.string.image_action_empty), result.reason)
+                }
             }
             finish()
         }
@@ -171,7 +197,19 @@ class ClipboardCaptureActivity : ComponentActivity() {
 
     private data class GalleryImage(val base64: String, val mimeType: String, val fileName: String?)
 
-    private fun readLatestGalleryImage(): GalleryImage? {
+    private sealed interface GalleryResult {
+        data class Success(val image: GalleryImage) : GalleryResult
+
+        data class Failure(val reason: String) : GalleryResult
+    }
+
+    private sealed interface EncodeResult {
+        data class Success(val base64: String, val mimeType: String) : EncodeResult
+
+        data class Failure(val reason: String) : EncodeResult
+    }
+
+    private fun readLatestGalleryImage(): GalleryResult {
         return try {
             val projection =
                 arrayOf(
@@ -179,36 +217,46 @@ class ClipboardCaptureActivity : ComponentActivity() {
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.MIME_TYPE,
                 )
-            contentResolver
-                .query(
+            val cursor =
+                contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     projection,
                     null,
                     null,
                     "${MediaStore.Images.Media.DATE_ADDED} DESC",
-                )
-                ?.use { cursor ->
-                    if (!cursor.moveToFirst()) return null
-                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
-                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME))
-                    val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
-                    val encoded = readUriImageAsBase64(uri) ?: return null
-                    GalleryImage(encoded.first, encoded.second, name)
+                ) ?: return GalleryResult.Failure("MediaStore query returned null")
+
+            cursor.use { c ->
+                if (!c.moveToFirst()) return GalleryResult.Failure("MediaStore cursor empty (count=0)")
+                val id = c.getLong(c.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
+                val name = c.getString(c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME))
+                val mime = c.getString(c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE))
+                val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                when (val encoded = readUriImageAsBase64(uri)) {
+                    is EncodeResult.Success ->
+                        GalleryResult.Success(GalleryImage(encoded.base64, encoded.mimeType, name))
+                    is EncodeResult.Failure ->
+                        GalleryResult.Failure("id=$id, name=$name, mime=$mime: ${encoded.reason}")
                 }
+            }
         } catch (e: Exception) {
-            LogManager.logWarn("ACTION_INPUT", "Read latest image failed: ${e.message}")
-            null
+            GalleryResult.Failure("Read latest image exception: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
-    private fun readUriImageAsBase64(uri: Uri): Pair<String, String>? {
+    private fun readUriImageAsBase64(uri: Uri): EncodeResult {
         var decoded: Bitmap? = null
         var scaled: Bitmap? = null
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                ?: return null
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            // decodeStream 在 inJustDecodeBounds=true 时固定返回 null，需先判空流本身
+            val boundsStream =
+                contentResolver.openInputStream(uri)
+                    ?: return EncodeResult.Failure("openInputStream returned null (bounds)")
+            boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return EncodeResult.Failure("invalid bounds: ${bounds.outWidth}x${bounds.outHeight}")
+            }
 
             var sampleSize = 1
             while (
@@ -222,14 +270,14 @@ class ClipboardCaptureActivity : ComponentActivity() {
             decoded =
                 contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, decodeOpts)
-                } ?: return null
+                } ?: return EncodeResult.Failure("decodeStream returned null (sampleSize=$sampleSize)")
             scaled = scaleIfNeeded(decoded)
             val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP) to "image/jpeg"
+            // 下游 image_clipboard_mqtt 与默认 image/png 契约一致，避免 JPEG 字节被误标为 PNG
+            scaled.compress(Bitmap.CompressFormat.PNG, 100, baos)
+            EncodeResult.Success(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP), "image/png")
         } catch (e: Exception) {
-            LogManager.logWarn("ACTION_INPUT", "Decode image uri failed: ${e.message}")
-            null
+            EncodeResult.Failure("Decode image exception: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             if (scaled != null && scaled !== decoded && !scaled.isRecycled) {
                 scaled.recycle()

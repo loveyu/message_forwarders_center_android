@@ -115,6 +115,7 @@ fun MainTopBar() {
     TopAppBar(
         title = { Text(stringResource(R.string.app_name)) },
         actions = {
+            MainQuickActionsMenu()
             Box {
                 IconButton(onClick = { showOverflowMenu = true }) {
                     Icon(

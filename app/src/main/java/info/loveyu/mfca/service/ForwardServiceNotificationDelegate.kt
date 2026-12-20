@@ -24,10 +24,11 @@ import info.loveyu.mfca.util.LogManager
 internal class ForwardServiceNotificationDelegate(
     private val service: ForwardService
 ) {
-    private var lastNotificationStats: String? = null
+    // 缓存包含统计文本、运行态与快捷按钮开关，避免按钮变化被误去重
+    private var lastNotificationSignature: String? = null
 
     fun invalidateStatsCache() {
-        lastNotificationStats = null
+        lastNotificationSignature = null
     }
 
     fun createNotificationChannels() {
@@ -62,118 +63,151 @@ internal class ForwardServiceNotificationDelegate(
         manager.createNotificationChannel(linkErrorChannel)
     }
 
+    companion object {
+        /** 生成当前前台通知状态签名（统计文本 + 运行态 + 快捷按钮开关），用于去重刷新。 */
+        fun buildSignature(): String {
+            val statsText = ForwardService.buildNotificationText()
+            val qs = ForwardService.currentConfig?.quickSettings
+            return "$statsText|${ForwardService.isRunning}|${qs?.sendClipboard ?: true}|" +
+                "${qs?.sendImage ?: true}|${qs?.status ?: false}|${qs?.inputMethodSwitcher ?: false}"
+        }
+
+        /** 构建「发剪贴板」快捷入口 Intent（供通知栏与首页快捷菜单共用）。 */
+        fun createSendClipboardIntent(context: Context): Intent =
+            Intent(context, ClipboardCaptureActivity::class.java).apply {
+                action = ClipboardCaptureActivity.ACTION_SEND_CLIPBOARD
+                putExtra(ClipboardCaptureActivity.EXTRA_MODE, ClipboardCaptureActivity.MODE_CLIPBOARD)
+                flags =
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            }
+
+        /** 构建「发图片」快捷入口 Intent（供通知栏与首页快捷菜单共用）。 */
+        fun createSendImageIntent(context: Context): Intent =
+            Intent(context, ClipboardCaptureActivity::class.java).apply {
+                action = ClipboardCaptureActivity.ACTION_SEND_IMAGE
+                putExtra(ClipboardCaptureActivity.EXTRA_MODE, ClipboardCaptureActivity.MODE_LATEST_IMAGE)
+                flags =
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            }
+
+        /** 构建「状态」快捷入口 Intent（供通知栏与首页快捷菜单共用）。 */
+        fun createStatusIntent(context: Context): Intent =
+            Intent(context, StatusFloatingActivity::class.java)
+
+        /** 构建「输入法切换」快捷入口 Intent（供通知栏与首页快捷菜单共用）。 */
+        fun createInputMethodIntent(context: Context): Intent =
+            Intent(context, InputMethodFloatingActivity::class.java)
+
+        /** 统一构建 ForwardService 与 MfcaM2mService 共用的前台通知（NOTIFICATION_ID = 1）。 */
+        fun buildNotification(context: Context): Notification {
+            val contentIntent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                contentIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = Notification.Builder(context, ForwardService.CHANNEL_ID)
+                .setContentTitle(ForwardService.buildNotificationText())
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentIntent(pendingIntent)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+
+            val qs = ForwardService.currentConfig?.quickSettings
+            val showSendClipboard = qs?.sendClipboard ?: true
+            val showSendImage = qs?.sendImage ?: true
+            val showStatus = qs?.status ?: false
+            val showInputMethod = qs?.inputMethodSwitcher ?: false
+
+            var addedActions = 0
+            if (ForwardService.isRunning && showSendClipboard && addedActions < 3) {
+                val clipPendingIntent =
+                    PendingIntent.getActivity(
+                        context,
+                        10,
+                        createSendClipboardIntent(context),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(context, android.R.drawable.ic_menu_send),
+                        context.getString(R.string.notification_action_send_clipboard),
+                        clipPendingIntent,
+                    ).build(),
+                )
+                addedActions++
+            }
+
+            if (ForwardService.isRunning && showSendImage && addedActions < 3) {
+                val imgPendingIntent =
+                    PendingIntent.getActivity(
+                        context,
+                        11,
+                        createSendImageIntent(context),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(context, android.R.drawable.ic_menu_gallery),
+                        context.getString(R.string.notification_action_send_image),
+                        imgPendingIntent,
+                    ).build(),
+                )
+                addedActions++
+            }
+
+            if (ForwardService.isRunning && showStatus && addedActions < 3) {
+                val statusPendingIntent = PendingIntent.getActivity(
+                    context,
+                    1,
+                    createStatusIntent(context),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(context, R.drawable.ic_notification_receive),
+                        context.getString(R.string.notification_action_status),
+                        statusPendingIntent
+                    ).build()
+                )
+                addedActions++
+            }
+
+            if (showInputMethod && addedActions < 3) {
+                val inputMethodPendingIntent = PendingIntent.getActivity(
+                    context,
+                    3,
+                    createInputMethodIntent(context),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(context, R.drawable.ic_tile_input_method),
+                        context.getString(R.string.notification_action_input_method),
+                        inputMethodPendingIntent
+                    ).build()
+                )
+            }
+
+            return builder.build()
+        }
+    }
+
     fun createNotification(): Notification {
-        val contentIntent = Intent(service, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            service, 0, contentIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = Notification.Builder(service, ForwardService.CHANNEL_ID)
-            .setContentTitle(buildStatsText())
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentIntent(pendingIntent)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setShowWhen(false)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-
-        val qs = ForwardService.currentConfig?.quickSettings
-        val showSendClipboard = qs?.sendClipboard ?: true
-        val showSendImage = qs?.sendImage ?: true
-        val showStatus = qs?.status ?: false
-        val showInputMethod = qs?.inputMethodSwitcher ?: false
-
-        var addedActions = 0
-        if (ForwardService.isRunning && showSendClipboard && addedActions < 3) {
-            val clipIntent =
-                Intent(service, ClipboardCaptureActivity::class.java).apply {
-                    action = ClipboardCaptureActivity.ACTION_SEND_CLIPBOARD
-                    putExtra(ClipboardCaptureActivity.EXTRA_MODE, ClipboardCaptureActivity.MODE_CLIPBOARD)
-                    flags =
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                }
-            val clipPendingIntent =
-                PendingIntent.getActivity(
-                    service,
-                    10,
-                    clipIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            builder.addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(service, android.R.drawable.ic_menu_send),
-                    service.getString(R.string.notification_action_send_clipboard),
-                    clipPendingIntent,
-                ).build(),
-            )
-            addedActions++
-        }
-
-        if (ForwardService.isRunning && showSendImage && addedActions < 3) {
-            val imgIntent =
-                Intent(service, ClipboardCaptureActivity::class.java).apply {
-                    action = ClipboardCaptureActivity.ACTION_SEND_IMAGE
-                    putExtra(ClipboardCaptureActivity.EXTRA_MODE, ClipboardCaptureActivity.MODE_LATEST_IMAGE)
-                    flags =
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                }
-            val imgPendingIntent =
-                PendingIntent.getActivity(
-                    service,
-                    11,
-                    imgIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            builder.addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(service, android.R.drawable.ic_menu_gallery),
-                    service.getString(R.string.notification_action_send_image),
-                    imgPendingIntent,
-                ).build(),
-            )
-            addedActions++
-        }
-
-        if (ForwardService.isRunning && showStatus && addedActions < 3) {
-            val statusIntent = Intent(service, StatusFloatingActivity::class.java)
-            val statusPendingIntent = PendingIntent.getActivity(
-                service, 1, statusIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(service, R.drawable.ic_notification_receive),
-                    service.getString(R.string.notification_action_status),
-                    statusPendingIntent
-                ).build()
-            )
-            addedActions++
-        }
-
-        if (showInputMethod && addedActions < 3) {
-            val inputMethodIntent = Intent(service, InputMethodFloatingActivity::class.java)
-            val inputMethodPendingIntent = PendingIntent.getActivity(
-                service, 3, inputMethodIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(service, R.drawable.ic_tile_input_method),
-                    service.getString(R.string.notification_action_input_method),
-                    inputMethodPendingIntent
-                ).build()
-            )
-        }
-
-        return builder.build()
+        return buildNotification(service)
     }
 
     fun startForegroundWithFallback(notification: Notification) {
@@ -201,20 +235,17 @@ internal class ForwardServiceNotificationDelegate(
         } else {
             service.startForeground(ForwardService.NOTIFICATION_ID, notification)
         }
+        lastNotificationSignature = buildSignature()
     }
 
     fun updateNotification() {
-        val statsText = buildStatsText()
+        val signature = buildSignature()
         val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val isNotificationPresent = manager.activeNotifications.any { statusBarNotification ->
             statusBarNotification.id == ForwardService.NOTIFICATION_ID && statusBarNotification.tag == null
         }
-        if (statsText == lastNotificationStats && isNotificationPresent) return
-        lastNotificationStats = statsText
-        manager.notify(ForwardService.NOTIFICATION_ID, createNotification())
-    }
-
-    private fun buildStatsText(): String {
-        return ForwardService.buildNotificationText()
+        if (signature == lastNotificationSignature && isNotificationPresent) return
+        lastNotificationSignature = signature
+        manager.notify(ForwardService.NOTIFICATION_ID, buildNotification(service))
     }
 }
