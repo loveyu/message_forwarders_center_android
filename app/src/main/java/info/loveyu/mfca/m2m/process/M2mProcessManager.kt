@@ -23,6 +23,7 @@ object M2mProcessManager {
 
     @Volatile private var runningCore: RunningCore? = null
     @Volatile private var lastLogFiles: Pair<File, File>? = null
+    private val lifecycleLock = Any()
 
     fun getLastLogFiles(): Pair<File, File>? = lastLogFiles
     fun isRunning(): Boolean = current() != null
@@ -109,7 +110,7 @@ object M2mProcessManager {
         }
     }
 
-    fun stop(): String? {
+    fun stop(): String? = synchronized(lifecycleLock) {
         val current = runningCore ?: return null
         current.stopping = true
         runningCore = null
@@ -208,11 +209,11 @@ object M2mProcessManager {
                 LogManager.logDebug("VPN", "Skipping ${source.name}, hash unchanged")
             } else {
                 runCatching {
-                    source.copyTo(target, overwrite = true)
-                    // Copy the hash sidecar too
+                    // 先写入同目录临时文件再原子替换，避免中途异常留下截断的 geo 数据文件
+                    atomicCopyFile(source, target)
                     val sourceHashFile = File(geoDir, "${source.name}.hash")
                     if (sourceHashFile.exists()) {
-                        sourceHashFile.copyTo(File(workDir, "${source.name}.hash"), overwrite = true)
+                        atomicCopyFile(sourceHashFile, File(workDir, "${source.name}.hash"))
                     }
                     LogManager.logDebug("VPN", "Copied geo file ${source.name} to working directory")
                 }
@@ -226,6 +227,25 @@ object M2mProcessManager {
                     file.delete()
                     File(workDir, "${file.name}.hash").delete()
                 }
+            }
+        }
+    }
+
+    private fun atomicCopyFile(source: File, target: File) {
+        val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.absolutePath}")
+        val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            source.inputStream().use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!tmp.renameTo(target)) {
+                throw IOException("Failed to rename ${tmp.name} to ${target.name}")
+            }
+        } finally {
+            if (tmp.exists()) {
+                runCatching { tmp.delete() }
             }
         }
     }

@@ -53,6 +53,7 @@ object M2mBridgeProcessManager {
      * Returns null if the bridge is not running or the query fails.
      */
     private val statsLock = Any()
+    private val lifecycleLock = Any()
 
     fun queryStats(): BridgeTrafficStats? {
         val current = runningProcess ?: return null
@@ -232,7 +233,7 @@ object M2mBridgeProcessManager {
         return socket
     }
 
-    fun stop(): String? {
+    fun stop(): String? = synchronized(lifecycleLock) {
         val current = runningProcess ?: return null
         current.stopping = true
         runningProcess = null
@@ -249,7 +250,9 @@ object M2mBridgeProcessManager {
 
     private fun pumpStream(input: java.io.InputStream, logFile: File, isStderr: Boolean) {
         val maxLogBytes = 10L * 1024L * 1024L
+        val flushIntervalMs = 200L
         var writtenBytes = 0L
+        var lastFlushMs = System.currentTimeMillis()
         var reader: BufferedReader? = null
         var writer: BufferedWriter? = null
         try {
@@ -266,7 +269,12 @@ object M2mBridgeProcessManager {
                 val activeWriter = writer ?: break
                 activeWriter.write(l)
                 activeWriter.newLine()
-                activeWriter.flush()
+                val nowMs = System.currentTimeMillis()
+                // 仅在 stderr、超时或无更多可读缓冲时 flush，减少高日志量下的 syscall 放大
+                if (isStderr || nowMs - lastFlushMs >= flushIntervalMs || !reader.ready()) {
+                    activeWriter.flush()
+                    lastFlushMs = nowMs
+                }
                 writtenBytes += l.length + 1
                 if (isStderr) {
                     Log.w("M2MB", l)
@@ -277,6 +285,7 @@ object M2mBridgeProcessManager {
         } catch (_: IOException) {
             // Stream closed when process exits
         } finally {
+            runCatching { writer?.flush() }
             runCatching { writer?.close() }
             runCatching { reader?.close() }
         }
@@ -287,8 +296,20 @@ object M2mBridgeProcessManager {
         require(lib.exists()) { "内置 vpnbridge 不存在: ${lib.absolutePath}" }
         val symlink = File(context.filesDir, "vpn/core/vpnbridge")
         symlink.parentFile?.mkdirs()
-        symlink.delete()
-        Os.symlink(lib.absolutePath, symlink.absolutePath)
+        // 目标一致时直接复用，避免无意义删除重建；不一致时通过临时符号链接原子替换
+        val currentTarget = runCatching { Os.readlink(symlink.absolutePath) }.getOrNull()
+        if (currentTarget == lib.absolutePath) {
+            return symlink
+        }
+        val tmpLink = File(symlink.parentFile, ".vpnbridge.${System.nanoTime()}.tmp")
+        try {
+            Os.symlink(lib.absolutePath, tmpLink.absolutePath)
+            Os.rename(tmpLink.absolutePath, symlink.absolutePath)
+        } finally {
+            if (tmpLink.exists()) {
+                runCatching { tmpLink.delete() }
+            }
+        }
         return symlink
     }
 
