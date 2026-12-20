@@ -88,14 +88,14 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
                 return it
             }
 
-            val existing = checkRemote(cfg, iconMd5)
+            val existing = checkRemote(client, cfg, iconMd5)
             if (existing != null) {
                 cacheUrl(iconMd5, existing)
                 return existing
             }
 
             val bytes = Base64.decode(iconBase64, Base64.DEFAULT)
-            val uploaded = uploadRemote(cfg, bytes, iconMd5, appName)
+            val uploaded = uploadRemote(client, cfg, bytes, "icon_$iconMd5.png", "$appName-通知图标")
             if (uploaded != null) {
                 cacheUrl(iconMd5, uploaded)
                 return uploaded
@@ -106,79 +106,6 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
             return null
         } finally {
             lock.unlock()
-        }
-    }
-
-    private fun checkRemote(cfg: IconUploadConfig, iconMd5: String): String? {
-        val url = buildUrl(cfg.baseUrl, cfg.checkEndpoint)
-        val bodyJson =
-            JSONObject().apply {
-                put(
-                    "resources",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("tag", cfg.tag)
-                            put("md5", iconMd5)
-                        },
-                    ),
-                )
-            }
-        val req =
-            Request.Builder()
-                .url(url)
-                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-                .apply {
-                    if (cfg.token.isNotBlank()) header(cfg.headerAuthToken, cfg.token)
-                }
-                .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val text = resp.body?.string() ?: return null
-            val obj = JSONObject(text)
-            if (!obj.optBoolean("success", false)) return null
-            val resources = obj.optJSONObject("data")?.optJSONArray("resources") ?: return null
-            if (resources.length() == 0) return null
-            val first = resources.optJSONObject(0) ?: return null
-            if (first.optString("status") == "exists") {
-                return first.optString("url", "").takeIf { it.isNotBlank() }
-            }
-            return null
-        }
-    }
-
-    private fun uploadRemote(
-        cfg: IconUploadConfig,
-        bytes: ByteArray,
-        iconMd5: String,
-        appName: String,
-    ): String? {
-        val url = buildUrl(cfg.baseUrl, cfg.uploadEndpoint)
-        val mime = detectMimeType(bytes)
-        val desc = URLEncoder.encode("$appName-通知图标", "UTF-8")
-        val req =
-            Request.Builder()
-                .url(url)
-                .post(bytes.toRequestBody(mime.toMediaType()))
-                .header("x-upload-tag", cfg.tag)
-                .header("x-upload-filename", "icon_$iconMd5.png")
-                .header("x-upload-filesize", bytes.size.toString())
-                .header("x-upload-source", cfg.source)
-                .header("x-upload-description", desc)
-                .header("x-upload-mime", mime)
-                .apply {
-                    if (cfg.token.isNotBlank()) header(cfg.headerAuthToken, cfg.token)
-                }
-                .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val text = resp.body?.string() ?: return null
-            val obj = JSONObject(text)
-            if (obj.optInt("code", -1) != 0) return null
-            return obj.optJSONObject("data")
-                ?.optJSONObject("result")
-                ?.optJSONObject("resource")
-                ?.optString("url", "")
-                ?.takeIf { it.isNotBlank() }
         }
     }
 
@@ -210,18 +137,94 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         }
     }
 
-    private fun buildUrl(base: String, endpoint: String): String =
-        "${base.trimEnd('/')}/${endpoint.trimStart('/')}"
-
-    private fun detectMimeType(data: ByteArray): String {
-        if (data.size < 12) return "image/png"
-        return when {
-            data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte() -> "image/jpeg"
-            data[0] == 0x89.toByte() && data[1] == 'P'.code.toByte() && data[2] == 'N'.code.toByte() -> "image/png"
-            data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() -> "image/gif"
-            data[0] == 'R'.code.toByte() && data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() -> "image/webp"
-            else -> "image/png"
+    internal companion object {
+        internal fun checkRemote(client: OkHttpClient, cfg: IconUploadConfig, md5: String): String? {
+            val url = buildUrl(cfg.baseUrl, cfg.checkEndpoint)
+            val bodyJson =
+                JSONObject().apply {
+                    put(
+                        "resources",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("tag", cfg.tag)
+                                put("md5", md5)
+                            },
+                        ),
+                    )
+                }
+            val req =
+                Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                    .apply {
+                        if (cfg.token.isNotBlank()) header(cfg.headerAuthToken, cfg.token)
+                    }
+                    .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val text = resp.body?.string() ?: return null
+                val obj = JSONObject(text)
+                if (!obj.optBoolean("success", false)) return null
+                val resources = obj.optJSONObject("data")?.optJSONArray("resources") ?: return null
+                if (resources.length() == 0) return null
+                val first = resources.optJSONObject(0) ?: return null
+                if (first.optString("status") == "exists") {
+                    return first.optString("url", "").takeIf { it.isNotBlank() }
+                }
+                return null
+            }
         }
+
+        internal fun uploadRemote(
+            client: OkHttpClient,
+            cfg: IconUploadConfig,
+            bytes: ByteArray,
+            fileName: String,
+            description: String,
+        ): String? {
+            val url = buildUrl(cfg.baseUrl, cfg.uploadEndpoint)
+            val mime = detectMimeType(bytes)
+            val desc = URLEncoder.encode(description, "UTF-8")
+            val req =
+                Request.Builder()
+                    .url(url)
+                    .post(bytes.toRequestBody(mime.toMediaType()))
+                    .header("x-upload-tag", cfg.tag)
+                    .header("x-upload-filename", fileName)
+                    .header("x-upload-filesize", bytes.size.toString())
+                    .header("x-upload-source", cfg.source)
+                    .header("x-upload-description", desc)
+                    .header("x-upload-mime", mime)
+                    .apply {
+                        if (cfg.token.isNotBlank()) header(cfg.headerAuthToken, cfg.token)
+                    }
+                    .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val text = resp.body?.string() ?: return null
+                val obj = JSONObject(text)
+                if (obj.optInt("code", -1) != 0) return null
+                return obj.optJSONObject("data")
+                    ?.optJSONObject("result")
+                    ?.optJSONObject("resource")
+                    ?.optString("url", "")
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }
+
+        internal fun detectMimeType(data: ByteArray): String {
+            if (data.size < 12) return "image/png"
+            return when {
+                data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte() -> "image/jpeg"
+                data[0] == 0x89.toByte() && data[1] == 'P'.code.toByte() && data[2] == 'N'.code.toByte() -> "image/png"
+                data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() -> "image/gif"
+                data[0] == 'R'.code.toByte() && data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() -> "image/webp"
+                else -> "image/png"
+            }
+        }
+
+        private fun buildUrl(base: String, endpoint: String): String =
+            "${base.trimEnd('/')}/${endpoint.trimStart('/')}"
     }
 }
 

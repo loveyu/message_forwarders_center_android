@@ -427,6 +427,14 @@ object InputManager {
         notificationInputConfigs.firstOrNull { it.name == name }
 
     /**
+     * 返回首个已启用且配置了 baseUrl 的 iconUpload 配置（供联系人头像上传复用）。
+     */
+    fun getDefaultIconUploadConfig(): info.loveyu.mfca.config.models.IconUploadConfig? =
+        notificationInputConfigs.firstNotNullOfOrNull { cfg ->
+            cfg.iconUpload?.takeIf { it.enabled && it.baseUrl.isNotBlank() }
+        }
+
+    /**
      * 查找指定名称的 action input 配置（供 ClipboardRelayEnricher 读取 relay 配置）。
      */
     fun getActionInputConfigByName(name: String): ActionInputConfig? =
