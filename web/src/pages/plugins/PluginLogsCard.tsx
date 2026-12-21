@@ -14,6 +14,7 @@ const LEVEL_COLORS: Record<string, string> = {
 
 const ALL_PLUGIN_TAGS = [
   "PluginManager",
+  "VPN",
   "Input.Plugin",
   "Output.Plugin",
   ...Array.from({ length: 10 }, (_, i) => `Input.Plugin.${i}`),
@@ -52,6 +53,7 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
     const opts = [
       { label: "全部插件日志", value: "ALL" },
       { label: "PluginManager (安装/管理)", value: "PluginManager" },
+      { label: "VPN (m2m 核心插件/调度)", value: "VPN" },
     ]
     slots.forEach((s) => {
       const prefix = s.kind === "input" ? "Input" : "Output"

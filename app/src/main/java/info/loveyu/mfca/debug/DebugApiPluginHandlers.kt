@@ -4,6 +4,9 @@ import android.content.Context
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.models.PluginSlotConfig
 import info.loveyu.mfca.input.InputManager
+import info.loveyu.mfca.m2m.core.M2mManager
+import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
+import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.plugin.core.PluginBase
@@ -34,6 +37,7 @@ internal class DebugApiPluginHandlers(
             buildPluginSlotArray("input", "Input", inputEngine, config?.plugin?.input.orEmpty(), inputBindings)
         val outputItems =
             buildPluginSlotArray("output", "Output", outputEngine, config?.plugin?.output.orEmpty(), outputBindings)
+        val coreItems = buildCorePluginArray(config)
 
         var totalSlots = 0
         var loadedSlots = 0
@@ -77,8 +81,86 @@ internal class DebugApiPluginHandlers(
                 )
                 put("input", inputItems)
                 put("output", outputItems)
+                put("core", coreItems)
             }
         return ApiResult.ok(data)
+    }
+
+    private fun buildCorePluginArray(config: AppConfig?): JSONArray {
+        val result = JSONArray()
+
+        // m2m 核心插件：已安装、配置了 plugin.m2mCore 或存在 inputs.m2m 时展示
+        val m2mFile = PluginManager.getInstalledPath(context, "m2m")
+        val m2mInstalled = m2mFile.exists() && m2mFile.length() > 0L
+        val m2mConfiguredUrl = config?.plugin?.m2mCore?.trim().orEmpty()
+        val m2mCandidates = config?.inputs?.m2m.orEmpty().map { it.name }
+        val m2mState = M2mManager.state.value
+        val runningCore = M2mProcessManager.current()
+        if (m2mInstalled || m2mConfiguredUrl.isNotEmpty() || m2mCandidates.isNotEmpty()) {
+            val running = runningCore != null || m2mState.runtimeStatus == M2mRuntimeStatus.running
+            val loaded = runningCore?.core?.isLoaded() == true || running
+            val version = runningCore?.core?.version()
+            val errorMsg =
+                if (m2mState.runtimeStatus == M2mRuntimeStatus.error) {
+                    m2mState.statusMessage.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            result.put(
+                JSONObject().apply {
+                    put("name", "m2m")
+                    put("pluginName", m2mFile.name)
+                    put("installed", m2mInstalled)
+                    put("loaded", loaded)
+                    put("running", running)
+                    put("runtimeStatus", m2mState.runtimeStatus.name)
+                    put("statusMessage", m2mState.statusMessage)
+                    put("activeCandidate", m2mState.runningCandidateName ?: m2mState.activeCandidateName ?: JSONObject.NULL)
+                    put("version", version ?: JSONObject.NULL)
+                    put(
+                        "configuredUrl",
+                        m2mConfiguredUrl.takeIf { it.isNotEmpty() }?.let { SensitiveRedactor.redactUrl(it) } ?: "",
+                    )
+                    put("installedPath", m2mFile.absolutePath)
+                    put("installedSizeBytes", if (m2mInstalled) m2mFile.length() else 0L)
+                    put("installedModifiedMs", if (m2mInstalled) m2mFile.lastModified() else 0L)
+                    put("boundComponents", JSONArray(m2mCandidates))
+                    put("error", errorMsg ?: JSONObject.NULL)
+                },
+            )
+        }
+
+        // udp2raw 核心插件：已安装、配置了 plugin.udp2rawCore 或存在 inputs.udp2raw 时展示
+        val udp2rawFile = PluginManager.getInstalledPath(context, "udp2raw")
+        val udp2rawInstalled = udp2rawFile.exists() && udp2rawFile.length() > 0L
+        val udp2rawConfiguredUrl = config?.plugin?.udp2rawCore?.trim().orEmpty()
+        val udp2rawInputs = config?.inputs?.udp2raw.orEmpty().map { it.name }
+        if (udp2rawInstalled || udp2rawConfiguredUrl.isNotEmpty() || udp2rawInputs.isNotEmpty()) {
+            result.put(
+                JSONObject().apply {
+                    put("name", "udp2raw")
+                    put("pluginName", udp2rawFile.name)
+                    put("installed", udp2rawInstalled)
+                    put("loaded", false)
+                    put("running", false)
+                    put("runtimeStatus", if (udp2rawInstalled) "installed" else "missing")
+                    put("statusMessage", "")
+                    put("activeCandidate", JSONObject.NULL)
+                    put("version", JSONObject.NULL)
+                    put(
+                        "configuredUrl",
+                        udp2rawConfiguredUrl.takeIf { it.isNotEmpty() }?.let { SensitiveRedactor.redactUrl(it) } ?: "",
+                    )
+                    put("installedPath", udp2rawFile.absolutePath)
+                    put("installedSizeBytes", if (udp2rawInstalled) udp2rawFile.length() else 0L)
+                    put("installedModifiedMs", if (udp2rawInstalled) udp2rawFile.lastModified() else 0L)
+                    put("boundComponents", JSONArray(udp2rawInputs))
+                    put("error", JSONObject.NULL)
+                },
+            )
+        }
+
+        return result
     }
 
     /**

@@ -45,7 +45,7 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uiState by M2mManager.state.collectAsState()
-    var domain by remember { mutableStateOf("astream.zuzuche.com") }
+    var domain by remember { mutableStateOf("example.com") }
     var recordType by remember { mutableStateOf("A") }
     var querying by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<M2mDnsQueryResult?>(null) }

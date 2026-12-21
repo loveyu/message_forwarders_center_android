@@ -8,7 +8,7 @@ import type { M2mDnsAnswer, M2mDnsQueryData } from "@/core/api/m2mRuntimeTypes"
 /** DNS 主动查询、debug 日志快捷切换与 DNS 日志跳转 Tab。 */
 export function M2mDnsTab() {
   const navigate = useNavigate()
-  const [domain, setDomain] = useState("astream.zuzuche.com")
+  const [domain, setDomain] = useState("example.com")
   const [recordType, setRecordType] = useState("A")
   const [querying, setQuerying] = useState(false)
   const [result, setResult] = useState<M2mDnsQueryData | null>(null)
@@ -98,7 +98,7 @@ export function M2mDnsTab() {
         <Space wrap size={8} className="w-full">
           <Input
             style={{ width: 280, maxWidth: "100%" }}
-            placeholder="输入域名，例如 astream.zuzuche.com"
+            placeholder="输入域名，例如 example.com"
             value={domain}
             onChange={(e) => setDomain(e.target.value)}
             onPressEnter={() => void handleQuery()}

@@ -65,6 +65,24 @@ export interface PluginConfigContentData {
   content: string | null
 }
 
+export interface CorePluginItem {
+  name: string
+  pluginName: string
+  installed: boolean
+  loaded: boolean
+  running: boolean
+  runtimeStatus: string
+  statusMessage: string
+  activeCandidate: string | null
+  version: string | null
+  configuredUrl: string
+  installedPath: string
+  installedSizeBytes: number
+  installedModifiedMs: number
+  boundComponents: string[]
+  error: string | null
+}
+
 export interface PluginsData {
   abi: string
   downloadProxy: string
@@ -79,6 +97,7 @@ export interface PluginsData {
   }
   input: PluginSlotItem[]
   output: PluginSlotItem[]
+  core?: CorePluginItem[]
 }
 
 export interface LogFileItem {

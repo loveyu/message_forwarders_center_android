@@ -4,8 +4,9 @@ import type { ColumnsType } from "antd/es/table"
 import { CloudDownloadOutlined, EyeOutlined, ReloadOutlined } from "@ant-design/icons"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
-import type { PluginSlotItem } from "@/core/api/types"
+import type { CorePluginItem, PluginSlotItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
+import { CorePluginsCard } from "./plugins/CorePluginsCard"
 import { PluginConfigDrawer } from "./plugins/PluginConfigDrawer"
 import { PluginLogsCard } from "./plugins/PluginLogsCard"
 
@@ -42,6 +43,16 @@ export default function PluginsPage() {
     refetchInterval: !authRequired ? 3_000 : false,
   })
 
+  // 兼容旧版手机端（/api/debug/plugins 未返回 core 字段时回退读取 /api/debug/m2m）
+  const needM2mFallback = Boolean(pluginsQuery.data) && pluginsQuery.data?.core === undefined
+  const m2mFallbackQuery = useQuery({
+    queryKey: ["plugins-m2m-fallback"],
+    queryFn: ({ signal }) => debugApi.getM2m({ signal }),
+    enabled: Boolean(token) && !authRequired && needM2mFallback,
+    retry: false,
+    refetchInterval: !authRequired && needM2mFallback ? 5_000 : false,
+  })
+
   const refreshConfigMutation = useMutation({
     mutationFn: (params?: { kind?: "input" | "output"; slot?: number }) =>
       debugApi.refreshPluginConfigs(params),
@@ -59,6 +70,32 @@ export default function PluginsPage() {
       message.error(err instanceof Error ? err.message : "刷新插件配置失败")
     },
   })
+
+  const corePlugins = useMemo<CorePluginItem[]>(() => {
+    if (pluginsQuery.data?.core) return pluginsQuery.data.core
+    const m2m = m2mFallbackQuery.data
+    if (!m2m || (!m2m.coreReady && !m2m.hasVpnConfig)) return []
+    const running = m2m.runtimeStatus === "running"
+    return [
+      {
+        name: "m2m",
+        pluginName: "libm2m_plugin.so",
+        installed: m2m.coreReady,
+        loaded: running,
+        running,
+        runtimeStatus: m2m.runtimeStatus,
+        statusMessage: m2m.statusMessage,
+        activeCandidate: m2m.runningCandidateName ?? m2m.activeCandidateName,
+        version: m2m.coreVersion,
+        configuredUrl: "",
+        installedPath: `files/plugins/m2m/${pluginsQuery.data?.abi ?? "arm64-v8a"}/libm2m_plugin.so`,
+        installedSizeBytes: 0,
+        installedModifiedMs: 0,
+        boundComponents: m2m.candidates.map((c) => c.name),
+        error: m2m.runtimeStatus === "error" ? m2m.statusMessage || "m2m 运行异常" : null,
+      },
+    ]
+  }, [pluginsQuery.data, m2mFallbackQuery.data])
 
   const allSlots = useMemo<PluginSlotItem[]>(() => {
     const data = pluginsQuery.data
@@ -308,6 +345,11 @@ export default function PluginsPage() {
           }
         />
       )}
+
+      <CorePluginsCard
+        items={corePlugins}
+        loading={pluginsQuery.isPending || (pluginsQuery.isFetching && corePlugins.length === 0)}
+      />
 
       <Card size="small" title="插件槽位列表">
         <Table
