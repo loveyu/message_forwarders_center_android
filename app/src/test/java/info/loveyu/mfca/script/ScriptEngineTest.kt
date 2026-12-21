@@ -113,6 +113,67 @@ class ScriptEngineTest {
     }
 
     @Test
+    fun loadsRemoteContentUrlScriptFromYamlAndResolvesRemoteMeta() {
+        val yaml =
+            """
+            version: "0.1"
+            scripts:
+              - name: wsw_portal_auth
+                enabled: true
+                events:
+                  - wifi_captive_portal
+                wifiGroups:
+                  - office
+                captivePortalOnly: true
+                timeout: 15s
+                contentUrl: "https://example.com/api/config/read/flow-gate-scripts/wsw_portal_auth?token=abc"
+                contentHeaders:
+                  Authorization: "Bearer test"
+                config:
+                  username: "alice"
+            """.trimIndent()
+
+        val appConfig = ConfigLoader.loadConfig(yaml)
+        assertEquals(1, appConfig.scripts.size)
+        val item = appConfig.scripts.first()
+        assertEquals("", item.content)
+        assertEquals(
+            "https://example.com/api/config/read/flow-gate-scripts/wsw_portal_auth?token=abc",
+            item.contentUrl,
+        )
+        assertEquals(mapOf("Authorization" to "Bearer test"), item.contentHeaders)
+
+        // 远端已缓存时使用缓存体积与更新时间
+        val cached =
+            ScriptRuntime.resolveEffectiveSummary(
+                name = item.name,
+                cfg = item,
+                localSizeBytes = null,
+                localRule = null,
+                remoteMeta = 2048L to 1700000000000L,
+            )!!
+        assertEquals("config", cached.source)
+        assertEquals(2048L, cached.sizeBytes)
+        assertTrue(cached.remoteCached)
+        assertEquals(1700000000000L, cached.remoteUpdatedMs)
+        assertEquals(item.contentUrl, cached.contentUrl)
+
+        // 远端尚未缓存且拉取失败时，仍保留摘要并透出 remoteError
+        val failed =
+            ScriptRuntime.resolveEffectiveSummary(
+                name = item.name,
+                cfg = item,
+                localSizeBytes = null,
+                localRule = null,
+                remoteMeta = null,
+                remoteError = "HTTP 403",
+            )!!
+        assertEquals(0L, failed.sizeBytes)
+        assertFalse(failed.remoteCached)
+        assertEquals("HTTP 403", failed.remoteError)
+    }
+
+    @Test
     fun validatesSyntaxWithoutExecutingScript() {
         val valid = engine.validateSyntax("const x = 1 + 2; function f() { return x; } throw new Error('must not run');")
         assertTrue("expected valid syntax, got error=${valid.error}", valid.ok)

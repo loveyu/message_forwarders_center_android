@@ -182,8 +182,14 @@ object ScriptsNode {
                 any("*") { description = "任意配置项" }
             }
             string("content") {
-                required()
-                description = "JavaScript 源码内容"
+                description = "JavaScript 源码内容（与 contentUrl 二选一；非空时优先于 contentUrl）"
+            }
+            string("contentUrl") {
+                description = "远端或本地脚本源码地址（支持 https://、http://、data://、sdcard://、file://，首次拉取后缓存到本地私有目录并按需手动刷新）"
+            }
+            objectNode("contentHeaders") {
+                description = "拉取 contentUrl 时的自定义 HTTP 请求头（如 Authorization）"
+                any("*") { description = "HTTP 请求头值" }
             }
         }
     }

@@ -9,10 +9,12 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import {
+  CloudDownloadOutlined,
   CodeOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -136,6 +138,10 @@ export default function ScriptsPage() {
       content: "",
       timeoutMs: fallbackItem?.timeoutMs ?? 10_000,
       config: null,
+      contentUrl: fallbackItem?.contentUrl,
+      remoteCached: fallbackItem?.remoteCached,
+      remoteUpdatedMs: fallbackItem?.remoteUpdatedMs,
+      remoteError: fallbackItem?.remoteError,
       rule: {
         name: editName,
         enabled: fallbackItem?.enabled ?? true,
@@ -194,6 +200,36 @@ export default function ScriptsPage() {
     },
   })
 
+  const refreshRemoteMutation = useMutation({
+    mutationFn: (name?: string) => debugApi.refreshScripts(name),
+    onSuccess: (res, name) => {
+      if (res.failedCount === 0 && res.refreshedCount > 0) {
+        message.success(
+          name ? `远端脚本「${name}」拉取成功` : `已刷新 ${res.refreshedCount} 个远端脚本`,
+        )
+      } else if (res.totalCount === 0) {
+        message.info("当前没有配置 contentUrl 的远端脚本")
+      } else {
+        const errItem = res.items.find((i) => !i.success)
+        message.warning(
+          `远端脚本刷新完成：成功 ${res.refreshedCount}，失败 ${res.failedCount}` +
+            (errItem?.error ? `（${errItem.name}: ${errItem.error}）` : ""),
+        )
+      }
+      void scriptsQuery.refetch()
+      if (name) {
+        void queryClient.invalidateQueries({ queryKey: ["script-detail", name] })
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["script-detail"] })
+      }
+    },
+    onError: (err) => {
+      message.error(err instanceof Error ? err.message : "拉取远端脚本失败")
+    },
+  })
+
+  const hasRemoteScripts = useMemo(() => items.some((i) => Boolean(i.contentUrl)), [items])
+
   const openCreate = () => updateDrawerParams({ create: true })
   const openEdit = (item: ScriptSummaryItem) => updateDrawerParams({ edit: item.name })
 
@@ -208,7 +244,22 @@ export default function ScriptsPage() {
           <Typography.Text strong>{r.name}</Typography.Text>
           <Tag color={SOURCE_LABELS[r.source].color} className="!m-0">
             {SOURCE_LABELS[r.source].text}
+            {r.contentUrl ? " · URL" : ""}
           </Tag>
+          {r.contentUrl && r.remoteError && (
+            <Tooltip title={`远端拉取失败：${r.remoteError}`}>
+              <Tag color="error" className="!m-0">
+                拉取异常
+              </Tag>
+            </Tooltip>
+          )}
+          {r.contentUrl && !r.remoteError && !r.remoteCached && r.source === "config" && (
+            <Tooltip title={r.contentUrl}>
+              <Tag color="warning" className="!m-0">
+                未缓存
+              </Tag>
+            </Tooltip>
+          )}
         </Space>
       ),
     },
@@ -308,6 +359,20 @@ export default function ScriptsPage() {
           >
             编辑
           </Button>
+          {r.contentUrl && (
+            <Tooltip title={`重新拉取远端脚本：${r.contentUrl}`}>
+              <Button
+                size="small"
+                type="link"
+                icon={<CloudDownloadOutlined />}
+                className="!px-1"
+                loading={refreshRemoteMutation.isPending && refreshRemoteMutation.variables === r.name}
+                onClick={() => refreshRemoteMutation.mutate(r.name)}
+              >
+                拉取
+              </Button>
+            </Tooltip>
+          )}
           {r.source !== "config" && (
             <Popconfirm
               title={
@@ -339,6 +404,16 @@ export default function ScriptsPage() {
           <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新建脚本
           </Button>
+          {hasRemoteScripts && (
+            <Button
+              size="small"
+              icon={<CloudDownloadOutlined />}
+              loading={refreshRemoteMutation.isPending && !refreshRemoteMutation.variables}
+              onClick={() => refreshRemoteMutation.mutate(undefined)}
+            >
+              拉取远端脚本
+            </Button>
+          )}
           <Button
             size="small"
             icon={<ReloadOutlined />}
@@ -449,6 +524,11 @@ export default function ScriptsPage() {
         detail={editingDetail}
         detailError={detailError}
         availableNetworkGroups={scriptsQuery.data?.networkGroups ?? []}
+        refreshingRemote={
+          refreshRemoteMutation.isPending &&
+          (!refreshRemoteMutation.variables || refreshRemoteMutation.variables === editName)
+        }
+        onRefreshRemote={(target) => refreshRemoteMutation.mutate(target)}
         onClose={() => updateDrawerParams({})}
         onSaved={(savedName) => {
           updateDrawerParams({})

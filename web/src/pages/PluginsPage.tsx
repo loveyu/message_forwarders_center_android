@@ -1,8 +1,7 @@
 import { useCallback, useMemo } from "react"
 import { useSearchParams } from "react-router"
-import { Alert, App as AntdApp, Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from "antd"
-import type { ColumnsType } from "antd/es/table"
-import { CloudDownloadOutlined, EyeOutlined, ReloadOutlined } from "@ant-design/icons"
+import { Alert, App as AntdApp, Button, Card, Col, Row, Space, Statistic, Tag, Typography } from "antd"
+import { CloudDownloadOutlined, ReloadOutlined } from "@ant-design/icons"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { CorePluginItem, PluginSlotItem } from "@/core/api/types"
@@ -10,25 +9,7 @@ import { useAppStore } from "@/core/store/app"
 import { CorePluginsCard } from "./plugins/CorePluginsCard"
 import { PluginConfigDrawer } from "./plugins/PluginConfigDrawer"
 import { PluginLogsCard } from "./plugins/PluginLogsCard"
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return "-"
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-function formatUpdatedTime(ms?: number): string {
-  if (!ms) return ""
-  return new Date(ms).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  })
-}
+import { PluginSlotsCard } from "./plugins/PluginSlotsCard"
 
 export default function PluginsPage() {
   const { message } = AntdApp.useApp()
@@ -130,143 +111,13 @@ export default function PluginsPage() {
     [allSlots, viewingSlotKey],
   )
 
-  const columns: ColumnsType<PluginSlotItem> = [
-    {
-      title: "类型 / 槽位",
-      key: "slot",
-      width: 140,
-      render: (_, r) => (
-        <Space size={4}>
-          <Tag color={r.kind === "input" ? "cyan" : "purple"}>{r.kind.toUpperCase()}</Tag>
-          <Typography.Text strong>Slot {r.slot}</Typography.Text>
-        </Space>
-      ),
-    },
-    {
-      title: "状态",
-      key: "status",
-      width: 120,
-      render: (_, r) => (
-        <Space direction="vertical" size={2}>
-          <Tag color={r.loaded ? "success" : r.installed ? "warning" : "default"}>
-            {r.loaded ? "已加载" : r.installed ? "未加载" : "未安装"}
-          </Tag>
-          {r.capabilities.length > 0 && (
-            <Space size={2}>
-              {r.capabilities.map((c) => (
-                <Tag key={c} className="!text-[10px] !leading-4">
-                  {c}
-                </Tag>
-              ))}
-            </Space>
-          )}
-        </Space>
-      ),
-    },
-    {
-      title: "绑定组件",
-      dataIndex: "boundComponents",
-      key: "boundComponents",
-      width: 160,
-      render: (list: string[]) =>
-        list.length === 0 ? (
-          <Typography.Text type="secondary">-</Typography.Text>
-        ) : (
-          <Space wrap size={4}>
-            {list.map((name) => (
-              <Tag key={name}>{name}</Tag>
-            ))}
-          </Space>
-        ),
-    },
-    {
-      title: "调用统计 (总/改/丢/过/错)",
-      key: "stats",
-      width: 210,
-      render: (_, r) => (
-        <Space size={4} wrap>
-          <Tag>{r.stats.callCount}</Tag>
-          <Tag color="blue">改 {r.stats.modifyCount}</Tag>
-          <Tag color="gold">丢 {r.stats.dropCount}</Tag>
-          <Tag color="default">过 {r.stats.passCount}</Tag>
-          {r.stats.errorCount > 0 && <Tag color="error">错 {r.stats.errorCount}</Tag>}
-        </Space>
-      ),
-    },
-    {
-      title: "平均耗时",
-      key: "avgTimeMs",
-      width: 95,
-      render: (_, r) => `${r.stats.avgTimeMs.toFixed(2)} ms`,
-    },
-    {
-      title: "大小",
-      dataIndex: "installedSizeBytes",
-      key: "size",
-      width: 90,
-      render: (v: number) => formatBytes(v),
-    },
-    {
-      title: "来源 / 配置 / 错误",
-      key: "source",
-      render: (_, r) => (
-        <div className="flex flex-col gap-1 text-xs">
-          {r.configuredUrl && (
-            <Tooltip title={r.configuredUrl}>
-              <div className="max-w-lg truncate opacity-85">{r.configuredUrl}</div>
-            </Tooltip>
-          )}
-          {(r.configUrl || r.configCached) && (
-            <div className="flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Tag color={r.configCached ? "processing" : "default"} className="!m-0 !text-[11px]">
-                  {r.configCached
-                    ? `配置已缓存 (${formatBytes(r.configSizeBytes ?? 0)})`
-                    : "配置未缓存"}
-                </Tag>
-                {r.configUpdatedMs ? (
-                  <span className="opacity-60">更新于 {formatUpdatedTime(r.configUpdatedMs)}</span>
-                ) : null}
-                <Button
-                  size="small"
-                  type="link"
-                  icon={<EyeOutlined />}
-                  className="!h-auto !p-0 !text-xs"
-                  onClick={() => setViewingSlotKey(`${r.kind}-${r.slot}`)}
-                >
-                  查看配置
-                </Button>
-                {r.configUrl && (
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<CloudDownloadOutlined />}
-                    className="!h-auto !p-0 !text-xs"
-                    loading={refreshConfigMutation.isPending}
-                    onClick={() => refreshConfigMutation.mutate({ kind: r.kind, slot: r.slot })}
-                  >
-                    更新配置
-                  </Button>
-                )}
-              </div>
-              {r.configUrl && (
-                <Tooltip title={r.configUrl}>
-                  <div className="max-w-lg truncate opacity-65">configUrl: {r.configUrl}</div>
-                </Tooltip>
-              )}
-            </div>
-          )}
-          <Tooltip title={r.installedPath}>
-            <div className="max-w-lg truncate opacity-50">{r.installedPath}</div>
-          </Tooltip>
-          {r.error && <Typography.Text type="danger">{r.error}</Typography.Text>}
-          {r.configError && <Typography.Text type="danger">{r.configError}</Typography.Text>}
-        </div>
-      ),
-    },
-  ]
-
   const summary = pluginsQuery.data?.summary
+  const refreshingSlotKey: string | "ALL" | null = !refreshConfigMutation.isPending
+    ? null
+    : refreshConfigMutation.variables?.kind != null &&
+        refreshConfigMutation.variables?.slot != null
+      ? `${refreshConfigMutation.variables.kind}-${refreshConfigMutation.variables.slot}`
+      : "ALL"
 
   return (
     <div className="flex flex-col gap-4">
@@ -338,7 +189,9 @@ export default function PluginsPage() {
             <Statistic
               title="错误 (Error)"
               value={summary?.totalErrors ?? 0}
-              valueStyle={(summary?.totalErrors ?? 0) > 0 ? { color: "#cf1322" } : undefined}
+              styles={
+                (summary?.totalErrors ?? 0) > 0 ? { content: { color: "#cf1322" } } : undefined
+              }
             />
           </Card>
         </Col>
@@ -348,7 +201,7 @@ export default function PluginsPage() {
         <Alert
           type="error"
           showIcon
-          message="加载插件状态失败"
+          title="加载插件状态失败"
           description={
             pluginsQuery.error instanceof Error
               ? pluginsQuery.error.message
@@ -371,18 +224,13 @@ export default function PluginsPage() {
         loading={pluginsQuery.isPending || (pluginsQuery.isFetching && corePlugins.length === 0)}
       />
 
-      <Card size="small" title="插件槽位列表">
-        <Table
-          size="small"
-          rowKey={(r) => `${r.kind}-${r.slot}`}
-          loading={pluginsQuery.isPending || (pluginsQuery.isFetching && allSlots.length === 0)}
-          dataSource={allSlots}
-          columns={columns}
-          pagination={false}
-          scroll={{ x: 900 }}
-          locale={{ emptyText: "当前配置未启用或安装任何原生插件" }}
-        />
-      </Card>
+      <PluginSlotsCard
+        slots={allSlots}
+        loading={pluginsQuery.isPending || (pluginsQuery.isFetching && allSlots.length === 0)}
+        refreshingSlotKey={refreshingSlotKey}
+        onViewConfig={setViewingSlotKey}
+        onRefreshSlotConfig={(params) => refreshConfigMutation.mutate(params)}
+      />
 
       <PluginLogsCard slots={allSlots} />
 

@@ -54,6 +54,10 @@ internal data class EffectiveScriptSummary(
     val timeoutMs: Long,
     val hasConfig: Boolean,
     val sizeBytes: Long,
+    val contentUrl: String? = null,
+    val remoteCached: Boolean = false,
+    val remoteUpdatedMs: Long = 0L,
+    val remoteError: String? = null,
 )
 
 /**
@@ -71,4 +75,19 @@ internal data class EffectiveScript(
     val timeoutMs: Long,
     val configJson: String?,
     val content: String,
+    val contentUrl: String? = null,
+    val remoteCached: Boolean = false,
+    val remoteUpdatedMs: Long = 0L,
+    val remoteError: String? = null,
+)
+
+/**
+ * 单条远端脚本拉取刷新结果。
+ */
+internal data class ScriptRemoteRefreshResult(
+    val name: String,
+    val success: Boolean,
+    val sizeBytes: Long = 0L,
+    val updatedMs: Long = 0L,
+    val error: String? = null,
 )

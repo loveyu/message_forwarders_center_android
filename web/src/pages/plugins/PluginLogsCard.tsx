@@ -15,6 +15,7 @@ const LEVEL_COLORS: Record<string, string> = {
 const ALL_PLUGIN_TAGS = [
   "PluginManager",
   "VPN",
+  "UDP2RAW",
   "Input.Plugin",
   "Output.Plugin",
   ...Array.from({ length: 10 }, (_, i) => `Input.Plugin.${i}`),
@@ -35,6 +36,7 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
   const lastLogIdRef = useRef<number>(0)
   const fetchEpochRef = useRef<number>(0)
   const inFlightRef = useRef<boolean>(false)
+  const abortRef = useRef<AbortController | null>(null)
   const logBoxRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -46,6 +48,8 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
     return () => {
       fetchEpochRef.current += 1
       inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
     }
   }, [])
 
@@ -54,6 +58,7 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
       { label: "全部插件日志", value: "ALL" },
       { label: "PluginManager (安装/管理)", value: "PluginManager" },
       { label: "VPN (m2m 核心插件/调度)", value: "VPN" },
+      { label: "UDP2RAW (udp2raw 核心插件)", value: "UDP2RAW" },
     ]
     slots.forEach((s) => {
       const prefix = s.kind === "input" ? "Input" : "Output"
@@ -70,15 +75,21 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
       if (!token || authRequired) return
       if (!reset && inFlightRef.current) return
       const epoch = reset ? ++fetchEpochRef.current : fetchEpochRef.current
+      if (reset) abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
       inFlightRef.current = true
       if (reset) setLogsLoading(true)
       try {
-        const res = await debugApi.getLogs({
-          sinceId: reset ? 0 : lastLogIdRef.current,
-          tag: selectedTag === "ALL" ? ALL_PLUGIN_TAGS : selectedTag,
-          q: debouncedKeyword.trim() || undefined,
-          limit: reset ? 200 : 150,
-        })
+        const res = await debugApi.getLogs(
+          {
+            sinceId: reset ? 0 : lastLogIdRef.current,
+            tag: selectedTag === "ALL" ? ALL_PLUGIN_TAGS : selectedTag,
+            q: debouncedKeyword.trim() || undefined,
+            limit: reset ? 200 : 150,
+          },
+          { signal: controller.signal },
+        )
         if (fetchEpochRef.current !== epoch) return
         if (reset) {
           setLogs(res.items)
@@ -94,10 +105,16 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
           lastLogIdRef.current = res.lastLogId
         }
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return
+        }
         if (reset && fetchEpochRef.current === epoch) {
           message.error(err instanceof Error ? err.message : "拉取插件日志失败")
         }
       } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
         if (fetchEpochRef.current === epoch) {
           inFlightRef.current = false
           if (reset) setLogsLoading(false)

@@ -44,6 +44,7 @@ import type {
   ScreenshotData,
   ScreenshotSize,
   ScriptDetailData,
+  ScriptRefreshData,
   ScriptRuleItem,
   ScriptRunData,
   ScriptsListData,
@@ -538,6 +539,13 @@ export const debugApi = {
       method: "POST",
       body: params,
       timeoutMs: 10_000,
+    }),
+
+  refreshScripts: (name?: string) =>
+    debugRequest<ScriptRefreshData>("/api/debug/scripts/refresh", {
+      method: "POST",
+      body: name ? { name } : {},
+      timeoutMs: 60_000,
     }),
 
   getWifiStatus: (opt?: SignalOpt) =>

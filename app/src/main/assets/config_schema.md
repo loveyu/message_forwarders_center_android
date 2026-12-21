@@ -1174,7 +1174,9 @@ QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 confi
 | `captivePortalOnly` | boolean |  | `false` | 是否仅在 Captive Portal 状态触发 |
 | `timeout` | duration |  | `10s` | 单次脚本执行超时时间（默认 10s，最大 60s） |
 | `config` | object |  |  | 可选：注入为 JS 全局变量 config 的任意配置对象（如 portalHost、username、password） |
-| `content` | string | ✓ |  | JavaScript 源码内容 |
+| `content` | string |  |  | JavaScript 源码内容（与 contentUrl 二选一；非空时优先于 contentUrl） |
+| `contentUrl` | string |  |  | 远端或本地脚本源码地址（支持 https://、http://、data://、sdcard://、file://，首次拉取后缓存到本地私有目录并按需手动刷新） |
+| `contentHeaders` | object |  |  | 拉取 contentUrl 时的自定义 HTTP 请求头（如 Authorization） |
 
 ### `config`
 
@@ -1186,3 +1188,14 @@ QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 confi
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `*` | any |  |  | 任意配置项 |
+
+### `contentHeaders`
+
+拉取 contentUrl 时的自定义 HTTP 请求头（如 Authorization）
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | HTTP 请求头值 |

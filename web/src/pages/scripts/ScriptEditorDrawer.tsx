@@ -15,6 +15,7 @@ import {
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
+  CloudDownloadOutlined,
   PlayCircleOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
@@ -48,6 +49,8 @@ interface ScriptEditorDrawerProps {
   detail: ScriptDetailData | null
   detailError: string | null
   availableNetworkGroups: string[]
+  refreshingRemote?: boolean
+  onRefreshRemote?: (name: string) => void
   onClose: () => void
   onSaved: (name: string) => void
 }
@@ -61,6 +64,8 @@ export function ScriptEditorDrawer({
   detail,
   detailError,
   availableNetworkGroups,
+  refreshingRemote,
+  onRefreshRemote,
   onClose,
   onSaved,
 }: ScriptEditorDrawerProps) {
@@ -88,7 +93,7 @@ export function ScriptEditorDrawer({
       mode === "create"
         ? "create"
         : detail
-          ? `edit:${detail.name}:${detailLoaded ? "loaded" : "stub"}`
+          ? `edit:${detail.name}:${detailLoaded ? "loaded" : "stub"}:${detail.remoteUpdatedMs ?? 0}`
           : null
     if (!nextKey || hydratedKeyRef.current === nextKey) return
     hydratedKeyRef.current = nextKey
@@ -436,7 +441,37 @@ export function ScriptEditorDrawer({
               主配置 config（{Object.keys(detail.config).length} 项）
             </Tag>
           )}
+          {detail?.contentUrl && (
+            <Space size={6} wrap>
+              <Tooltip title={detail.contentUrl}>
+                <Tag color={detail.remoteError ? "error" : detail.remoteCached ? "cyan" : "warning"} className="!m-0">
+                  远端 URL{detail.remoteCached ? "（已缓存）" : "（未缓存）"}
+                </Tag>
+              </Tooltip>
+              {onRefreshRemote && (
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<CloudDownloadOutlined />}
+                  className="!h-auto !p-0 !text-xs"
+                  loading={refreshingRemote}
+                  onClick={() => onRefreshRemote(detail.name)}
+                >
+                  重新拉取
+                </Button>
+              )}
+            </Space>
+          )}
         </Space>
+
+        {detail?.remoteError && (
+          <Alert
+            className="shrink-0 !py-1.5"
+            type="warning"
+            showIcon
+            message={`远端脚本拉取失败：${detail.remoteError}`}
+          />
+        )}
 
         {(!localCheck.valid || (remoteCheck && !remoteCheck.valid)) && (
           <Alert

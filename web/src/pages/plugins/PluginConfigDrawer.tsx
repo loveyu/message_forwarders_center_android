@@ -1,7 +1,9 @@
-import { Alert, Button, Descriptions, Empty, Space, Spin, Tag, Typography } from "antd"
-import { CloudDownloadOutlined, ReloadOutlined } from "@ant-design/icons"
+import { useRef } from "react"
+import { Alert, App as AntdApp, Button, Descriptions, Empty, Space, Spin, Tag, Typography } from "antd"
+import { CloudDownloadOutlined, CopyOutlined, ReloadOutlined } from "@ant-design/icons"
 import { useQuery } from "@tanstack/react-query"
 import { CodeBlock } from "@/components/CodeBlock"
+import { copyCodeText } from "@/components/codeTextUtils"
 import { ResizableDrawer } from "@/components/ResizableDrawer"
 import { debugApi } from "@/core/api/endpoints"
 import type { PluginSlotItem } from "@/core/api/types"
@@ -31,6 +33,11 @@ export function PluginConfigDrawer({
   onClose,
   onRefreshRemote,
 }: PluginConfigDrawerProps) {
+  const { message } = AntdApp.useApp()
+  const activeSlotKey = slotItem ? `${slotItem.kind}-${slotItem.slot}` : null
+  const activeSlotKeyRef = useRef<string | null>(activeSlotKey)
+  activeSlotKeyRef.current = activeSlotKey
+
   const configQuery = useQuery({
     queryKey: ["plugin-config", slotItem?.kind, slotItem?.slot],
     queryFn: ({ signal }) =>
@@ -46,8 +53,25 @@ export function PluginConfigDrawer({
 
   const handleRefreshRemote = async () => {
     if (!slotItem) return
-    await onRefreshRemote(slotItem)
-    await configQuery.refetch()
+    const targetKey = `${slotItem.kind}-${slotItem.slot}`
+    try {
+      await onRefreshRemote(slotItem)
+    } catch {
+      // 错误提示已由外层 mutation.onError 处理，这里避免未捕获 Promise rejection
+      return
+    }
+    if (activeSlotKeyRef.current === targetKey) {
+      void configQuery.refetch()
+    }
+  }
+
+  const handleCopyConfigUrl = async (url: string) => {
+    const ok = await copyCodeText(url)
+    if (ok) {
+      message.success("已复制远程配置地址")
+    } else {
+      message.warning("复制失败，请手动选中复制")
+    }
   }
 
   return (
@@ -102,7 +126,7 @@ export function PluginConfigDrawer({
         <Alert
           type="error"
           showIcon
-          message="读取插件配置失败"
+          title="读取插件配置失败"
           description={
             configQuery.error instanceof Error
               ? configQuery.error.message
@@ -123,9 +147,17 @@ export function PluginConfigDrawer({
             </Descriptions.Item>
             <Descriptions.Item label="远程地址">
               {data.configUrl ? (
-                <Typography.Text copyable className="break-all text-xs">
-                  {data.configUrl}
-                </Typography.Text>
+                <div className="flex items-start justify-between gap-2">
+                  <Typography.Text className="break-all text-xs">{data.configUrl}</Typography.Text>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<CopyOutlined />}
+                    aria-label="复制远程地址"
+                    className="shrink-0"
+                    onClick={() => void handleCopyConfigUrl(data.configUrl)}
+                  />
+                </div>
               ) : (
                 <Typography.Text type="secondary">未配置 configUrl</Typography.Text>
               )}
@@ -146,7 +178,7 @@ export function PluginConfigDrawer({
           </Descriptions>
 
           {data.error && (
-            <Alert type="error" showIcon message="最近一次配置拉取/下发错误" description={data.error} />
+            <Alert type="error" showIcon title="最近一次配置拉取/下发错误" description={data.error} />
           )}
 
           {data.content ? (

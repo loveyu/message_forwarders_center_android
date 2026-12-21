@@ -586,6 +586,17 @@ internal fun parseScripts(raw: Any?): List<ScriptItemConfig> {
             return@mapNotNull null
         }
         val content = map["content"] as? String ?: ""
+        val contentUrl = (map["contentUrl"] as? String)?.trim().orEmpty()
+        val contentHeaders =
+            (map["contentHeaders"] as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) ->
+                    val key = k?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    val value = v?.toString() ?: return@mapNotNull null
+                    key to value
+                }
+                ?.toMap()
+                ?: emptyMap()
         val events = parseStringListFlexible(map["events"])
         val ssids = (parseStringListFlexible(map["ssids"]) + parseStringListFlexible(map["ssid"])).distinct()
         val wifiGroups =
@@ -611,6 +622,8 @@ internal fun parseScripts(raw: Any?): List<ScriptItemConfig> {
             timeout = timeout,
             config = configMap,
             content = content,
+            contentUrl = contentUrl,
+            contentHeaders = contentHeaders,
         )
     }
 }

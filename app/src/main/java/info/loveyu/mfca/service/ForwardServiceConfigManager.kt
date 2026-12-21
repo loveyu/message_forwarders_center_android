@@ -113,7 +113,10 @@ internal class ForwardServiceConfigManager(
         ForwardService.currentConfig = config
         legacyMode = false
         info.loveyu.mfca.util.network.NetworkConditionChecker.setNetworkGroups(config.networkGroups)
-        info.loveyu.mfca.script.ScriptRuntime.getInstance(service).syncConfigScripts(config.scripts)
+        info.loveyu.mfca.script.ScriptRuntime.getInstance(service).syncConfigScripts(
+            config.scripts,
+            config.plugin.downloadProxy,
+        )
         M2mManager.initialize(
             service,
             config.inputs.m2m,

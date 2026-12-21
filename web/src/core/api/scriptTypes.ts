@@ -21,6 +21,10 @@ export interface ScriptSummaryItem {
   timeoutMs: number
   hasConfig: boolean
   sizeBytes: number
+  contentUrl?: string
+  remoteCached?: boolean
+  remoteUpdatedMs?: number
+  remoteError?: string | null
 }
 
 export interface ScriptsListData {
@@ -37,6 +41,25 @@ export interface ScriptDetailData {
   timeoutMs: number
   config: Record<string, unknown> | null
   rule: ScriptRuleItem
+  contentUrl?: string
+  remoteCached?: boolean
+  remoteUpdatedMs?: number
+  remoteError?: string | null
+}
+
+export interface ScriptRefreshResultItem {
+  name: string
+  success: boolean
+  sizeBytes: number
+  updatedMs: number
+  error: string | null
+}
+
+export interface ScriptRefreshData {
+  refreshedCount: number
+  failedCount: number
+  totalCount: number
+  items: ScriptRefreshResultItem[]
 }
 
 export interface ScriptRunData {

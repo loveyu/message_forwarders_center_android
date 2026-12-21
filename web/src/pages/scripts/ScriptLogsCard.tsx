@@ -27,6 +27,7 @@ export function ScriptLogsCard({ scriptNames }: { scriptNames: string[] }) {
   const lastLogIdRef = useRef<number>(0)
   const fetchEpochRef = useRef<number>(0)
   const inFlightRef = useRef<boolean>(false)
+  const abortRef = useRef<AbortController | null>(null)
   const logBoxRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -38,6 +39,8 @@ export function ScriptLogsCard({ scriptNames }: { scriptNames: string[] }) {
     return () => {
       fetchEpochRef.current += 1
       inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
     }
   }, [])
 
@@ -61,15 +64,21 @@ export function ScriptLogsCard({ scriptNames }: { scriptNames: string[] }) {
       if (!token || authRequired) return
       if (!reset && inFlightRef.current) return
       const epoch = reset ? ++fetchEpochRef.current : fetchEpochRef.current
+      if (reset) abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
       inFlightRef.current = true
       if (reset) setLogsLoading(true)
       try {
-        const res = await debugApi.getLogs({
-          sinceId: reset ? 0 : lastLogIdRef.current,
-          tag: "SCRIPT",
-          q: effectiveQuery,
-          limit: reset ? 200 : 150,
-        })
+        const res = await debugApi.getLogs(
+          {
+            sinceId: reset ? 0 : lastLogIdRef.current,
+            tag: "SCRIPT",
+            q: effectiveQuery,
+            limit: reset ? 200 : 150,
+          },
+          { signal: controller.signal },
+        )
         if (fetchEpochRef.current !== epoch) return
         if (reset) {
           setLogs(res.items)
@@ -85,10 +94,16 @@ export function ScriptLogsCard({ scriptNames }: { scriptNames: string[] }) {
           lastLogIdRef.current = res.lastLogId
         }
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return
+        }
         if (reset && fetchEpochRef.current === epoch) {
           message.error(err instanceof Error ? err.message : "拉取脚本日志失败")
         }
       } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
         if (fetchEpochRef.current === epoch) {
           inFlightRef.current = false
           if (reset) setLogsLoading(false)

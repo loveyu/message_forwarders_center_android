@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { readdirSync, readFileSync } from "node:fs"
+import { join, relative, resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -11,6 +11,19 @@ const webRoot = resolve(fileURLToPath(new URL("..", import.meta.url)))
  */
 function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "")
+}
+
+/** 递归枚举目录下所有 .ts/.tsx/.css 源码文件。 */
+function collectSourceFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectSourceFiles(full, out)
+    } else if (/\.(tsx?|css)$/.test(entry.name)) {
+      out.push(full)
+    }
+  }
+  return out
 }
 
 test("global.css 必须在所有 @import 之前声明 @layer 且 utilities 位于 antd 之后", () => {
@@ -50,5 +63,24 @@ test("App.tsx 必须启用 StyleProvider layer 将 antd 样式纳入 antd 级联
     content,
     /<StyleProvider\b[^>]*\blayer\b/,
     "App.tsx 必须使用 <StyleProvider layer>，否则 antd 未分层样式会覆盖所有 @layer utilities 工具类",
+  )
+})
+
+test("web/src 全量源码不得使用 Tailwind space-y-*/space-x-*（含常量变量提取场景）", () => {
+  const srcRoot = resolve(webRoot, "src")
+  const violations = []
+  for (const file of collectSourceFiles(srcRoot)) {
+    const content = readFileSync(file, "utf8")
+    const lines = content.split("\n")
+    lines.forEach((line, idx) => {
+      if (/\bspace-[xy]-[\w.[\]-]+/.test(line)) {
+        violations.push(`${relative(webRoot, file)}:${idx + 1}: ${line.trim()}`)
+      }
+    })
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `发现禁止使用的 Tailwind space-y-*/space-x-*（请改用 flex flex-col gap-* 或 flex gap-*）：\n${violations.join("\n")}`,
   )
 })

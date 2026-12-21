@@ -29,6 +29,8 @@ data class ScriptItemConfig(
     val timeout: Duration = Duration("10s"),
     val config: Map<String, Any?> = emptyMap(),
     val content: String = "",
+    val contentUrl: String = "",
+    val contentHeaders: Map<String, String> = emptyMap(),
 )
 
 data class AppConfig(

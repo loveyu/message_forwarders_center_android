@@ -3,10 +3,15 @@ package info.loveyu.mfca.script
 import android.content.Context
 import info.loveyu.mfca.config.models.ScriptItemConfig
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.Preferences
+import info.loveyu.mfca.util.SensitiveRedactor
+import info.loveyu.mfca.util.StoragePathResolver
+import info.loveyu.mfca.util.http.HttpDownloader
 import info.loveyu.mfca.util.network.NetworkConditionChecker
 import info.loveyu.mfca.util.network.WifiEvent
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -14,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 脚本运行时单例入口。
  *
  * 统一持有 [ScriptEngine]、[ScriptRegistry] 与 [ScriptHostApi]，
- * 合并主 YAML `scripts` 托管脚本与本地调试脚本，在后台线程池中响应 WiFi 事件。
+ * 合并主 YAML `scripts`（内联或 `contentUrl` 远端缓存）与本地调试脚本，在后台线程池中响应 WiFi 事件。
  */
 internal class ScriptRuntime private constructor(
     context: Context,
@@ -31,27 +36,81 @@ internal class ScriptRuntime private constructor(
     @Volatile
     private var configScripts: Map<String, ScriptItemConfig> = emptyMap()
 
+    @Volatile
+    private var configuredDownloadProxy: String? = null
+
+    private val remoteErrors = ConcurrentHashMap<String, String>()
+
     val registry = ScriptRegistry(appCtx)
     val engine =
         ScriptEngine { quickJs, execCtx, logs ->
             hostApi.install(quickJs, execCtx, logs)
         }
 
-    /** 同步主 YAML 配置中声明的 `scripts` 列表到内存运行时。 */
-    fun syncConfigScripts(scripts: List<ScriptItemConfig>) {
-        configScripts = scripts.associateBy { it.name }
-        LogManager.logInfo("SCRIPT", "Synced ${configScripts.size} scripts from AppConfig")
+    /** 同步主 YAML 配置中声明的 `scripts` 列表到内存运行时，并后台预热未缓存的 `contentUrl` 脚本。 */
+    fun syncConfigScripts(
+        scripts: List<ScriptItemConfig>,
+        downloadProxy: String? = null,
+    ) {
+        val nextMap = scripts.associateBy { it.name }
+        configScripts = nextMap
+        configuredDownloadProxy = downloadProxy?.trim()?.takeIf { it.isNotEmpty() }
+        remoteErrors.keys.retainAll(nextMap.keys)
+        LogManager.logInfo("SCRIPT", "Synced ${nextMap.size} scripts from AppConfig")
+
+        // 对未缓存或 URL 发生变更的 contentUrl 脚本在后台异步预热，不阻塞主配置启动
+        val pendingRemote =
+            scripts.filter { cfg ->
+                cfg.content.isBlank() &&
+                    cfg.contentUrl.isNotBlank() &&
+                    !registry.isRemoteCachedFor(cfg.name, cfg.contentUrl)
+            }
+        if (pendingRemote.isNotEmpty()) {
+            executor.submit {
+                pendingRemote.forEach { cfg ->
+                    fetchAndCacheRemoteScript(cfg)
+                }
+            }
+        }
+    }
+
+    /** 手动强制拉取指定或全部配置了 `contentUrl` 的远端脚本并更新本地缓存（校验语法通过后才原子覆盖）。 */
+    fun refreshRemoteScripts(targetName: String? = null): List<ScriptRemoteRefreshResult> {
+        val trimmedTarget = targetName?.trim()?.removeSuffix(".js")?.takeIf { it.isNotEmpty() }
+        val candidates =
+            configScripts.values
+                .filter { it.contentUrl.isNotBlank() }
+                .filter { trimmedTarget == null || it.name == trimmedTarget }
+                .sortedBy { it.name }
+        if (trimmedTarget != null && candidates.isEmpty()) {
+            return listOf(
+                ScriptRemoteRefreshResult(
+                    name = trimmedTarget,
+                    success = false,
+                    error = "脚本 '$trimmedTarget' 未配置 contentUrl",
+                ),
+            )
+        }
+        return candidates.map { fetchAndCacheRemoteScript(it) }
     }
 
     /** 列出合并后的全部有效脚本摘要（不读取本地 `.js` 全文，供列表轮询与事件预过滤使用）。 */
     fun listEffectiveScriptSummaries(): List<EffectiveScriptSummary> {
         val cfgMap = configScripts
         val localSizes = registry.listScriptSizes()
+        val remoteMeta = registry.listRemoteCacheMeta()
         val localRules = registry.loadRules().associateBy { it.name }
         val allNames = (cfgMap.keys + localSizes.keys).sorted()
 
         return allNames.mapNotNull { name ->
-            resolveEffectiveSummary(name, cfgMap[name], localSizes[name], localRules[name])
+            resolveEffectiveSummary(
+                name = name,
+                cfg = cfgMap[name],
+                localSizeBytes = localSizes[name],
+                localRule = localRules[name],
+                remoteMeta = remoteMeta[name],
+                remoteError = remoteErrors[name],
+            )
         }
     }
 
@@ -129,6 +188,73 @@ internal class ScriptRuntime private constructor(
         }
     }
 
+    private fun fetchAndCacheRemoteScript(cfg: ScriptItemConfig): ScriptRemoteRefreshResult {
+        val url = cfg.contentUrl.trim()
+        val redacted = SensitiveRedactor.redactUrl(url)
+        return runCatching {
+            require(url.isNotEmpty()) { "contentUrl 为空" }
+            val isLocal =
+                url.startsWith("data://") || url.startsWith("sdcard://") ||
+                    url.startsWith("cache://") || url.startsWith("file://")
+
+            val rawScript =
+                if (isLocal) {
+                    val file = StoragePathResolver.resolveFile(appCtx, url, allowRawPath = true)
+                    require(file.exists() && file.isFile) { "本地脚本文件不存在: $redacted" }
+                    require(file.length() <= MAX_REMOTE_SCRIPT_BYTES) { "本地脚本超过 2MB 上限" }
+                    file.readText(Charsets.UTF_8)
+                } else {
+                    require(url.startsWith("http://") || url.startsWith("https://")) {
+                        "不支持的 contentUrl 协议: $redacted"
+                    }
+                    val proxy = configuredDownloadProxy?.let { HttpDownloader.parseProxy(it) }
+                    val insecure = Preferences(appCtx).insecureConfigDownload
+                    HttpDownloader.downloadString(
+                        url,
+                        HttpDownloader.Config(
+                            connectTimeoutMs = 15_000L,
+                            readTimeoutMs = 30_000L,
+                            callTimeoutMs = 60_000L,
+                            proxy = proxy,
+                            sslRetryCount = 2,
+                            tag = "script_remote_${cfg.name}",
+                            userAgent = "FlowGate-Android",
+                            insecure = insecure,
+                            maxSizeBytes = MAX_REMOTE_SCRIPT_BYTES,
+                            headers = cfg.contentHeaders,
+                        ),
+                    )
+                }
+
+            require(rawScript.isNotBlank()) { "远端脚本内容为空" }
+            // 先通过 QuickJS 编译校验，避免将 HTML 错误页或语法错误的响应覆写掉旧缓存
+            val syntax = engine.validateSyntax(rawScript)
+            require(syntax.ok) { "远端脚本语法校验失败: ${syntax.error ?: "未知错误"}" }
+
+            val (sizeBytes, updatedMs) = registry.saveRemoteCache(cfg.name, url, rawScript)
+            remoteErrors.remove(cfg.name)
+            LogManager.logInfo(
+                "SCRIPT",
+                "Refreshed remote script '${cfg.name}' from $redacted ($sizeBytes bytes)",
+            )
+            ScriptRemoteRefreshResult(
+                name = cfg.name,
+                success = true,
+                sizeBytes = sizeBytes,
+                updatedMs = updatedMs,
+            )
+        }.getOrElse { e ->
+            val errMsg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            remoteErrors[cfg.name] = errMsg
+            LogManager.logError("SCRIPT", "Failed to refresh remote script '${cfg.name}' ($redacted): $errMsg")
+            ScriptRemoteRefreshResult(
+                name = cfg.name,
+                success = false,
+                error = errMsg,
+            )
+        }
+    }
+
     private fun resolveEffectiveScript(
         name: String,
         cfg: ScriptItemConfig?,
@@ -142,13 +268,29 @@ internal class ScriptRuntime private constructor(
             } else {
                 null
             }
-        val content = localContent ?: cfg?.content ?: return null
+        val remoteMeta = if (cfg?.contentUrl?.isNotBlank() == true) registry.getRemoteCacheMeta(name) else null
+        val remoteContent =
+            if (localContent == null && cfg != null && cfg.content.isBlank() && cfg.contentUrl.isNotBlank()) {
+                runCatching { registry.readRemoteCache(name) }.getOrNull()
+            } else {
+                null
+            }
+        val content =
+            when {
+                localContent != null -> localContent
+                cfg != null && cfg.content.isNotBlank() -> cfg.content
+                remoteContent != null -> remoteContent
+                cfg != null && cfg.contentUrl.isNotBlank() -> ""
+                else -> return null
+            }
         val summary =
             resolveEffectiveSummary(
                 name = name,
                 cfg = cfg,
                 localSizeBytes = localContent?.toByteArray(Charsets.UTF_8)?.size?.toLong(),
                 localRule = localRule,
+                remoteMeta = remoteMeta,
+                remoteError = remoteErrors[name],
             ) ?: return null
         val configJson = cfg?.config?.takeIf { it.isNotEmpty() }?.let { encodeMapToJson(it) }
 
@@ -163,11 +305,16 @@ internal class ScriptRuntime private constructor(
             timeoutMs = summary.timeoutMs,
             configJson = configJson,
             content = content,
+            contentUrl = summary.contentUrl,
+            remoteCached = summary.remoteCached,
+            remoteUpdatedMs = summary.remoteUpdatedMs,
+            remoteError = summary.remoteError,
         )
     }
 
     companion object {
         private const val STALE_EVENT_MAX_AGE_MS = 30_000L
+        private const val MAX_REMOTE_SCRIPT_BYTES = 2L * 1024L * 1024L
 
         @Volatile
         private var instance: ScriptRuntime? = null
@@ -201,6 +348,8 @@ internal class ScriptRuntime private constructor(
             cfg: ScriptItemConfig?,
             localSizeBytes: Long?,
             localRule: ScriptRule?,
+            remoteMeta: Pair<Long, Long>? = null,
+            remoteError: String? = null,
         ): EffectiveScriptSummary? {
             if (localSizeBytes == null && cfg == null) return null
             val source =
@@ -209,13 +358,16 @@ internal class ScriptRuntime private constructor(
                     localSizeBytes != null -> "local"
                     else -> "config"
                 }
+            val inlineBytes = cfg?.content?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)?.size?.toLong()
             val sizeBytes =
                 localSizeBytes
-                    ?: cfg?.content?.toByteArray(Charsets.UTF_8)?.size?.toLong()
+                    ?: inlineBytes
+                    ?: remoteMeta?.first
                     ?: 0L
             val timeoutMs =
                 (localRule?.timeoutMs ?: cfg?.timeout?.millis ?: ScriptExecutionContext.DEFAULT_TIMEOUT_MS)
                     .coerceIn(200L, 60_000L)
+            val contentUrl = cfg?.contentUrl?.takeIf { it.isNotBlank() }
 
             return EffectiveScriptSummary(
                 name = name,
@@ -228,6 +380,10 @@ internal class ScriptRuntime private constructor(
                 timeoutMs = timeoutMs,
                 hasConfig = cfg?.config?.isNotEmpty() == true,
                 sizeBytes = sizeBytes,
+                contentUrl = contentUrl,
+                remoteCached = remoteMeta != null,
+                remoteUpdatedMs = remoteMeta?.second ?: 0L,
+                remoteError = remoteError,
             )
         }
 

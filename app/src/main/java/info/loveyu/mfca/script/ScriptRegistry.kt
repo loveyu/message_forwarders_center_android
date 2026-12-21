@@ -16,6 +16,7 @@ internal class ScriptRegistry(
     context: Context,
 ) {
     private val scriptsDir: File = File(context.filesDir, SCRIPTS_DIR_NAME).apply { mkdirs() }
+    private val remoteDir: File = File(scriptsDir, REMOTE_CACHE_DIR_NAME).apply { mkdirs() }
     private val rulesFile: File = File(scriptsDir, RULES_FILE_NAME)
 
     // ── Script Files ──
@@ -60,6 +61,66 @@ internal class ScriptRegistry(
             .listFiles { f -> f.isFile && f.extension == "js" }
             ?.sortedBy { it.nameWithoutExtension }
             ?.associate { it.nameWithoutExtension to it.length() }
+            ?: emptyMap()
+
+    // ── Remote URL Script Cache ──
+
+    /** 判断远端脚本是否已有匹配 [sourceUrl] 的本地非空缓存。 */
+    @Synchronized
+    fun isRemoteCachedFor(
+        name: String,
+        sourceUrl: String,
+    ): Boolean {
+        val safeName = sanitizeName(name)
+        val cacheFile = File(remoteDir, "$safeName.js")
+        val marker = File(remoteDir, "$safeName.source_url")
+        return cacheFile.isFile &&
+            cacheFile.length() > 0L &&
+            marker.isFile &&
+            runCatching { marker.readText().trim() == sourceUrl.trim() }.getOrDefault(false)
+    }
+
+    /** 原子写入远端脚本缓存及来源 URL 标记，返回 (sizeBytes, lastModifiedMs)。 */
+    @Synchronized
+    fun saveRemoteCache(
+        name: String,
+        sourceUrl: String,
+        content: String,
+    ): Pair<Long, Long> {
+        val safeName = sanitizeName(name)
+        val cacheFile = File(remoteDir, "$safeName.js")
+        val marker = File(remoteDir, "$safeName.source_url")
+        writeAtomic(cacheFile, content)
+        writeAtomic(marker, sourceUrl.trim())
+        return cacheFile.length() to cacheFile.lastModified()
+    }
+
+    /** 读取远端缓存脚本源码，不存在则返回 null。 */
+    @Synchronized
+    fun readRemoteCache(name: String): String? {
+        val safeName = sanitizeName(name)
+        val cacheFile = File(remoteDir, "$safeName.js")
+        return if (cacheFile.isFile && cacheFile.length() > 0L) cacheFile.readText() else null
+    }
+
+    /** 获取单个远端缓存文件的元数据 (sizeBytes, lastModifiedMs)，仅查文件系统元数据。 */
+    @Synchronized
+    fun getRemoteCacheMeta(name: String): Pair<Long, Long>? {
+        val safeName = sanitizeName(name)
+        val cacheFile = File(remoteDir, "$safeName.js")
+        return if (cacheFile.isFile && cacheFile.length() > 0L) {
+            cacheFile.length() to cacheFile.lastModified()
+        } else {
+            null
+        }
+    }
+
+    /** 批量列出所有远端缓存脚本元数据 (name -> (sizeBytes, lastModifiedMs))。 */
+    @Synchronized
+    fun listRemoteCacheMeta(): Map<String, Pair<Long, Long>> =
+        remoteDir
+            .listFiles { f -> f.isFile && f.extension == "js" && f.length() > 0L }
+            ?.associate { it.nameWithoutExtension to (it.length() to it.lastModified()) }
             ?: emptyMap()
 
     // ── Trigger Rules ──
@@ -185,6 +246,7 @@ internal class ScriptRegistry(
 
     companion object {
         private const val SCRIPTS_DIR_NAME = "scripts"
+        private const val REMOTE_CACHE_DIR_NAME = "remote"
         private const val RULES_FILE_NAME = "rules.json"
         private val SAFE_NAME_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
     }

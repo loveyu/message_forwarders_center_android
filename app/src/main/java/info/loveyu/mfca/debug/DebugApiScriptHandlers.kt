@@ -7,6 +7,7 @@ import info.loveyu.mfca.script.ScriptRule
 import info.loveyu.mfca.script.ScriptRuntime
 import info.loveyu.mfca.ui.popup.PopupManager
 import info.loveyu.mfca.ui.popup.PopupRequest
+import info.loveyu.mfca.util.SensitiveRedactor
 import info.loveyu.mfca.util.network.NetworkConditionChecker
 import info.loveyu.mfca.util.network.WifiEventMonitor
 import org.json.JSONArray
@@ -35,6 +36,12 @@ internal class DebugApiScriptHandlers(
                     put("source", item.source)
                     put("content", item.content)
                     put("timeoutMs", item.timeoutMs)
+                    if (item.contentUrl != null) {
+                        put("contentUrl", SensitiveRedactor.redactUrl(item.contentUrl))
+                        put("remoteCached", item.remoteCached)
+                        put("remoteUpdatedMs", item.remoteUpdatedMs)
+                        put("remoteError", item.remoteError ?: JSONObject.NULL)
+                    }
                     if (item.configJson != null) {
                         put("config", JSONObject(item.configJson))
                     } else {
@@ -88,6 +95,12 @@ internal class DebugApiScriptHandlers(
                     put("timeoutMs", item.timeoutMs)
                     put("hasConfig", item.hasConfig)
                     put("sizeBytes", item.sizeBytes)
+                    if (item.contentUrl != null) {
+                        put("contentUrl", SensitiveRedactor.redactUrl(item.contentUrl))
+                        put("remoteCached", item.remoteCached)
+                        put("remoteUpdatedMs", item.remoteUpdatedMs)
+                        put("remoteError", item.remoteError ?: JSONObject.NULL)
+                    }
                 },
             )
         }
@@ -231,6 +244,46 @@ internal class DebugApiScriptHandlers(
                     put("valid", result.ok)
                     if (result.error != null) put("error", result.error)
                     put("durationMs", result.durationMs)
+                },
+            )
+        }.getOrElse { e ->
+            ApiResult.error(
+                NanoHTTPD.Response.Status.BAD_REQUEST,
+                e.message ?: e.javaClass.simpleName,
+            )
+        }
+
+    /** 手动拉取指定或全部配置了 contentUrl 的远端脚本并更新本地缓存。 */
+    fun handleRefreshScripts(body: String): ApiResult =
+        runCatching {
+            val targetName =
+                if (body.isNotBlank()) {
+                    JSONObject(body).optString("name", "").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            val results = runtime.refreshRemoteScripts(targetName)
+            var refreshedCount = 0
+            var failedCount = 0
+            val items = JSONArray()
+            results.forEach { res ->
+                if (res.success) refreshedCount++ else failedCount++
+                items.put(
+                    JSONObject().apply {
+                        put("name", res.name)
+                        put("success", res.success)
+                        put("sizeBytes", res.sizeBytes)
+                        put("updatedMs", res.updatedMs)
+                        put("error", res.error ?: JSONObject.NULL)
+                    },
+                )
+            }
+            ApiResult.ok(
+                JSONObject().apply {
+                    put("refreshedCount", refreshedCount)
+                    put("failedCount", failedCount)
+                    put("totalCount", results.size)
+                    put("items", items)
                 },
             )
         }.getOrElse { e ->
