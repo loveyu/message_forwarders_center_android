@@ -19,6 +19,7 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 
@@ -98,10 +99,18 @@ class ForwardService : Service() {
         var outputCount = 0
             internal set
 
+        private val _statsVersion = MutableStateFlow(0L)
+        val statsVersion: StateFlow<Long> = _statsVersion.asStateFlow()
+
         @Volatile
         var onStatsChanged: (() -> Unit)? = null
         @Volatile
         var onStartFailed: ((String) -> Unit)? = null
+
+        internal fun notifyStatsChanged() {
+            _statsVersion.update { it + 1L }
+            onStatsChanged?.invoke()
+        }
 
         @Volatile
         var serviceInstance: ForwardService? = null
@@ -222,7 +231,7 @@ class ForwardService : Service() {
                 val stopGen = markStoppedState()
                 saveStatus()
                 updateNotification()
-                onStatsChanged?.invoke()
+                notifyStatsChanged()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 stopAllAsync(expectedGen = stopGen)
@@ -441,7 +450,7 @@ class ForwardService : Service() {
         saveStatus()
         notificationDelegate.invalidateStatsCache()
         updateNotification()
-        onStatsChanged?.invoke()
+        notifyStatsChanged()
         LogManager.logInfo("SERVICE", if (enabled) "已恢复接收" else "已暂停接收")
     }
 
@@ -451,7 +460,7 @@ class ForwardService : Service() {
         saveStatus()
         notificationDelegate.invalidateStatsCache()
         updateNotification()
-        onStatsChanged?.invoke()
+        notifyStatsChanged()
         LogManager.logInfo("SERVICE", if (enabled) "已恢复转发" else "已暂停转发")
     }
 
@@ -465,7 +474,7 @@ class ForwardService : Service() {
         saveStatus()
         notificationDelegate.invalidateStatsCache()
         updateNotification()
-        onStatsChanged?.invoke()
+        notifyStatsChanged()
         LogManager.logInfo("SERVICE", if (enabled) "已启用 WakeLock" else "已关闭 WakeLock")
     }
 
@@ -479,7 +488,7 @@ class ForwardService : Service() {
         saveStatus()
         notificationDelegate.invalidateStatsCache()
         updateNotification()
-        onStatsChanged?.invoke()
+        notifyStatsChanged()
         LogManager.logInfo("SERVICE", if (enabled) "已启用 WifiLock" else "已关闭 WifiLock")
     }
 
@@ -488,7 +497,7 @@ class ForwardService : Service() {
         saveStatus()
         notificationDelegate.invalidateStatsCache()
         updateNotification()
-        onStatsChanged?.invoke()
+        notifyStatsChanged()
         LogManager.logInfo("SERVICE", "WakeLock auto-released after ${wakeLockTimeoutMs / 1000}s timeout")
     }
 
@@ -497,7 +506,7 @@ class ForwardService : Service() {
         saveStatus()
         notificationDelegate.invalidateStatsCache()
         updateNotification()
-        onStatsChanged?.invoke()
+        notifyStatsChanged()
         LogManager.logInfo("SERVICE", "WifiLock auto-released after ${wifiLockTimeoutMs / 1000}s timeout")
     }
 

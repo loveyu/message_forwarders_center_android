@@ -67,7 +67,7 @@ internal class ForwardServiceConfigManager(
             return false
         }
         ForwardService.isStarting = true
-        ForwardService.onStatsChanged?.invoke()
+        ForwardService.notifyStatsChanged()
 
         try {
             appScheduler.execute {
@@ -77,14 +77,14 @@ internal class ForwardServiceConfigManager(
                 } finally {
                     isApplyingConfig.set(false)
                     ForwardService.isStarting = false
-                    ForwardService.onStatsChanged?.invoke()
+                    ForwardService.notifyStatsChanged()
                     onComplete?.invoke(error)
                 }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             isApplyingConfig.set(false)
             ForwardService.isStarting = false
-            ForwardService.onStatsChanged?.invoke()
+            ForwardService.notifyStatsChanged()
             LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting config apply")
             return false
         }
@@ -138,7 +138,7 @@ internal class ForwardServiceConfigManager(
 
             val ruleEngine = RuleEngine(config, service) {
                 ForwardService.incrementForwarded()
-                ForwardService.onStatsChanged?.invoke()
+                ForwardService.notifyStatsChanged()
             }
             service.ruleEngineRef = ruleEngine
             DeadLetterHandler.initialize(service.applicationContext, config.deadLetter) { msg ->
@@ -216,7 +216,7 @@ internal class ForwardServiceConfigManager(
             return true
         }
         ForwardService.isStarting = true
-        ForwardService.onStatsChanged?.invoke()
+        ForwardService.notifyStatsChanged()
         try {
             appScheduler.execute {
                 try {
@@ -234,14 +234,14 @@ internal class ForwardServiceConfigManager(
                 } finally {
                     isApplyingConfig.set(false)
                     ForwardService.isStarting = false
-                    ForwardService.onStatsChanged?.invoke()
+                    ForwardService.notifyStatsChanged()
                 }
             }
             return true
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             isApplyingConfig.set(false)
             ForwardService.isStarting = false
-            ForwardService.onStatsChanged?.invoke()
+            ForwardService.notifyStatsChanged()
             LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting stored config load")
             return false
         }
@@ -258,14 +258,14 @@ internal class ForwardServiceConfigManager(
             if (!ForwardService.isReceivingEnabled) return@HttpServer
 
             ForwardService.receivedCount++
-            ForwardService.onStatsChanged?.invoke()
+            ForwardService.notifyStatsChanged()
 
             val target = preferences.forwardTarget
             if (target.isNotEmpty() && ForwardService.isForwardingEnabled) {
                 MessageForwarder.forward(target, body) { success ->
                     if (success) {
                         ForwardService.forwardedCount++
-                        ForwardService.onStatsChanged?.invoke()
+                        ForwardService.notifyStatsChanged()
                     }
                 }
             }

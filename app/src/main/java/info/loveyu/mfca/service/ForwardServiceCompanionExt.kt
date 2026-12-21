@@ -57,7 +57,7 @@ fun ForwardService.Companion.refreshStats() {
         ForwardService.inputCount = InputManager.getAllInputs().size
         ForwardService.outputCount = OutputManager.getAllOutputs().size
     }
-    ForwardService.onStatsChanged?.invoke()
+    ForwardService.notifyStatsChanged()
     ForwardService.serviceInstance?.updateNotification()
 }
 
