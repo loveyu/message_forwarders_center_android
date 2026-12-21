@@ -60,7 +60,7 @@ export function NotifyRecordDetailDrawer({
       onClose={onClose}
       title={
         record ? (
-          <div className="space-y-1 pr-2">
+          <div className="flex flex-col gap-1 pr-2">
             <div className="font-semibold break-all">{record.title || "(无标题)"}</div>
             <Space size={6} wrap>
               <Tag color="blue" className="!m-0">
@@ -107,7 +107,7 @@ export function NotifyRecordDetailDrawer({
       }
     >
       {record && (
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           {isMobile && (
             <Space wrap size="small">
               <Button
@@ -135,7 +135,7 @@ export function NotifyRecordDetailDrawer({
 
           {urls.length > 0 && (
             <Card size="small" title={`提取链接 (${urls.length})`}>
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 {urls.map((url) => (
                   <div key={url} className="flex items-center justify-between gap-2">
                     <a

@@ -119,7 +119,7 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
       title: "来源 / 路径 / 操作",
       key: "source",
       render: (_, r) => (
-        <div className="space-y-1 text-xs">
+        <div className="flex flex-col gap-1 text-xs">
           {r.configuredUrl && (
             <Tooltip title={r.configuredUrl}>
               <div className="max-w-lg truncate opacity-85">url: {r.configuredUrl}</div>

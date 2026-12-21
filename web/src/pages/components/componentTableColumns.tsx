@@ -161,7 +161,7 @@ export function buildComponentColumns({
 
         if (record.error) {
           return (
-            <div className="space-y-1 text-xs">
+            <div className="flex flex-col gap-1 text-xs">
               <Typography.Text type="danger" className="mono block break-words">
                 {record.error}
               </Typography.Text>

@@ -59,7 +59,7 @@ export function ComponentDetailDrawer({
       onClose={onClose}
       title={
         item && typeMeta && healthMeta ? (
-          <div className="space-y-1 pr-2">
+          <div className="flex flex-col gap-1 pr-2">
             <div className="flex flex-wrap items-center gap-2">
               <Tag color={typeMeta.color} className="!m-0">
                 {typeMeta.label}
@@ -81,7 +81,7 @@ export function ComponentDetailDrawer({
       }
     >
       {item && (
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           {traceDetail && <ComponentTraceSection item={item} traceDetail={traceDetail} />}
 
           {item.error && (
@@ -127,7 +127,7 @@ export function ComponentDetailDrawer({
 
           {item.copyableLinks && item.copyableLinks.length > 0 && (
             <Card size="small" title="访问地址">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 {item.copyableLinks.map((link) => (
                   <div key={link} className="flex items-center gap-2">
                     <LinkOutlined className="shrink-0 text-black/45 dark:text-white/45" />
@@ -142,7 +142,7 @@ export function ComponentDetailDrawer({
 
           {item.upstreamLinks && item.upstreamLinks.length > 0 && (
             <Card size="small" title={`上游链接 (${item.upstreamLinks.length})`}>
-              <div className="space-y-2">
+              <div className="flex flex-col gap-2">
                 {item.upstreamLinks.map((u) => {
                   const target = allItems.find((c) => c.id === u.linkId && c.type === "LINK")
                   return (
@@ -225,7 +225,7 @@ export function ComponentDetailDrawer({
 
           {related.length > 0 && (
             <Card size="small" title={`关联组件 (${related.length})`}>
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 {related.map(({ relation, item: rel }) => {
                   const relType = getTypeMeta(rel.type)
                   const relHealth = HEALTH_META[getComponentHealth(rel)]

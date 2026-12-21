@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react"
-import { useNavigate } from "react-router"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { useNavigate, useSearchParams } from "react-router"
 import { Alert, App as AntdApp, Button } from "antd"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
@@ -31,8 +31,15 @@ export function CapturedNotificationsPanel({
   const { message } = AntdApp.useApp()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
+
+  const isActiveTab = searchParams.get("tab") === "captured"
+  const rawPage = isActiveTab ? Number(searchParams.get("page")) : 1
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
+  const rawId = isActiveTab ? Number(searchParams.get("id")) : NaN
+  const activeRecordId = Number.isInteger(rawId) && rawId > 0 ? rawId : null
 
   const [keywordInput, setKeywordInput] = useState("")
   const [keyword, setKeyword] = useState("")
@@ -41,18 +48,50 @@ export function CapturedNotificationsPanel({
     undefined,
   )
   const [packageName, setPackageName] = useState<string | undefined>(undefined)
-  const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [activeRecord, setActiveRecord] = useState<CapturedNotificationItem | null>(null)
+
+  const setPage = useCallback(
+    (nextPage: number) => {
+      setSearchParams(
+        (prev) => {
+          if (prev.get("tab") !== "captured") return prev
+          const params = new URLSearchParams(prev)
+          if (nextPage <= 1) params.delete("page")
+          else params.set("page", String(nextPage))
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const setActiveRecord = useCallback(
+    (record: CapturedNotificationItem | null) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          params.set("tab", "captured")
+          if (record) params.set("id", String(record.id))
+          else params.delete("id")
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   useEffect(() => {
+    const trimmed = keywordInput.trim()
+    if (trimmed === keyword) return
     const timer = window.setTimeout(() => {
-      setKeyword(keywordInput.trim())
+      setKeyword(trimmed)
       setPage(1)
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [keywordInput])
+  }, [keywordInput, keyword, setPage])
 
   const queryParams = useMemo(
     () => ({
@@ -83,6 +122,10 @@ export function CapturedNotificationsPanel({
 
   // 切换筛选或刷新导致当前页记录变化时，自动裁剪已选 ID，避免误删不可见记录
   const currentItems = listQ.data?.items
+  const activeRecord = useMemo(
+    () => (activeRecordId != null ? (currentItems?.find((r) => r.id === activeRecordId) ?? null) : null),
+    [activeRecordId, currentItems],
+  )
   useEffect(() => {
     if (!currentItems) return
     const visibleIds = new Set(currentItems.map((item) => item.id))
@@ -101,7 +144,7 @@ export function CapturedNotificationsPanel({
     if (page > 1 && (page - 1) * pageSize >= matched) {
       setPage(Math.max(1, Math.ceil(matched / pageSize)))
     }
-  }, [listQ.isPlaceholderData, listQ.isFetching, listQ.data, page, pageSize, matched])
+  }, [listQ.isPlaceholderData, listQ.isFetching, listQ.data, page, pageSize, matched, setPage])
 
   const hasFilters = Boolean(keyword || statusFilter || packageName || timeRange !== "all")
 
@@ -175,7 +218,7 @@ export function CapturedNotificationsPanel({
   const clearPending = listQ.isPlaceholderData || keywordInput.trim() !== keyword
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <CapturedStatusSummary
         hasNotificationAccess={listQ.data?.hasNotificationAccess}
         listenerConnected={listQ.data?.listenerConnected}

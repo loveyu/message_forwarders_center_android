@@ -110,7 +110,7 @@ export function PluginConfigDrawer({
           }
         />
       ) : data ? (
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           <Descriptions size="small" bordered column={1}>
             <Descriptions.Item label="插件名称">
               <Space size={6}>

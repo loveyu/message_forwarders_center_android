@@ -21,7 +21,7 @@ export function ConfigValidationAlert({ validation, onClose }: ConfigValidationA
           : `配置校验失败（${validation.errors.length} 条错误）`
       }
       description={
-        <div className="space-y-1 text-xs">
+        <div className="flex flex-col gap-1 text-xs">
           {validation.errors.map((e, i) => (
             <div key={`e-${i}`} className="text-red-500">
               [ERROR] {e}

@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
+import { useSearchParams } from "react-router"
 import {
   Alert,
   App as AntdApp,
@@ -20,10 +21,11 @@ import {
   ReloadOutlined,
   WifiOutlined,
 } from "@ant-design/icons"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { ScriptDetailData, ScriptRunData, ScriptSummaryItem } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
+import { extractScriptRunFromError } from "@/components/quickjsLanguage"
 import { ScriptEditorDrawer } from "./scripts/ScriptEditorDrawer"
 import { ScriptLogsCard } from "./scripts/ScriptLogsCard"
 
@@ -41,15 +43,36 @@ function formatBytes(bytes: number): string {
 
 export default function ScriptsPage() {
   const { message } = AntdApp.useApp()
+  const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
 
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [drawerMode, setDrawerMode] = useState<"create" | "edit">("create")
-  const [editingDetail, setEditingDetail] = useState<ScriptDetailData | null>(null)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [detailError, setDetailError] = useState<string | null>(null)
+  const editName = searchParams.get("edit")?.trim() || null
+  const createMode = !editName && searchParams.get("create") === "1"
+  const drawerOpen = Boolean(editName) || createMode
+  const drawerMode: "create" | "edit" = editName ? "edit" : "create"
   const [lastRun, setLastRun] = useState<{ name: string; result: ScriptRunData } | null>(null)
+
+  const updateDrawerParams = useCallback(
+    (next: { edit?: string | null; create?: boolean }) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          params.delete("edit")
+          params.delete("create")
+          if (next.edit) {
+            params.set("edit", next.edit)
+          } else if (next.create) {
+            params.set("create", "1")
+          }
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   const scriptsQuery = useQuery({
     queryKey: ["scripts"],
@@ -90,6 +113,47 @@ export default function ScriptsPage() {
     })
   }, [scriptsQuery.data])
 
+  const detailQuery = useQuery({
+    queryKey: ["script-detail", editName],
+    queryFn: ({ signal }) => debugApi.getScriptDetail(editName!, { signal }),
+    enabled: Boolean(token) && !authRequired && Boolean(editName),
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+
+  const editingDetail = useMemo<ScriptDetailData | null>(() => {
+    if (!editName) return null
+    if (detailQuery.data && typeof detailQuery.data.content === "string") {
+      return detailQuery.data
+    }
+    const fallbackItem = items.find((i) => i.name === editName)
+    return {
+      name: editName,
+      source: fallbackItem?.source ?? "local",
+      content: "",
+      timeoutMs: fallbackItem?.timeoutMs ?? 10_000,
+      config: null,
+      rule: {
+        name: editName,
+        enabled: fallbackItem?.enabled ?? true,
+        events: fallbackItem?.events ?? [],
+        ssid: fallbackItem?.ssid,
+        captivePortalOnly: fallbackItem?.captivePortalOnly ?? false,
+      },
+    }
+  }, [editName, detailQuery.data, items])
+
+  const detailError = useMemo<string | null>(() => {
+    if (!editName) return null
+    if (detailQuery.isError) {
+      return detailQuery.error instanceof Error ? detailQuery.error.message : "读取源码失败"
+    }
+    if (detailQuery.data && typeof detailQuery.data.content !== "string") {
+      return "设备端尚未升级到支持按名称读取源码的版本"
+    }
+    return null
+  }, [editName, detailQuery.isError, detailQuery.error, detailQuery.data])
+
   const runMutation = useMutation({
     mutationFn: (name: string) => debugApi.runScript({ name, timeoutMs: 20_000 }),
     onSuccess: (res, name) => {
@@ -101,7 +165,13 @@ export default function ScriptsPage() {
       }
     },
     onError: (err, name) => {
-      message.error(`脚本「${name}」调用失败：${err instanceof Error ? err.message : String(err)}`)
+      const extracted = extractScriptRunFromError(err)
+      if (extracted) {
+        setLastRun({ name, result: extracted })
+        message.warning(`脚本「${name}」执行失败：${extracted.error ?? "未知错误"}`)
+      } else {
+        message.error(`脚本「${name}」调用失败：${err instanceof Error ? err.message : String(err)}`)
+      }
     },
   })
 
@@ -109,52 +179,17 @@ export default function ScriptsPage() {
     mutationFn: (name: string) => debugApi.deleteScript(name),
     onSuccess: (_, name) => {
       message.success(`已删除本地脚本「${name}」`)
+      if (editName === name) updateDrawerParams({})
       void scriptsQuery.refetch()
+      void queryClient.invalidateQueries({ queryKey: ["script-detail", name] })
     },
     onError: (err) => {
       message.error(err instanceof Error ? err.message : "删除失败")
     },
   })
 
-  const openCreate = () => {
-    setDrawerMode("create")
-    setEditingDetail(null)
-    setDetailError(null)
-    setDrawerOpen(true)
-  }
-
-  const openEdit = async (item: ScriptSummaryItem) => {
-    setDrawerMode("edit")
-    setDetailError(null)
-    setEditingDetail({
-      name: item.name,
-      source: item.source,
-      content: "",
-      timeoutMs: item.timeoutMs,
-      config: null,
-      rule: {
-        name: item.name,
-        enabled: item.enabled,
-        events: item.events,
-        ssid: item.ssid,
-        captivePortalOnly: item.captivePortalOnly,
-      },
-    })
-    setDrawerOpen(true)
-    setDetailLoading(true)
-    try {
-      const detail = await debugApi.getScriptDetail(item.name)
-      if (typeof detail?.content === "string") {
-        setEditingDetail(detail)
-      } else {
-        setDetailError("设备端尚未升级到支持按名称读取源码的版本")
-      }
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : "读取源码失败")
-    } finally {
-      setDetailLoading(false)
-    }
-  }
+  const openCreate = () => updateDrawerParams({ create: true })
+  const openEdit = (item: ScriptSummaryItem) => updateDrawerParams({ edit: item.name })
 
   const columns: ColumnsType<ScriptSummaryItem> = [
     {
@@ -254,7 +289,7 @@ export default function ScriptsPage() {
             type="link"
             icon={<EditOutlined />}
             className="!px-1"
-            onClick={() => void openEdit(r)}
+            onClick={() => openEdit(r)}
           >
             编辑
           </Button>
@@ -280,7 +315,7 @@ export default function ScriptsPage() {
   const currentWifi = wifiQuery.data?.current
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Typography.Title level={4} className="!mb-0">
           动态脚本（QuickJS）
@@ -371,7 +406,7 @@ export default function ScriptsPage() {
             </Button>
           }
         >
-          <div className="space-y-2 text-xs">
+          <div className="flex flex-col gap-2 text-xs">
             {lastRun.result.error && (
               <Alert type="error" showIcon message={lastRun.result.error} />
             )}
@@ -394,13 +429,15 @@ export default function ScriptsPage() {
       <ScriptEditorDrawer
         open={drawerOpen}
         mode={drawerMode}
-        loadingDetail={detailLoading}
+        loadingDetail={Boolean(editName) && detailQuery.isFetching && !detailQuery.data}
+        detailLoaded={Boolean(editName) && Boolean(detailQuery.data)}
         detail={editingDetail}
         detailError={detailError}
-        onClose={() => setDrawerOpen(false)}
-        onSaved={() => {
-          setDrawerOpen(false)
+        onClose={() => updateDrawerParams({})}
+        onSaved={(savedName) => {
+          updateDrawerParams({})
           void scriptsQuery.refetch()
+          void queryClient.invalidateQueries({ queryKey: ["script-detail", savedName] })
         }}
       />
     </div>

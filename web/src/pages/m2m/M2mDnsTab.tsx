@@ -56,7 +56,7 @@ export function M2mDnsTab() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <Card size="small" title="DNS 解析日志开关">
         <Space direction="vertical" size={8} className="w-full">
           <Typography.Text type="secondary" className="text-xs">
@@ -120,7 +120,7 @@ export function M2mDnsTab() {
         </Space>
         {error && <Alert type="warning" showIcon message={error} className="mt-3" />}
         {result && (
-          <div className="mt-3 space-y-2">
+          <div className="mt-3 flex flex-col gap-2">
             <Typography.Text type="secondary" className="text-xs">
               {result.questionName} ({result.questionType}) · Status={result.status} ·{" "}
               {result.answers.length} 条记录

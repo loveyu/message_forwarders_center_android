@@ -382,6 +382,8 @@ internal class DebugApiServer(
                 scriptHandlers.handleDeleteScript(body)
             uri == "/api/debug/scripts/run" && method == Method.POST ->
                 scriptHandlers.handleRunScript(body)
+            uri == "/api/debug/scripts/validate" && method == Method.POST ->
+                scriptHandlers.handleValidateScript(body)
             uri == "/api/debug/popup/test" && method == Method.POST ->
                 scriptHandlers.handlePopupTest(body)
             uri == "/api/debug/wifi/status" && method == Method.GET ->

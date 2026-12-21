@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { useSearchParams } from "react-router"
 import { Alert, App as AntdApp, Button, Card, Input, Select } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -18,26 +19,65 @@ interface NotifyHistoryPanelProps {
 export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistoryPanelProps) {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
+
+  const isActiveTab = searchParams.get("tab") !== "captured"
+  const rawPage = isActiveTab ? Number(searchParams.get("page")) : 1
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
+  const rawId = isActiveTab ? Number(searchParams.get("id")) : NaN
+  const activeRecordId = Number.isInteger(rawId) && rawId > 0 ? rawId : null
 
   const [keywordInput, setKeywordInput] = useState("")
   const [keyword, setKeyword] = useState("")
   const [timeRange, setTimeRange] = useState<NotificationTimeRange>("all")
   const [sourceRule, setSourceRule] = useState<string | undefined>(undefined)
   const [outputName, setOutputName] = useState<string | undefined>(undefined)
-  const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [activeRecord, setActiveRecord] = useState<NotifyHistoryItem | null>(null)
+
+  const setPage = useCallback(
+    (nextPage: number) => {
+      setSearchParams(
+        (prev) => {
+          if (prev.get("tab") === "captured") return prev
+          const params = new URLSearchParams(prev)
+          if (nextPage <= 1) params.delete("page")
+          else params.set("page", String(nextPage))
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const setActiveRecord = useCallback(
+    (record: NotifyHistoryItem | null) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          params.delete("tab")
+          if (record) params.set("id", String(record.id))
+          else params.delete("id")
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   useEffect(() => {
+    const trimmed = keywordInput.trim()
+    if (trimmed === keyword) return
     const timer = window.setTimeout(() => {
-      setKeyword(keywordInput.trim())
+      setKeyword(trimmed)
       setPage(1)
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [keywordInput])
+  }, [keywordInput, keyword, setPage])
 
   const queryParams = useMemo(
     () => ({
@@ -68,6 +108,10 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
 
   // 切换筛选或刷新导致当前页记录变化时，自动裁剪已选 ID，避免误删不可见记录
   const currentItems = listQ.data?.items
+  const activeRecord = useMemo(
+    () => (activeRecordId != null ? (currentItems?.find((r) => r.id === activeRecordId) ?? null) : null),
+    [activeRecordId, currentItems],
+  )
   useEffect(() => {
     if (!currentItems) return
     const visibleIds = new Set(currentItems.map((item) => item.id))
@@ -86,7 +130,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
     if (page > 1 && (page - 1) * pageSize >= matched) {
       setPage(Math.max(1, Math.ceil(matched / pageSize)))
     }
-  }, [listQ.isPlaceholderData, listQ.isFetching, listQ.data, page, pageSize, matched])
+  }, [listQ.isPlaceholderData, listQ.isFetching, listQ.data, page, pageSize, matched, setPage])
 
   const hasFilters = Boolean(keyword || sourceRule || outputName || timeRange !== "all")
 
@@ -151,7 +195,7 @@ export function NotifyHistoryPanel({ autoRefresh, onTotalChange }: NotifyHistory
   const clearPending = listQ.isPlaceholderData || keywordInput.trim() !== keyword
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <Card size="small">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2">

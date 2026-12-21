@@ -28,7 +28,7 @@ export function MobileStatusPopover({
       trigger="click"
       placement="bottom"
       content={
-        <div className="w-56 space-y-2 text-xs">
+        <div className="w-56 flex flex-col gap-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="opacity-65">设备状态</span>
             {isError ? (

@@ -50,7 +50,7 @@ export function LogAndMaintenanceCard({
   return (
     <Card size="small" title="日志、调试 API 与维护" loading={loading}>
       {s && (
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <Typography.Text>日志等级</Typography.Text>
             <Select

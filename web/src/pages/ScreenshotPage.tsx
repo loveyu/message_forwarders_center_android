@@ -86,7 +86,7 @@ export default function ScreenshotPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <Typography.Title level={4} className="!mb-0">
           App 实时截图
@@ -97,7 +97,7 @@ export default function ScreenshotPage() {
       </div>
 
       <Card size="small">
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Segmented<ScreenshotSize>
               size="small"
@@ -146,7 +146,7 @@ export default function ScreenshotPage() {
               }
             />
           ) : (
-            <div className="space-y-3">
+            <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Tag color={screenshot.source === "adb" ? "purple" : "blue"} className="!m-0">
                   {screenshot.source === "adb" ? "ADB 整机" : "App 内截图"}

@@ -168,7 +168,7 @@ export default function ConfigPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <ConfigHeaderBar
         isMobile={isMobile}
         persist={persist}

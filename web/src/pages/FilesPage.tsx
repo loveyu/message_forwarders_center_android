@@ -1,4 +1,5 @@
-import { useRef, useState } from "react"
+import { useCallback, useRef } from "react"
+import { useSearchParams } from "react-router"
 import {
   DeleteOutlined,
   DownloadOutlined,
@@ -49,9 +50,29 @@ function formatTime(ms: number): string {
 export default function FilesPage() {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [root, setRoot] = useState("sdcard")
-  const [path, setPath] = useState("")
+  const root = searchParams.get("root")?.trim() || "sdcard"
+  const path = searchParams.get("path")?.trim() || ""
+
+  const updateLocation = useCallback(
+    (nextRoot: string, nextPath: string) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          if (nextRoot === "sdcard") params.delete("root")
+          else params.set("root", nextRoot)
+          if (nextPath) params.set("path", nextPath)
+          else params.delete("path")
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const setPath = useCallback((nextPath: string) => updateLocation(root, nextPath), [root, updateLocation])
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ["debug-files", root, path],
@@ -210,10 +231,7 @@ export default function FilesPage() {
           <Segmented
             value={root}
             options={rootOptions}
-            onChange={(val) => {
-              setRoot(String(val))
-              setPath("")
-            }}
+            onChange={(val) => updateLocation(String(val), "")}
           />
         }
       >

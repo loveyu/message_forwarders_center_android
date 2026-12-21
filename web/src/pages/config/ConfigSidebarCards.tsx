@@ -39,9 +39,9 @@ export function ConfigSidebarCards({
   onRestoreBackup,
 }: ConfigSidebarCardsProps) {
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <Card size="small" title="从 URL 拉取配置">
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <Input
             value={downloadUrl}
             onChange={(e) => onDownloadUrlChange(e.target.value)}

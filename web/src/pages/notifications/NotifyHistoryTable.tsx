@@ -57,7 +57,7 @@ export function NotifyHistoryTable({
       render: (_, r) => {
         const urlCount = extractUrls(r.content).length
         return (
-          <div className="min-w-0 space-y-0.5">
+          <div className="min-w-0 flex flex-col gap-0.5">
             <div className="flex items-center gap-1.5">
               <span className="truncate font-medium">{r.title || "(无标题)"}</span>
               {urlCount > 0 && (
@@ -88,10 +88,10 @@ export function NotifyHistoryTable({
       dataIndex: "outputName",
       width: 170,
       render: (_, r) => (
-        <div className="space-y-1">
+        <div className="flex flex-col gap-1">
           <Tag
             color="blue"
-            className="!m-0 cursor-pointer"
+            className="self-start !m-0 cursor-pointer"
             onClick={(e) => {
               e.stopPropagation()
               onFilterByOutput(r.outputName)
@@ -108,10 +108,10 @@ export function NotifyHistoryTable({
       dataIndex: "sourceRule",
       width: 170,
       render: (_, r) => (
-        <div className="space-y-1">
+        <div className="flex flex-col gap-1">
           {r.sourceRule ? (
             <Tag
-              className="!m-0 cursor-pointer"
+              className="self-start !m-0 cursor-pointer"
               onClick={(e) => {
                 e.stopPropagation()
                 onFilterByRule(r.sourceRule!)

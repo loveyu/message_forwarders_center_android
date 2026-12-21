@@ -133,7 +133,7 @@ export function CellScanTab() {
   ]
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <Space wrap size="small">
         <Button
           type="primary"
@@ -197,7 +197,7 @@ export function CellScanTab() {
       ) : data && data.items.length === 0 ? (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未检测到可见基站" />
       ) : data && isMobile ? (
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           {data.items.map((row) => (
             <div
               key={`${row.type}-${row.id}-${row.pciOrPsc ?? ""}-${row.registered}`}

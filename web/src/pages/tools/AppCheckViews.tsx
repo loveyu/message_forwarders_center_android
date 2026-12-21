@@ -30,7 +30,7 @@ export function AppCheckResultList({
 
   if (isMobile) {
     return (
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         {results.map((row) => (
           <div
             key={row.target.id}
@@ -49,7 +49,7 @@ export function AppCheckResultList({
               </div>
               {statusTag(row.status)}
             </div>
-            <div className="mt-1.5 space-y-1 text-xs">
+            <div className="mt-1.5 flex flex-col gap-1 text-xs">
               <div>{row.summary}</div>
               {row.resolvedFilePath && (
                 <div className="mono break-all text-black/60 dark:text-white/60">
@@ -100,7 +100,7 @@ export function AppCheckResultList({
     {
       title: "综合结论与探针详情",
       render: (_, row) => (
-        <div className="space-y-1 text-xs">
+        <div className="flex flex-col gap-1 text-xs">
           <div>{row.summary}</div>
           {row.resolvedFilePath && (
             <div className="mono break-all text-black/60 dark:text-white/60">
@@ -172,7 +172,7 @@ export function OngoingAppList({
 
   if (isMobile) {
     return (
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         {apps.map((app) => (
           <div
             key={app.packageName}

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <include domain="sharedpref" path="." />
     <exclude domain="sharedpref" path="mfca_prefs.xml" />
     <exclude domain="sharedpref" path="flowgate_script_storage.xml" />
+    <exclude domain="file" path="scripts" />
 </full-backup-content>

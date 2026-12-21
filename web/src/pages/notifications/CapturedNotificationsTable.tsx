@@ -63,7 +63,7 @@ export function CapturedNotificationsTable({
       width: 185,
       render: (_, r) => (
         <div
-          className="cursor-pointer space-y-0.5"
+          className="cursor-pointer flex flex-col gap-0.5"
           onClick={(e) => {
             e.stopPropagation()
             onFilterByApp(r.packageName)
@@ -100,7 +100,7 @@ export function CapturedNotificationsTable({
       title: "标题 / 内容",
       dataIndex: "title",
       render: (_, r) => (
-        <div className="min-w-0 space-y-0.5">
+        <div className="min-w-0 flex flex-col gap-0.5">
           <div className="truncate font-medium">{r.title || "(无标题)"}</div>
           <div className="line-clamp-2 text-xs text-black/65 dark:text-white/65">
             {r.content || "-"}

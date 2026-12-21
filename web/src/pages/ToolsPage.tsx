@@ -1,15 +1,36 @@
-import { useState } from "react"
+import { useSearchParams } from "react-router"
 import { Card, Tabs, Typography } from "antd"
 import { AppCheckTab } from "./tools/AppCheckTab"
 import { BluetoothScanTab } from "./tools/BluetoothScanTab"
 import { CellScanTab } from "./tools/CellScanTab"
 import { WifiScanTab } from "./tools/WifiScanTab"
 
+const VALID_TABS = new Set(["wifi", "bluetooth", "cell", "app-check"])
+
 export default function ToolsPage() {
-  const [activeKey, setActiveKey] = useState("wifi")
+  const [searchParams, setSearchParams] = useSearchParams()
+  const rawTab = searchParams.get("tab") ?? "wifi"
+  const activeKey = VALID_TABS.has(rawTab) ? rawTab : "wifi"
+
+  const handleChangeTab = (nextKey: string) => {
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev)
+        params.delete("edit")
+        params.delete("create")
+        if (nextKey === "wifi") {
+          params.delete("tab")
+        } else {
+          params.set("tab", nextKey)
+        }
+        return params
+      },
+      { replace: true },
+    )
+  }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <Typography.Title level={4} className="!mb-0">
           实用工具箱
@@ -22,7 +43,7 @@ export default function ToolsPage() {
       <Card size="small">
         <Tabs
           activeKey={activeKey}
-          onChange={setActiveKey}
+          onChange={handleChangeTab}
           destroyOnHidden={false}
           items={[
             { key: "wifi", label: "Wi-Fi 扫描", children: <WifiScanTab /> },

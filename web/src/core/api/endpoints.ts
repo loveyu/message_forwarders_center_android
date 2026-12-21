@@ -47,6 +47,7 @@ import type {
   ScriptRuleItem,
   ScriptRunData,
   ScriptsListData,
+  ScriptValidateData,
   SettingsSnapshot,
   TraceDeleteResult,
   WifiStatusData,
@@ -530,6 +531,13 @@ export const debugApi = {
       method: "POST",
       body: params,
       timeoutMs: Math.max((params.timeoutMs ?? 15_000) + 5_000, 20_000),
+    }),
+
+  validateScript: (params: { name?: string; script?: string }) =>
+    debugRequest<ScriptValidateData>("/api/debug/scripts/validate", {
+      method: "POST",
+      body: params,
+      timeoutMs: 10_000,
     }),
 
   getWifiStatus: (opt?: SignalOpt) =>

@@ -21,7 +21,7 @@ export default function NotificationsPage() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Typography.Title level={4} className="!mb-0">
           通知数据

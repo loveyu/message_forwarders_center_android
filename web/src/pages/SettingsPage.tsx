@@ -107,7 +107,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <Typography.Title level={4} className="!mb-0">
         系统设置
       </Typography.Title>

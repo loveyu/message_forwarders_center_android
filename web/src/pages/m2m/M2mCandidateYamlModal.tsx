@@ -105,7 +105,7 @@ export function M2mCandidateYamlModal({
       ) : error ? (
         <Alert type="warning" showIcon message={error} />
       ) : data ? (
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <Typography.Text type="secondary" className="block text-xs">
             {data.fileName} · {formatBytes(data.sizeBytes)} · {data.lineCount} 行
             {data.lastUpdatedMs

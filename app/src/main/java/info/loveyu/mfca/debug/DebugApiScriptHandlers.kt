@@ -47,17 +47,18 @@ internal class DebugApiScriptHandlers(
                             put("events", JSONArray(item.events))
                             if (item.ssid != null) put("ssid", item.ssid)
                             put("captivePortalOnly", item.captivePortalOnly)
+                            put("timeoutMs", item.timeoutMs)
                         },
                     )
                 },
             )
         }
 
-        val effective = runtime.listEffectiveScripts()
+        val summaries = runtime.listEffectiveScriptSummaries()
         val scriptsArr = JSONArray()
         val rulesArr = JSONArray()
         val itemsArr = JSONArray()
-        effective.forEach { item ->
+        summaries.forEach { item ->
             scriptsArr.put(item.name)
             rulesArr.put(
                 JSONObject().apply {
@@ -66,6 +67,7 @@ internal class DebugApiScriptHandlers(
                     put("events", JSONArray(item.events))
                     if (item.ssid != null) put("ssid", item.ssid)
                     put("captivePortalOnly", item.captivePortalOnly)
+                    put("timeoutMs", item.timeoutMs)
                 },
             )
             itemsArr.put(
@@ -77,8 +79,8 @@ internal class DebugApiScriptHandlers(
                     if (item.ssid != null) put("ssid", item.ssid)
                     put("captivePortalOnly", item.captivePortalOnly)
                     put("timeoutMs", item.timeoutMs)
-                    put("hasConfig", item.configJson != null)
-                    put("sizeBytes", item.content.toByteArray(Charsets.UTF_8).size)
+                    put("hasConfig", item.hasConfig)
+                    put("sizeBytes", item.sizeBytes)
                 },
             )
         }
@@ -113,6 +115,11 @@ internal class DebugApiScriptHandlers(
                         events = events,
                         ssid = rObj.optString("ssid", "").takeIf { it.isNotBlank() },
                         captivePortalOnly = rObj.optBoolean("captivePortalOnly", false),
+                        timeoutMs =
+                            rObj
+                                .optLong("timeoutMs", 0L)
+                                .takeIf { it > 0L }
+                                ?.coerceIn(200L, 60_000L),
                     ),
                 )
             }
@@ -146,22 +153,19 @@ internal class DebugApiScriptHandlers(
                     ?: effective?.content
                     ?: error("缺少 script 内容且未找到脚本：$scriptName")
 
+            val hasEvent = obj.has("event") && !obj.isNull("event")
+            val hasNetworkHandle = obj.has("networkHandle") && !obj.isNull("networkHandle")
+            // 同一请求内只读取一次 WiFi 快照，避免网络切换瞬间 event 与 networkHandle 不一致
+            val currentWifi = if (!hasEvent || !hasNetworkHandle) WifiEventMonitor.getCurrentWifi(context) else null
             val eventJson =
-                when {
-                    obj.has("event") && !obj.isNull("event") -> obj.get("event").toString()
-                    else -> WifiEventMonitor.getCurrentWifi(context)?.toJsonString()
-                }
+                if (hasEvent) obj.get("event").toString() else currentWifi?.toJsonString()
             val configJson =
                 when {
                     obj.has("config") && !obj.isNull("config") -> obj.get("config").toString()
                     else -> effective?.configJson
                 }
             val networkHandle =
-                if (obj.has("networkHandle") && !obj.isNull("networkHandle")) {
-                    obj.optLong("networkHandle")
-                } else {
-                    WifiEventMonitor.getCurrentWifi(context)?.networkHandle
-                }
+                if (hasNetworkHandle) obj.optLong("networkHandle") else currentWifi?.networkHandle
             val timeoutMs =
                 obj
                     .optLong("timeoutMs", effective?.timeoutMs ?: ScriptExecutionContext.DEFAULT_TIMEOUT_MS)
@@ -188,15 +192,32 @@ internal class DebugApiScriptHandlers(
                     if (result.error != null) put("error", result.error)
                     put("durationMs", result.durationMs)
                 }
-            if (result.ok) {
-                ApiResult.ok(data)
-            } else {
-                ApiResult.error(
-                    NanoHTTPD.Response.Status.INTERNAL_ERROR,
-                    result.error ?: "脚本执行失败",
-                    data,
-                )
-            }
+            // 脚本已正常进入引擎执行，统一返回 HTTP 200 并以 scriptOk/error/logs 表达结果，避免前端丢弃日志
+            ApiResult.ok(data)
+        }.getOrElse { e ->
+            ApiResult.error(
+                NanoHTTPD.Response.Status.BAD_REQUEST,
+                e.message ?: e.javaClass.simpleName,
+            )
+        }
+
+    /** 仅使用 QuickJS 编译解析脚本语法，不执行业务代码与宿主副作用。 */
+    fun handleValidateScript(body: String): ApiResult =
+        runCatching {
+            val obj = JSONObject(body)
+            val scriptName = obj.optString("name").takeIf { it.isNotBlank() }
+            val scriptCode =
+                obj.optString("script").takeIf { it.isNotBlank() }
+                    ?: scriptName?.let { runtime.getEffectiveScript(it)?.content }
+                    ?: error("缺少待校验的 script 内容")
+            val result = runtime.engine.validateSyntax(scriptCode)
+            ApiResult.ok(
+                JSONObject().apply {
+                    put("valid", result.ok)
+                    if (result.error != null) put("error", result.error)
+                    put("durationMs", result.durationMs)
+                },
+            )
         }.getOrElse { e ->
             ApiResult.error(
                 NanoHTTPD.Response.Status.BAD_REQUEST,

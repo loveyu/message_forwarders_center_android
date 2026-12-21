@@ -61,7 +61,7 @@ export function M2mProvidersTab({ data, loading, onRefresh }: M2mProvidersTabPro
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       {providers.map((provider) => {
         const isProxy = provider.type === "Proxy"
         const aliveCount = provider.proxies.filter((p) => p.alive).length

@@ -42,7 +42,7 @@ export function LogFileListCard({
         onChange={(e) => onFilterChange(e.target.value)}
         className="mb-2"
       />
-      <div className="max-h-56 space-y-1.5 overflow-auto pr-1 md:h-[calc(100vh-300px)] md:max-h-none md:min-h-80">
+      <div className="max-h-56 flex flex-col gap-1.5 overflow-auto pr-1 md:h-[calc(100vh-300px)] md:max-h-none md:min-h-80">
         {files.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无日志文件" />
         ) : (
@@ -52,7 +52,7 @@ export function LogFileListCard({
               <div
                 key={f.id}
                 onClick={() => onSelect(f.id)}
-                className={`cursor-pointer rounded border p-2 text-xs transition ${
+                className={`shrink-0 cursor-pointer rounded border p-2 text-xs transition ${
                   active
                     ? "border-blue-500 bg-blue-500/10"
                     : "border-black/10 hover:bg-black/[0.03] dark:border-white/10 dark:hover:bg-white/[0.04]"

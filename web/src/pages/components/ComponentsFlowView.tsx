@@ -59,7 +59,7 @@ export function ComponentsFlowView({
   const traceMeta = traceDetail ? getTraceStatusMeta(traceDetail.status) : null
 
   return (
-    <div className="space-y-2.5">
+    <div className="flex flex-col gap-2.5">
       <Card size="small">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">

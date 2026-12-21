@@ -117,7 +117,7 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
       )}
 
       {data && detail && (
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           {isMobile && (
             <Space wrap size={6}>
               <Button size="small" icon={<ApartmentOutlined />} onClick={jumpToFlow}>
@@ -186,7 +186,7 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
                       暂无时间线事件
                     </Typography.Text>
                   ) : (
-                    <div className="space-y-1.5">
+                    <div className="flex flex-col gap-1.5">
                       {events.map((ev, idx) => (
                         <div
                           key={`${ev.atMs}-${idx}`}
@@ -213,7 +213,7 @@ export function TraceDetailDrawer({ traceId, onClose }: TraceDetailDrawerProps) 
                 key: "input",
                 label: "原始输入 & Headers",
                 children: (
-                  <div className="space-y-3">
+                  <div className="flex flex-col gap-3">
                     <CodeBlock
                       value={detail.inputPreview}
                       language="auto"

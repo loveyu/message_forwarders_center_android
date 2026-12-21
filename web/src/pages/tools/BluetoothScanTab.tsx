@@ -107,7 +107,7 @@ export function BluetoothScanTab({ active }: BluetoothScanTabProps) {
       : 0
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Space wrap size="small">
           <Segmented<BluetoothScanMode>

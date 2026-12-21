@@ -4,6 +4,7 @@ export interface ScriptRuleItem {
   events: string[]
   ssid?: string
   captivePortalOnly: boolean
+  timeoutMs?: number
 }
 
 export interface ScriptSummaryItem {
@@ -37,6 +38,12 @@ export interface ScriptRunData {
   scriptOk: boolean
   output?: string
   logs: string[]
+  error?: string
+  durationMs: number
+}
+
+export interface ScriptValidateData {
+  valid: boolean
   error?: string
   durationMs: number
 }

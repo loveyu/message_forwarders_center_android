@@ -149,9 +149,9 @@ export function ViteProxyCard() {
         </Button>
       }
     >
-      <div className="space-y-3 text-xs">
+      <div className="flex flex-col gap-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-black/10 bg-black/[0.02] px-2.5 py-2 dark:border-white/10 dark:bg-white/[0.03]">
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 flex flex-col gap-1">
             <div className="opacity-65">当前生效目标</div>
             <div className="mono break-all font-medium">{data.current.summary}</div>
           </div>
@@ -168,7 +168,7 @@ export function ViteProxyCard() {
 
         {data.current.warning && <Alert type="warning" showIcon title={data.current.warning} />}
 
-        <div className="space-y-1.5">
+        <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-1">
             <Typography.Text className="text-xs">
               ADB 自动重连目标（支持填端口号如 15553 或 host:port，逗号分隔多个）

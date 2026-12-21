@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   Alert,
   App as AntdApp,
@@ -9,14 +9,22 @@ import {
   Space,
   Switch,
   Tag,
+  Tooltip,
   Typography,
 } from "antd"
-import { PlayCircleOutlined, SaveOutlined } from "@ant-design/icons"
+import {
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  PlayCircleOutlined,
+  SafetyCertificateOutlined,
+  SaveOutlined,
+} from "@ant-design/icons"
 import { useMutation } from "@tanstack/react-query"
 import { CodeEditor } from "@/components/CodeEditor"
+import { extractScriptRunFromError, validateQuickJsLocally } from "@/components/quickjsLanguage"
 import { ResizableDrawer } from "@/components/ResizableDrawer"
 import { debugApi } from "@/core/api/endpoints"
-import type { ScriptDetailData, ScriptRunData } from "@/core/api/types"
+import type { ScriptDetailData, ScriptRunData, ScriptValidateData } from "@/core/api/types"
 
 const WIFI_EVENT_OPTIONS = [
   { label: "wifi_captive_portal (检测到 Portal)", value: "wifi_captive_portal" },
@@ -36,17 +44,19 @@ interface ScriptEditorDrawerProps {
   open: boolean
   mode: "create" | "edit"
   loadingDetail: boolean
+  detailLoaded: boolean
   detail: ScriptDetailData | null
   detailError: string | null
   onClose: () => void
-  onSaved: () => void
+  onSaved: (name: string) => void
 }
 
-/** 动态脚本编辑、保存与实时试跑抽屉。 */
+/** 动态脚本编辑、本地/远程语法校验、保存与实时试跑抽屉（编辑区占满剩余高度）。 */
 export function ScriptEditorDrawer({
   open,
   mode,
   loadingDetail,
+  detailLoaded,
   detail,
   detailError,
   onClose,
@@ -63,11 +73,26 @@ export function ScriptEditorDrawer({
   const [timeoutMs, setTimeoutMs] = useState(15_000)
   const [runResult, setRunResult] = useState<ScriptRunData | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
+  const [remoteCheck, setRemoteCheck] = useState<ScriptValidateData | null>(null)
+  const hydratedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      hydratedKeyRef.current = null
+      return
+    }
+    const nextKey =
+      mode === "create"
+        ? "create"
+        : detail
+          ? `edit:${detail.name}:${detailLoaded ? "loaded" : "stub"}`
+          : null
+    if (!nextKey || hydratedKeyRef.current === nextKey) return
+    hydratedKeyRef.current = nextKey
+
     setRunResult(null)
     setRunError(null)
+    setRemoteCheck(null)
     if (mode === "create") {
       setName("")
       setContent(DEFAULT_TEMPLATE)
@@ -85,7 +110,62 @@ export function ScriptEditorDrawer({
       setCaptivePortalOnly(detail.rule.captivePortalOnly)
       setTimeoutMs(detail.timeoutMs || 15_000)
     }
-  }, [open, mode, detail])
+  }, [open, mode, detail, detailLoaded])
+
+  const localCheck = useMemo(() => {
+    if (loadingDetail) return { valid: true }
+    return validateQuickJsLocally(content)
+  }, [content, loadingDetail])
+
+  const handleContentChange = (next: string) => {
+    setContent(next)
+    setRemoteCheck(null)
+  }
+
+  const validateMutation = useMutation({
+    mutationFn: async () => {
+      try {
+        return await debugApi.validateScript({ script: content })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        // 兼容旧版手机端：不支持 /scripts/validate 时回退到远程无副作用编译检查
+        if (msg.includes("404") || msg.toLowerCase().includes("not found")) {
+          try {
+            const run = await debugApi.runScript({
+              name: "syntax_check",
+              script: `new Function(${JSON.stringify(content)}); "ok";`,
+              timeoutMs: 3_000,
+            })
+            return { valid: run.scriptOk, error: run.error, durationMs: run.durationMs }
+          } catch (runErr) {
+            const extracted = extractScriptRunFromError(runErr)
+            if (extracted) {
+              return {
+                valid: false,
+                error: extracted.error,
+                durationMs: extracted.durationMs,
+              }
+            }
+            throw runErr
+          }
+        }
+        throw err
+      }
+    },
+    onSuccess: (res) => {
+      setRemoteCheck(res)
+      if (res.valid) {
+        message.success(`远程 QuickJS 语法校验通过 (${res.durationMs}ms)`)
+      } else {
+        message.error(`远程 QuickJS 语法错误：${res.error ?? "未知错误"}`)
+      }
+    },
+    onError: (err) => {
+      const errMsg = err instanceof Error ? err.message : "远程校验失败"
+      setRemoteCheck({ valid: false, error: errMsg, durationMs: 0 })
+      message.error(errMsg)
+    },
+  })
 
   const saveMutation = useMutation({
     mutationFn: () =>
@@ -97,11 +177,12 @@ export function ScriptEditorDrawer({
           events,
           ssid: ssid.trim() || undefined,
           captivePortalOnly,
+          timeoutMs,
         },
       }),
     onSuccess: (res) => {
       message.success(`脚本「${res.name}」已保存到手机`)
-      onSaved()
+      onSaved(res.name)
     },
     onError: (err) => {
       message.error(err instanceof Error ? err.message : "保存脚本失败")
@@ -126,19 +207,77 @@ export function ScriptEditorDrawer({
       }
     },
     onError: (err) => {
-      setRunResult(null)
-      setRunError(err instanceof Error ? err.message : "脚本执行失败")
+      const extracted = extractScriptRunFromError(err)
+      if (extracted) {
+        setRunError(null)
+        setRunResult(extracted)
+        message.warning(extracted.error ?? "脚本执行失败")
+      } else {
+        setRunResult(null)
+        setRunError(err instanceof Error ? err.message : "脚本执行失败")
+      }
     },
   })
 
-  const canSubmit = Boolean(name.trim() && content.trim())
+  const handleSave = () => {
+    if (!localCheck.valid) {
+      message.error(`请先修复语法错误再保存：${localCheck.error}`)
+      return
+    }
+    saveMutation.mutate()
+  }
+
+  const handleValidate = () => {
+    if (!localCheck.valid) {
+      message.warning(`本地语法检查未通过：${localCheck.error}`)
+    }
+    validateMutation.mutate()
+  }
+
+  const canSubmit = Boolean(name.trim() && content.trim() && !loadingDetail)
+
+  const syntaxBadge = (
+    <Space size={4} className="ml-1">
+      {localCheck.valid ? (
+        <Tag color="success" icon={<CheckCircleOutlined />} className="!m-0 !text-[10px] !leading-4">
+          本地语法正常
+        </Tag>
+      ) : (
+        <Tooltip title={localCheck.error}>
+          <Tag color="error" icon={<CloseCircleOutlined />} className="!m-0 !text-[10px] !leading-4">
+            本地语法错误
+          </Tag>
+        </Tooltip>
+      )}
+      {remoteCheck && (
+        <Tooltip title={remoteCheck.error ?? `QuickJS 耗时 ${remoteCheck.durationMs}ms`}>
+          <Tag
+            color={remoteCheck.valid ? "processing" : "error"}
+            className="!m-0 !text-[10px] !leading-4"
+          >
+            {remoteCheck.valid ? `QuickJS 通过 (${remoteCheck.durationMs}ms)` : "QuickJS 报错"}
+          </Tag>
+        </Tooltip>
+      )}
+    </Space>
+  )
 
   return (
     <ResizableDrawer
       storageKey="script-editor-drawer"
       open={open}
       onClose={onClose}
-      defaultWidth={760}
+      defaultWidth={820}
+      styles={{
+        body: {
+          display: "flex",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+          overflow: "hidden",
+          padding: "12px 16px",
+        },
+      }}
       title={
         <Space size={8}>
           <span>{mode === "create" ? "新建动态脚本" : `编辑脚本：${name || "..."}`}</span>
@@ -147,15 +286,24 @@ export function ScriptEditorDrawer({
         </Space>
       }
       extra={
-        <Space size={8}>
+        <Space size={6}>
+          <Button
+            size="small"
+            icon={<SafetyCertificateOutlined />}
+            loading={validateMutation.isPending}
+            disabled={!content.trim() || loadingDetail}
+            onClick={handleValidate}
+          >
+            校验语法
+          </Button>
           <Button
             size="small"
             icon={<PlayCircleOutlined />}
             loading={runMutation.isPending}
-            disabled={!content.trim()}
+            disabled={!content.trim() || loadingDetail}
             onClick={() => runMutation.mutate()}
           >
-            试跑当前代码
+            试跑
           </Button>
           <Button
             size="small"
@@ -163,39 +311,40 @@ export function ScriptEditorDrawer({
             icon={<SaveOutlined />}
             loading={saveMutation.isPending}
             disabled={!canSubmit}
-            onClick={() => saveMutation.mutate()}
+            onClick={handleSave}
           >
-            保存到手机
+            保存
           </Button>
         </Space>
       }
     >
-      <div className="space-y-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
         {detailError && (
           <Alert
+            className="shrink-0"
             type="warning"
             showIcon
-            message="读取已有脚本源码失败（旧版手机端暂不支持按名称读取源码，可直接贴入代码覆盖保存或试跑）"
+            message="读取已有脚本源码失败"
             description={detailError}
           />
         )}
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <Typography.Text type="secondary" className="mb-1 block text-xs">
-              脚本名称（字母/数字/下划线/短横线）
+        <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-12">
+          <div className="sm:col-span-3">
+            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
+              脚本名称
             </Typography.Text>
             <Input
               size="small"
               disabled={mode === "edit"}
-              placeholder="例如 wsw_portal_auth"
+              placeholder="wsw_portal_auth"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
           </div>
-          <div>
-            <Typography.Text type="secondary" className="mb-1 block text-xs">
-              限定 SSID（留空不限，Portal 场景建议留空并在脚本内按 IP 判断）
+          <div className="sm:col-span-3">
+            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
+              限定 SSID（留空不限）
             </Typography.Text>
             <Input
               size="small"
@@ -204,27 +353,25 @@ export function ScriptEditorDrawer({
               onChange={(e) => setSsid(e.target.value)}
             />
           </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="sm:col-span-2">
-            <Typography.Text type="secondary" className="mb-1 block text-xs">
-              触发事件（留空匹配全部 WiFi 事件）
+          <div className="sm:col-span-4">
+            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
+              触发事件
             </Typography.Text>
             <Select
               size="small"
               mode="multiple"
+              maxTagCount="responsive"
               allowClear
               className="w-full"
               options={WIFI_EVENT_OPTIONS}
               value={events}
               onChange={setEvents}
-              placeholder="选择触发事件"
+              placeholder="全部 WiFi 事件"
             />
           </div>
-          <div>
-            <Typography.Text type="secondary" className="mb-1 block text-xs">
-              试跑超时 (ms)
+          <div className="sm:col-span-2">
+            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
+              超时 (ms)
             </Typography.Text>
             <InputNumber
               size="small"
@@ -238,62 +385,94 @@ export function ScriptEditorDrawer({
           </div>
         </div>
 
-        <Space size={20} wrap>
+        <Space size={16} wrap className="shrink-0">
           <Space size={6}>
             <Switch size="small" checked={enabled} onChange={setEnabled} />
             <Typography.Text className="text-xs">启用自动触发</Typography.Text>
           </Space>
           <Space size={6}>
             <Switch size="small" checked={captivePortalOnly} onChange={setCaptivePortalOnly} />
-            <Typography.Text className="text-xs">仅在 Captive Portal 时触发</Typography.Text>
+            <Typography.Text className="text-xs">仅 Captive Portal 触发</Typography.Text>
           </Space>
           {detail?.config && (
             <Tag color="geekblue" className="!m-0">
-              已绑定主配置 config（{Object.keys(detail.config).length} 项）
+              主配置 config（{Object.keys(detail.config).length} 项）
             </Tag>
           )}
         </Space>
 
-        <CodeEditor
-          value={loadingDetail ? "// 正在加载脚本内容..." : content}
-          onChange={setContent}
-          language="javascript"
-          height="360px"
-          showToolbar
-          title="QuickJS 源码"
-          defaultWrap={false}
-        />
+        {(!localCheck.valid || (remoteCheck && !remoteCheck.valid)) && (
+          <Alert
+            className="shrink-0 !py-1.5"
+            type="error"
+            showIcon
+            message={
+              !localCheck.valid
+                ? `本地语法错误：${localCheck.error}`
+                : `远程 QuickJS 校验失败：${remoteCheck?.error}`
+            }
+          />
+        )}
 
-        {runError && <Alert type="error" showIcon message="试跑失败" description={runError} />}
+        <div className="flex min-h-[240px] flex-1 flex-col overflow-hidden">
+          <CodeEditor
+            value={loadingDetail ? "// 正在加载脚本内容..." : content}
+            onChange={handleContentChange}
+            language="javascript"
+            fillHeight
+            showToolbar
+            title="QuickJS 源码"
+            toolbarExtra={syntaxBadge}
+            defaultWrap={false}
+          />
+        </div>
 
-        {runResult && (
-          <div className="space-y-2 rounded border border-black/10 p-3 text-xs dark:border-white/10">
-            <div className="flex flex-wrap items-center gap-2">
-              <Tag color={runResult.scriptOk ? "success" : "error"} className="!m-0">
-                {runResult.scriptOk ? "执行成功" : "执行失败"}
-              </Tag>
-              <span className="opacity-65">耗时 {runResult.durationMs} ms</span>
-              {runResult.error && (
-                <Typography.Text type="danger">{runResult.error}</Typography.Text>
-              )}
-            </div>
-            {runResult.output != null && (
-              <div>
-                <div className="mb-1 font-medium opacity-70">返回值：</div>
-                <pre className="mono m-0 max-h-40 overflow-auto rounded bg-black/[0.03] p-2 dark:bg-white/[0.04]">
-                  {runResult.output}
-                </pre>
-              </div>
+        {(runError || runResult) && (
+          <div className="flex max-h-[32%] shrink-0 flex-col gap-2 overflow-auto rounded border border-black/10 p-2.5 text-xs dark:border-white/10">
+            {runError && (
+              <Alert
+                type="error"
+                showIcon
+                message="试跑失败"
+                description={runError}
+                className="shrink-0"
+              />
             )}
-            {runResult.logs.length > 0 && (
-              <div>
-                <div className="mb-1 font-medium opacity-70">
-                  本次日志 ({runResult.logs.length})：
+            {runResult && (
+              <>
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+                  <Space size={8}>
+                    <Tag color={runResult.scriptOk ? "success" : "error"} className="!m-0">
+                      {runResult.scriptOk ? "执行成功" : "执行失败"}
+                    </Tag>
+                    <span className="opacity-65">耗时 {runResult.durationMs} ms</span>
+                    {runResult.error && (
+                      <Typography.Text type="danger">{runResult.error}</Typography.Text>
+                    )}
+                  </Space>
+                  <Button
+                    size="small"
+                    type="link"
+                    className="!h-auto !p-0 !text-xs"
+                    onClick={() => {
+                      setRunResult(null)
+                      setRunError(null)
+                    }}
+                  >
+                    收起结果
+                  </Button>
                 </div>
-                <pre className="mono m-0 max-h-40 overflow-auto rounded bg-black/[0.03] p-2 dark:bg-white/[0.04]">
-                  {runResult.logs.join("\n")}
-                </pre>
-              </div>
+                {runResult.output != null && (
+                  <pre className="mono m-0 max-h-28 shrink-0 overflow-auto rounded bg-black/[0.03] p-2 dark:bg-white/[0.04]">
+                    {runResult.output}
+                  </pre>
+                )}
+                {runResult.logs.length > 0 && (
+                  <pre className="mono m-0 max-h-28 shrink-0 overflow-auto rounded bg-black/[0.03] p-2 dark:bg-white/[0.04]">
+                    {runResult.logs.join("\n")}
+                  </pre>
+                )}
+              </>
             )}
           </div>
         )}

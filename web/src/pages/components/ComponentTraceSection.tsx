@@ -45,7 +45,7 @@ export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSecti
     if (outputRecords.length === 0) return null
     return (
       <Card size="small" title={`本次调用链输出记录 (#${traceDetail.traceId})`}>
-        <div className="space-y-2 text-xs">
+        <div className="flex flex-col gap-2 text-xs">
           {outputRecords.map(({ ruleName, stepIndex, out }, idx) => {
             const meta = getOutputStatusMeta(out.status)
             return (
@@ -117,7 +117,7 @@ export function ComponentTraceSection({ item, traceDetail }: ComponentTraceSecti
         <Typography.Paragraph className="mono !mb-1 text-xs" type="secondary">
           摘要：{traceDetail.summary || "-"}
         </Typography.Paragraph>
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <CodeBlock
             value={detail.inputPreview}
             language="auto"

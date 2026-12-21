@@ -166,7 +166,7 @@ export default function LogsPage() {
   })
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <Typography.Title level={4} className="!mb-0">

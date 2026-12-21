@@ -43,7 +43,7 @@ export function TracesFilterCard({
 
   return (
     <Card size="small">
-      <div className="space-y-2.5">
+      <div className="flex flex-col gap-2.5">
         {statusEntries.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             <Tag.CheckableTag checked={!statusFilter} onChange={() => onStatusChange(undefined)}>

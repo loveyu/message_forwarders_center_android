@@ -68,7 +68,7 @@ export function CapturedNotificationDetailDrawer({
       onClose={onClose}
       title={
         record && statusMeta ? (
-          <div className="space-y-1 pr-2">
+          <div className="flex flex-col gap-1 pr-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold break-all">{record.appName || record.packageName}</span>
               <Tag color={statusMeta.tagColor} className="!m-0">
@@ -107,7 +107,7 @@ export function CapturedNotificationDetailDrawer({
       }
     >
       {record && statusMeta && (
-        <div className="space-y-4">
+        <div className="flex flex-col gap-4">
           {isMobile && (
             <Space wrap size="small">
               <Button

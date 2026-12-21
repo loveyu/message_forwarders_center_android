@@ -1,8 +1,11 @@
 package info.loveyu.mfca.script
 
 import info.loveyu.mfca.config.ConfigLoader
+import info.loveyu.mfca.config.models.Duration
+import info.loveyu.mfca.config.models.ScriptItemConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,6 +101,62 @@ class ScriptEngineTest {
             )
         assertTrue("expected ok, got error=${run.error}", run.ok)
         assertEquals("alice@1.1.1.3:2", run.output)
+    }
+
+    @Test
+    fun validatesSyntaxWithoutExecutingScript() {
+        val valid = engine.validateSyntax("const x = 1 + 2; function f() { return x; } throw new Error('must not run');")
+        assertTrue("expected valid syntax, got error=${valid.error}", valid.ok)
+
+        // 与 evaluate() 全局 Script 编译语义保持一致：顶层 return 必须被拦截
+        val topLevelReturn = engine.validateSyntax("if (true) return 1;")
+        assertFalse("top-level return must be rejected", topLevelReturn.ok)
+        assertTrue(topLevelReturn.error?.isNotBlank() == true)
+
+        val invalid = engine.validateSyntax("function broken( { return 1;")
+        assertFalse(invalid.ok)
+        assertTrue(invalid.error?.isNotBlank() == true)
+    }
+
+    @Test
+    fun resolvesEffectiveSummaryAllowsClearingSsidAndOverridingTimeout() {
+        val cfg =
+            ScriptItemConfig(
+                name = "portal",
+                enabled = true,
+                events = listOf("wifi_captive_portal"),
+                ssid = "wsw-download",
+                captivePortalOnly = true,
+                timeout = Duration("15s"),
+                config = mapOf("host" to "1.1.1.3"),
+                content = "const a = 1;",
+            )
+
+        // 仅主配置托管
+        val fromConfig = ScriptRuntime.resolveEffectiveSummary("portal", cfg, null, null)!!
+        assertEquals("config", fromConfig.source)
+        assertEquals("wsw-download", fromConfig.ssid)
+        assertEquals(15_000L, fromConfig.timeoutMs)
+        assertTrue(fromConfig.hasConfig)
+        assertEquals("const a = 1;".toByteArray(Charsets.UTF_8).size.toLong(), fromConfig.sizeBytes)
+
+        // 本地覆盖显式清空 ssid（localRule.ssid == null）时，不得回落到主配置 ssid，且可覆盖 timeoutMs
+        val clearedLocalRule =
+            ScriptRule(
+                name = "portal",
+                enabled = true,
+                events = listOf("wifi_available"),
+                ssid = null,
+                captivePortalOnly = false,
+                timeoutMs = 25_000L,
+            )
+        val overridden = ScriptRuntime.resolveEffectiveSummary("portal", cfg, 128L, clearedLocalRule)!!
+        assertEquals("override", overridden.source)
+        assertNull(overridden.ssid)
+        assertEquals(25_000L, overridden.timeoutMs)
+        assertEquals(128L, overridden.sizeBytes)
+        assertEquals(listOf("wifi_available"), overridden.events)
+        assertFalse(overridden.captivePortalOnly)
     }
 
     @Test

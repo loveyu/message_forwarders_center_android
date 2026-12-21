@@ -105,7 +105,7 @@ export function BluetoothDeviceList({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       {items.map((dev) => (
         <div
           key={dev.address}

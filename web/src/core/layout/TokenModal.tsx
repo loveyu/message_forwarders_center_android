@@ -79,7 +79,7 @@ export function TokenModal() {
       confirmLoading={submitting}
       destroyOnHidden
     >
-      <div className="space-y-3 pt-2">
+      <div className="flex flex-col gap-3 pt-2">
         <Typography.Paragraph type="secondary" className="!mb-0">
           请在手机端「设置 → 系统设置 → 远程调试 API」中复制 Token，或直接点击「复制 Web
           链接」在浏览器打开以自动填入。

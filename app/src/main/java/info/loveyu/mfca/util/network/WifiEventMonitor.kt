@@ -56,11 +56,15 @@ internal object WifiEventMonitor {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var listener: ((WifiEvent) -> Unit)? = null
 
+    private data class NetworkState(
+        val bssid: String?,
+        val validated: Boolean,
+        val captivePortal: Boolean,
+    )
+
     private val activeNetworks = ConcurrentHashMap<Long, Network>()
     private val lastSignatures = ConcurrentHashMap<Long, Pair<String, Long>>()
-
-    @Volatile
-    private var lastBssid: String? = null
+    private val lastNetworkStates = ConcurrentHashMap<Long, NetworkState>()
 
     @Volatile
     private var lastEvent: WifiEvent? = null
@@ -89,7 +93,8 @@ internal object WifiEventMonitor {
                     NetworkChecker.invalidateCache()
                     val caps = cm.getNetworkCapabilities(network)
                     val event = buildEvent(appCtx, cm, network, caps, "wifi_available")
-                    lastBssid = event.bssid
+                    lastNetworkStates[network.networkHandle] =
+                        NetworkState(event.bssid, event.validated, event.captivePortal)
                     emitIfNeeded(event)
                 }
 
@@ -97,15 +102,22 @@ internal object WifiEventMonitor {
                     network: Network,
                     caps: NetworkCapabilities,
                 ) {
-                    activeNetworks[network.networkHandle] = network
-                    NetworkChecker.invalidateCache()
+                    val handle = network.networkHandle
+                    activeNetworks[handle] = network
                     val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     val captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
                     val (_, currentBssid) = readWifiIdentity(appCtx, caps)
 
-                    val previousBssid = lastBssid
-                    lastBssid = currentBssid
+                    val prevState = lastNetworkStates[handle]
+                    val nextState = NetworkState(currentBssid, validated, captivePortal)
+                    lastNetworkStates[handle] = nextState
 
+                    // 仅在 BSSID / 连通性验证 / Portal 状态实际变化时失效缓存，避免 RSSI 抖动引发高频清缓存
+                    if (prevState == null || prevState != nextState) {
+                        NetworkChecker.invalidateCache()
+                    }
+
+                    val previousBssid = prevState?.bssid
                     when {
                         captivePortal -> {
                             emitIfNeeded(buildEvent(appCtx, cm, network, caps, "wifi_captive_portal"))
@@ -120,22 +132,21 @@ internal object WifiEventMonitor {
                 }
 
                 override fun onLost(network: Network) {
-                    activeNetworks.remove(network.networkHandle)
-                    lastSignatures.remove(network.networkHandle)
+                    val handle = network.networkHandle
+                    activeNetworks.remove(handle)
+                    lastSignatures.remove(handle)
+                    lastNetworkStates.remove(handle)
                     NetworkChecker.invalidateCache()
                     val event =
                         WifiEvent(
                             event = "wifi_lost",
-                            ssid = lastEvent?.takeIf { it.networkHandle == network.networkHandle }?.ssid,
-                            bssid = lastEvent?.takeIf { it.networkHandle == network.networkHandle }?.bssid,
+                            ssid = lastEvent?.takeIf { it.networkHandle == handle }?.ssid,
+                            bssid = lastEvent?.takeIf { it.networkHandle == handle }?.bssid,
                             ip = null,
                             validated = false,
                             captivePortal = false,
-                            networkHandle = network.networkHandle,
+                            networkHandle = handle,
                         )
-                    if (activeNetworks.isEmpty()) {
-                        lastBssid = null
-                    }
                     emitIfNeeded(event, bypassSignatureDedup = true)
                 }
             }
@@ -160,6 +171,7 @@ internal object WifiEventMonitor {
         listener = null
         activeNetworks.clear()
         lastSignatures.clear()
+        lastNetworkStates.clear()
     }
 
     /** 按 `networkHandle` 查找当前活跃的 WiFi [Network] 实例。 */
@@ -219,15 +231,17 @@ internal object WifiEventMonitor {
     ): Pair<String?, String?> {
         return try {
             val transportWifi = caps?.transportInfo as? WifiInfo
+            val transportSsid = NetworkChecker.normalizeSsid(transportWifi?.ssid)
+            val transportBssid = NetworkChecker.normalizeBssid(transportWifi?.bssid)
+            if (transportSsid != null && transportBssid != null) {
+                return transportSsid to transportBssid
+            }
+            // 仅在 transportInfo 缺失 SSID 或 BSSID 时惰性回退到 WifiManager IPC
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             @Suppress("DEPRECATION")
             val fallbackWifi = wm?.connectionInfo
-            val ssid =
-                NetworkChecker.normalizeSsid(transportWifi?.ssid)
-                    ?: NetworkChecker.normalizeSsid(fallbackWifi?.ssid)
-            val bssid =
-                NetworkChecker.normalizeBssid(transportWifi?.bssid)
-                    ?: NetworkChecker.normalizeBssid(fallbackWifi?.bssid)
+            val ssid = transportSsid ?: NetworkChecker.normalizeSsid(fallbackWifi?.ssid)
+            val bssid = transportBssid ?: NetworkChecker.normalizeBssid(fallbackWifi?.bssid)
             ssid to bssid
         } catch (_: SecurityException) {
             null to null

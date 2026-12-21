@@ -91,7 +91,7 @@ export function TracesTable({
         const primaryOut = row.outputNames[0] ?? null
         const restOuts = row.outputNames.slice(1)
         return (
-          <div className="mono space-y-1 text-xs leading-tight">
+          <div className="mono flex flex-col gap-1 text-xs leading-tight">
             <div className="flex items-center gap-1">
               {primary ? (
                 <Tooltip title={row.ruleNames.join(", ")}>
@@ -131,7 +131,7 @@ export function TracesTable({
       dataIndex: "summary",
       ellipsis: true,
       render: (summary: string, row) => (
-        <div className="mono min-w-0 space-y-0.5 text-xs leading-snug">
+        <div className="mono min-w-0 flex flex-col gap-0.5 text-xs leading-snug">
           <div className="truncate font-medium" title={summary}>
             {summary || "-"}
           </div>

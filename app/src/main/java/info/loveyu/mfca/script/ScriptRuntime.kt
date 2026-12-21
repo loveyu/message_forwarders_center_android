@@ -42,7 +42,19 @@ internal class ScriptRuntime private constructor(
         LogManager.logInfo("SCRIPT", "Synced ${configScripts.size} scripts from AppConfig")
     }
 
-    /** 列出合并后的全部有效脚本（本地调试覆盖优先于主 YAML 同名脚本）。 */
+    /** 列出合并后的全部有效脚本摘要（不读取本地 `.js` 全文，供列表轮询与事件预过滤使用）。 */
+    fun listEffectiveScriptSummaries(): List<EffectiveScriptSummary> {
+        val cfgMap = configScripts
+        val localSizes = registry.listScriptSizes()
+        val localRules = registry.loadRules().associateBy { it.name }
+        val allNames = (cfgMap.keys + localSizes.keys).sorted()
+
+        return allNames.mapNotNull { name ->
+            resolveEffectiveSummary(name, cfgMap[name], localSizes[name], localRules[name])
+        }
+    }
+
+    /** 列出合并后的全部有效脚本（含源码，本地调试覆盖优先于主 YAML 同名脚本）。 */
     fun listEffectiveScripts(): List<EffectiveScript> {
         val cfgMap = configScripts
         val localNames = registry.listScripts().toSet()
@@ -66,17 +78,29 @@ internal class ScriptRuntime private constructor(
     /** 异步派发 WiFi 事件到所有匹配的启用脚本。 */
     fun dispatchWifiEvent(event: WifiEvent) {
         executor.submit {
-            val matched =
-                listEffectiveScripts().filter { script ->
-                    if (!script.enabled) return@filter false
-                    if (script.events.isNotEmpty() && event.event !in script.events) return@filter false
-                    if (script.captivePortalOnly && !event.captivePortal) return@filter false
-                    if (script.ssid != null && script.ssid != event.ssid) return@filter false
+            // 防止前序脚本阻塞导致积压的陈旧 WiFi 事件延迟误触发
+            val ageMs = System.currentTimeMillis() - event.timestamp
+            if (ageMs > STALE_EVENT_MAX_AGE_MS) {
+                LogManager.logDebug(
+                    "SCRIPT",
+                    "Dropped stale WiFi event=${event.event} (age=${ageMs}ms > ${STALE_EVENT_MAX_AGE_MS}ms)",
+                )
+                return@submit
+            }
+
+            // 先按元数据过滤，仅对命中的脚本按需读取源码
+            val matchedSummaries =
+                listEffectiveScriptSummaries().filter { summary ->
+                    if (!summary.enabled) return@filter false
+                    if (summary.events.isNotEmpty() && event.event !in summary.events) return@filter false
+                    if (summary.captivePortalOnly && !event.captivePortal) return@filter false
+                    if (summary.ssid != null && summary.ssid != event.ssid) return@filter false
                     true
                 }
-            if (matched.isEmpty()) return@submit
+            if (matchedSummaries.isEmpty()) return@submit
 
-            matched.forEach { script ->
+            matchedSummaries.forEach { summary ->
+                val script = getEffectiveScript(summary.name) ?: return@forEach
                 if (script.content.isBlank()) {
                     LogManager.logWarn("SCRIPT", "Matched script '${script.name}' has empty content")
                     return@forEach
@@ -122,31 +146,31 @@ internal class ScriptRuntime private constructor(
                 null
             }
         val content = localContent ?: cfg?.content ?: return null
-        val source =
-            when {
-                localContent != null && cfg != null -> "override"
-                localContent != null -> "local"
-                else -> "config"
-            }
-        val timeoutMs =
-            (cfg?.timeout?.millis ?: ScriptExecutionContext.DEFAULT_TIMEOUT_MS)
-                .coerceIn(200L, 60_000L)
+        val summary =
+            resolveEffectiveSummary(
+                name = name,
+                cfg = cfg,
+                localSizeBytes = localContent?.toByteArray(Charsets.UTF_8)?.size?.toLong(),
+                localRule = localRule,
+            ) ?: return null
         val configJson = cfg?.config?.takeIf { it.isNotEmpty() }?.let { encodeMapToJson(it) }
 
         return EffectiveScript(
-            name = name,
-            source = source,
-            enabled = localRule?.enabled ?: cfg?.enabled ?: true,
-            events = localRule?.events ?: cfg?.events.orEmpty(),
-            ssid = localRule?.ssid ?: cfg?.ssid,
-            captivePortalOnly = localRule?.captivePortalOnly ?: cfg?.captivePortalOnly ?: false,
-            timeoutMs = timeoutMs,
+            name = summary.name,
+            source = summary.source,
+            enabled = summary.enabled,
+            events = summary.events,
+            ssid = summary.ssid,
+            captivePortalOnly = summary.captivePortalOnly,
+            timeoutMs = summary.timeoutMs,
             configJson = configJson,
             content = content,
         )
     }
 
     companion object {
+        private const val STALE_EVENT_MAX_AGE_MS = 30_000L
+
         @Volatile
         private var instance: ScriptRuntime? = null
 
@@ -154,6 +178,43 @@ internal class ScriptRuntime private constructor(
             instance ?: synchronized(this) {
                 instance ?: ScriptRuntime(context).also { instance = it }
             }
+
+        /**
+         * 合并主配置与本地覆盖规则元数据；当存在 [localRule] 时显式采纳其 `ssid`（允许清空回退为不限）。
+         */
+        internal fun resolveEffectiveSummary(
+            name: String,
+            cfg: ScriptItemConfig?,
+            localSizeBytes: Long?,
+            localRule: ScriptRule?,
+        ): EffectiveScriptSummary? {
+            if (localSizeBytes == null && cfg == null) return null
+            val source =
+                when {
+                    localSizeBytes != null && cfg != null -> "override"
+                    localSizeBytes != null -> "local"
+                    else -> "config"
+                }
+            val sizeBytes =
+                localSizeBytes
+                    ?: cfg?.content?.toByteArray(Charsets.UTF_8)?.size?.toLong()
+                    ?: 0L
+            val timeoutMs =
+                (localRule?.timeoutMs ?: cfg?.timeout?.millis ?: ScriptExecutionContext.DEFAULT_TIMEOUT_MS)
+                    .coerceIn(200L, 60_000L)
+
+            return EffectiveScriptSummary(
+                name = name,
+                source = source,
+                enabled = localRule?.enabled ?: cfg?.enabled ?: true,
+                events = localRule?.events ?: cfg?.events.orEmpty(),
+                ssid = if (localRule != null) localRule.ssid else cfg?.ssid,
+                captivePortalOnly = localRule?.captivePortalOnly ?: cfg?.captivePortalOnly ?: false,
+                timeoutMs = timeoutMs,
+                hasConfig = cfg?.config?.isNotEmpty() == true,
+                sizeBytes = sizeBytes,
+            )
+        }
 
         internal fun encodeMapToJson(map: Map<String, Any?>): String = toJsonObject(map).toString()
 

@@ -50,12 +50,16 @@ internal class ScriptRegistry(
 
     /** 列出所有已保存脚本名称（不含 .js 后缀）。 */
     @Synchronized
-    fun listScripts(): List<String> =
+    fun listScripts(): List<String> = listScriptSizes().keys.sorted()
+
+    /** 列出所有已保存脚本名称及字节长度（仅查文件元数据，不读取文件内容）。 */
+    @Synchronized
+    fun listScriptSizes(): Map<String, Long> =
         scriptsDir
             .listFiles { f -> f.isFile && f.extension == "js" }
-            ?.map { it.nameWithoutExtension }
-            ?.sorted()
-            ?: emptyList()
+            ?.sortedBy { it.nameWithoutExtension }
+            ?.associate { it.nameWithoutExtension to it.length() }
+            ?: emptyMap()
 
     // ── Trigger Rules ──
 
@@ -82,6 +86,7 @@ internal class ScriptRegistry(
                             events = events,
                             ssid = obj.optString("ssid", "").takeIf { it.isNotBlank() },
                             captivePortalOnly = obj.optBoolean("captivePortalOnly", false),
+                            timeoutMs = obj.optLong("timeoutMs", 0L).takeIf { it > 0L },
                         ),
                     )
                 }
@@ -126,6 +131,7 @@ internal class ScriptRegistry(
                     put("events", JSONArray(rule.events))
                     if (rule.ssid != null) put("ssid", rule.ssid)
                     put("captivePortalOnly", rule.captivePortalOnly)
+                    if (rule.timeoutMs != null && rule.timeoutMs > 0L) put("timeoutMs", rule.timeoutMs)
                 },
             )
         }

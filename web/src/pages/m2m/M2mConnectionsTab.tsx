@@ -48,7 +48,7 @@ export function M2mConnectionsTab({ data, loading, onRefresh }: M2mConnectionsTa
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <Card size="small">
         <Space size={24} wrap className="w-full justify-between">
           <Space size={24} wrap>

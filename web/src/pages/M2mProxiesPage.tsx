@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { useSearchParams } from "react-router"
 import { Alert, Button, Space, Tabs } from "antd"
 import {
   FileTextOutlined,
@@ -19,13 +20,47 @@ import { M2mProvidersTab } from "./m2m/M2mProvidersTab"
 import { M2mProxiesTab } from "./m2m/M2mProxiesTab"
 
 type TabKey = "proxies" | "providers" | "connections" | "dns"
+const VALID_TABS = new Set<TabKey>(["proxies", "providers", "connections", "dns"])
 
 /** M2M 运行时代理、Provider 节点明细与活跃连接页面。 */
 export default function M2mProxiesPage() {
-  const [activeTab, setActiveTab] = useState<TabKey>("proxies")
+  const [searchParams, setSearchParams] = useSearchParams()
+  const rawTab = searchParams.get("tab") as TabKey | null
+  const activeTab: TabKey = rawTab && VALID_TABS.has(rawTab) ? rawTab : "proxies"
+  const yamlOpen = searchParams.get("yaml") === "1"
+
   const [error, setError] = useState<string | null>(null)
   const [polling, setPolling] = useState(true)
-  const [yamlOpen, setYamlOpen] = useState(false)
+
+  const setActiveTab = useCallback(
+    (next: TabKey) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          if (next === "proxies") params.delete("tab")
+          else params.set("tab", next)
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const setYamlOpen = useCallback(
+    (open: boolean) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          if (open) params.set("yaml", "1")
+          else params.delete("yaml")
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   const [proxies, setProxies] = useState<M2mProxiesData | null>(null)
   const [proxiesLoading, setProxiesLoading] = useState(false)
@@ -104,7 +139,7 @@ export default function M2mProxiesPage() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       {error && <Alert type="warning" showIcon message={error} closable onClose={() => setError(null)} />}
       <Tabs
         activeKey={activeTab}

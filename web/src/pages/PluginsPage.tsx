@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { useCallback, useMemo } from "react"
+import { useSearchParams } from "react-router"
 import { Alert, App as AntdApp, Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { CloudDownloadOutlined, EyeOutlined, ReloadOutlined } from "@ant-design/icons"
@@ -31,9 +32,28 @@ function formatUpdatedTime(ms?: number): string {
 
 export default function PluginsPage() {
   const { message } = AntdApp.useApp()
+  const [searchParams, setSearchParams] = useSearchParams()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
-  const [viewingSlotKey, setViewingSlotKey] = useState<string | null>(null)
+  const viewingSlotKey = searchParams.get("config")?.trim() || null
+
+  const setViewingSlotKey = useCallback(
+    (nextKey: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          if (nextKey) {
+            params.set("config", nextKey)
+          } else {
+            params.delete("config")
+          }
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   const pluginsQuery = useQuery({
     queryKey: ["plugins"],
@@ -190,14 +210,14 @@ export default function PluginsPage() {
       title: "来源 / 配置 / 错误",
       key: "source",
       render: (_, r) => (
-        <div className="space-y-1 text-xs">
+        <div className="flex flex-col gap-1 text-xs">
           {r.configuredUrl && (
             <Tooltip title={r.configuredUrl}>
               <div className="max-w-lg truncate opacity-85">{r.configuredUrl}</div>
             </Tooltip>
           )}
           {(r.configUrl || r.configCached) && (
-            <div className="space-y-0.5">
+            <div className="flex flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Tag color={r.configCached ? "processing" : "default"} className="!m-0 !text-[11px]">
                   {r.configCached
@@ -249,7 +269,7 @@ export default function PluginsPage() {
   const summary = pluginsQuery.data?.summary
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Typography.Title level={4} className="!mb-0">
           插件状态与日志

@@ -115,7 +115,7 @@ export default function RuleLabPage() {
   })
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <Typography.Title level={4} className="!mb-0">
         规则调试台 & 条件测试
       </Typography.Title>
@@ -123,7 +123,7 @@ export default function RuleLabPage() {
       <Row gutter={[12, 12]}>
         <Col xs={24} lg={11}>
           <Card size="small" title="消息注入 (POST /api/debug/inject)">
-            <div className="space-y-3">
+            <div className="flex flex-col gap-3">
               <Row gutter={[8, 8]}>
                 <Col xs={24} sm={12}>
                   <div className="mb-1 text-xs opacity-70">Input Source</div>
@@ -228,7 +228,7 @@ export default function RuleLabPage() {
                 点击「执行规则追踪」后在此查看每条规则与每个 Step 的详细输入输出。
               </Typography.Text>
             ) : (
-              <div className="space-y-3">
+              <div className="flex flex-col gap-3">
                 <Space wrap>
                   <Tag color="blue">Source: {traceResult.source || "-"}</Tag>
                   <Tag color={traceResult.dryRun ? "green" : "volcano"}>

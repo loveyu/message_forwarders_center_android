@@ -1,22 +1,71 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useSearchParams } from "react-router"
 import { Alert, App as AntdApp, Button, Input, Space, Switch, Tag, Typography } from "antd"
 import { PlayCircleOutlined, PlusOutlined } from "@ant-design/icons"
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
 import type { AppCheckRunData, AppCheckTarget } from "@/core/api/toolsTypes"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
+import { useAppStore } from "@/core/store/app"
 import { AppCheckTargetModal } from "./AppCheckTargetModal"
 import { AppCheckResultList, OngoingAppList } from "./AppCheckViews"
 
 export function AppCheckTab() {
   const { message } = AntdApp.useApp()
+  const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const isMobile = useIsMobile()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [runData, setRunData] = useState<AppCheckRunData | null>(null)
-  const [modalOpen, setModalOpen] = useState(false)
-  const [editing, setEditing] = useState<AppCheckTarget | null>(null)
   const [hideSystemApps, setHideSystemApps] = useState(true)
   const [ongoingQuery, setOngoingQuery] = useState("")
   const reqIdRef = useRef(0)
+
+  const isAppCheckTab = searchParams.get("tab") === "app-check"
+  const editId = isAppCheckTab ? searchParams.get("edit")?.trim() || null : null
+  const createMode = isAppCheckTab && !editId && searchParams.get("create") === "1"
+
+  // 轻量读取目标配置，确保刷新 /tools?tab=app-check&edit=<id> 时立即弹出编辑框而不必等待完整检查完成
+  const targetsQuery = useQuery({
+    queryKey: ["app-check-targets"],
+    queryFn: ({ signal }) => debugApi.listAppCheckTargets({ signal }),
+    enabled: Boolean(token) && !authRequired && isAppCheckTab,
+    retry: false,
+  })
+
+  const editing = useMemo<AppCheckTarget | null>(() => {
+    if (!editId) return null
+    return (
+      targetsQuery.data?.targets.find((t) => t.id === editId) ??
+      runData?.results.find((r) => r.target.id === editId)?.target ??
+      null
+    )
+  }, [editId, targetsQuery.data, runData])
+
+  const modalOpen = createMode || Boolean(editing)
+
+  const updateModalParams = useCallback(
+    (next: { edit?: string | null; create?: boolean }) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          params.delete("edit")
+          params.delete("create")
+          if (next.edit) {
+            params.set("tab", "app-check")
+            params.set("edit", next.edit)
+          } else if (next.create) {
+            params.set("tab", "app-check")
+            params.set("create", "1")
+          }
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   const runMutation = useMutation({
     mutationFn: async () => {
@@ -30,12 +79,22 @@ export function AppCheckTab() {
     onError: (err) => message.error(err instanceof Error ? err.message : "执行检查失败"),
   })
 
+  useEffect(() => {
+    if (!editId || !targetsQuery.isSuccess) return
+    const exists =
+      targetsQuery.data.targets.some((t) => t.id === editId) ||
+      Boolean(runData?.results.some((r) => r.target.id === editId))
+    if (!exists) {
+      updateModalParams({})
+    }
+  }, [editId, targetsQuery.isSuccess, targetsQuery.data, runData, updateModalParams])
+
   const saveMutation = useMutation({
     mutationFn: (payload: Partial<AppCheckTarget>) => debugApi.upsertAppCheckTarget(payload),
     onSuccess: () => {
-      setModalOpen(false)
-      setEditing(null)
+      updateModalParams({})
       message.success("已保存检查项")
+      void queryClient.invalidateQueries({ queryKey: ["app-check-targets"] })
       runMutation.mutate()
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "保存失败"),
@@ -43,8 +102,10 @@ export function AppCheckTab() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => debugApi.deleteAppCheckTarget(id),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      if (editId === id) updateModalParams({})
       message.success("已删除")
+      void queryClient.invalidateQueries({ queryKey: ["app-check-targets"] })
       runMutation.mutate()
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "删除失败"),
@@ -56,8 +117,11 @@ export function AppCheckTab() {
   }, [])
 
   const openEditor = (target: AppCheckTarget | null) => {
-    setEditing(target)
-    setModalOpen(true)
+    if (target) {
+      updateModalParams({ edit: target.id })
+    } else {
+      updateModalParams({ create: true })
+    }
   }
 
   const existingPkgs = new Set((runData?.results ?? []).map((r) => r.target.packageName))
@@ -80,7 +144,7 @@ export function AppCheckTab() {
   }, [allOngoing, hideSystemApps, ongoingQuery])
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Space wrap size="small">
           <Button
@@ -131,7 +195,7 @@ export function AppCheckTab() {
         />
       )}
 
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Space size={8} wrap>
             <Typography.Text strong className="text-xs">
@@ -173,7 +237,7 @@ export function AppCheckTab() {
         open={modalOpen}
         editing={editing}
         confirmLoading={saveMutation.isPending}
-        onCancel={() => setModalOpen(false)}
+        onCancel={() => updateModalParams({})}
         onSubmit={(payload) => saveMutation.mutate(payload)}
       />
     </div>

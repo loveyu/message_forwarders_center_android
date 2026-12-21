@@ -1,7 +1,13 @@
+/*
+ * 全局样式。
+ * 注意：刻意不引入 Tailwind Preflight（@import "tailwindcss"），避免样式重置覆盖 antd 组件默认样式。
+ * 必须先于 @import 声明层顺序：antd 由 StyleProvider 放入 antd 层，utilities 置于其后，
+ * 普通 Tailwind 工具类（含 space-y-* / m-* / p-*）才能覆盖 antd 组件的默认 margin: 0 等样式。
+ */
+@layer theme, base, antd, components, utilities;
+
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
-
-@layer theme, base, antd, components, utilities;
 
 :root {
   --app-header-bg: #fff;

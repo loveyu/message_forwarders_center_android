@@ -136,16 +136,29 @@ internal class DebugApiPluginHandlers(
         val udp2rawConfiguredUrl = config?.plugin?.udp2rawCore?.trim().orEmpty()
         val udp2rawInputs = config?.inputs?.udp2raw.orEmpty().map { it.name }
         if (udp2rawInstalled || udp2rawConfiguredUrl.isNotEmpty() || udp2rawInputs.isNotEmpty()) {
+            val runningInput = udp2rawInputs.firstOrNull { InputManager.getInputState(it) }
+            val udp2rawRunning = runningInput != null
+            val udp2rawError =
+                udp2rawInputs.firstNotNullOfOrNull { name ->
+                    InputManager.getInput(name)?.getError()?.takeIf { it.isNotBlank() }
+                }
+            val runtimeStatus =
+                when {
+                    udp2rawRunning -> "running"
+                    udp2rawError != null -> "error"
+                    udp2rawInstalled -> "installed"
+                    else -> "missing"
+                }
             result.put(
                 JSONObject().apply {
                     put("name", "udp2raw")
                     put("pluginName", udp2rawFile.name)
                     put("installed", udp2rawInstalled)
-                    put("loaded", false)
-                    put("running", false)
-                    put("runtimeStatus", if (udp2rawInstalled) "installed" else "missing")
-                    put("statusMessage", "")
-                    put("activeCandidate", JSONObject.NULL)
+                    put("loaded", udp2rawRunning)
+                    put("running", udp2rawRunning)
+                    put("runtimeStatus", runtimeStatus)
+                    put("statusMessage", udp2rawError ?: "")
+                    put("activeCandidate", runningInput ?: JSONObject.NULL)
                     put("version", JSONObject.NULL)
                     put(
                         "configuredUrl",
@@ -155,7 +168,7 @@ internal class DebugApiPluginHandlers(
                     put("installedSizeBytes", if (udp2rawInstalled) udp2rawFile.length() else 0L)
                     put("installedModifiedMs", if (udp2rawInstalled) udp2rawFile.lastModified() else 0L)
                     put("boundComponents", JSONArray(udp2rawInputs))
-                    put("error", JSONObject.NULL)
+                    put("error", udp2rawError ?: JSONObject.NULL)
                 },
             )
         }

@@ -56,7 +56,7 @@ export function M2mProxiesTab({ data, loading, onRefresh }: M2mProxiesTabProps) 
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       {groups.map((group) => (
         <Card
           key={group.name}

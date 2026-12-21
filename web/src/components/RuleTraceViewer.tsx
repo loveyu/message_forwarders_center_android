@@ -41,7 +41,7 @@ export function RuleTraceViewer({
           </Space>
         ),
         children: (
-          <div className="space-y-2 text-xs">
+          <div className="flex flex-col gap-2 text-xs">
             {rule.error && <Alert type="error" showIcon title={rule.error} />}
             {rule.steps.map((step) => (
               <Card
@@ -55,7 +55,7 @@ export function RuleTraceViewer({
                   </Space>
                 }
               >
-                <div className="space-y-2">
+                <div className="flex flex-col gap-2">
                   {STAGES.map((stage) =>
                     step[stage] ? (
                       <CodeBlock
@@ -74,8 +74,10 @@ export function RuleTraceViewer({
                   )}
 
                   {step.outputs.length > 0 && (
-                    <div className="space-y-1.5">
-                      <Tag color="green">outputs ({step.outputs.length})</Tag>
+                    <div className="flex flex-col gap-1.5">
+                      <Tag color="green" className="self-start">
+                        outputs ({step.outputs.length})
+                      </Tag>
                       {step.outputs.map((out, idx) => {
                         const meta = getOutputStatusMeta(out.status)
                         return (

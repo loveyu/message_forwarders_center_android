@@ -52,7 +52,7 @@ export function ComponentsCardView({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       {groups.map(([type, list]) => {
         const meta = getTypeMeta(type)
         const runningCount = list.filter((i) => i.running).length
@@ -100,7 +100,7 @@ export function ComponentsCardView({
                           : "border-black/10 hover:border-blue-400 hover:bg-blue-50/25 dark:border-white/10 dark:hover:border-blue-500/70 dark:hover:bg-blue-950/25"
                     }`}
                   >
-                    <div className="space-y-1.5">
+                    <div className="flex flex-col gap-1.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-medium break-all">{item.name}</div>
@@ -134,7 +134,7 @@ export function ComponentsCardView({
                           {item.error}
                         </Typography.Text>
                       ) : !item.enabled && item.notEnabledReason ? (
-                        <div className="space-y-0.5 text-xs">
+                        <div className="flex flex-col gap-0.5 text-xs">
                           <Typography.Text type="warning" className="block break-words">
                             {item.notEnabledReason}
                           </Typography.Text>
@@ -145,7 +145,7 @@ export function ComponentsCardView({
                           )}
                         </div>
                       ) : (
-                        <div className="space-y-0.5 text-xs">
+                        <div className="flex flex-col gap-0.5 text-xs">
                           {summary.primaryText && (
                             <Typography.Text className="mono block break-all">
                               {summary.primaryText}

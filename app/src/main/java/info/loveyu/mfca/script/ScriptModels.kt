@@ -35,10 +35,27 @@ data class ScriptRule(
     val events: List<String> = emptyList(),
     val ssid: String? = null,
     val captivePortalOnly: Boolean = false,
+    val timeoutMs: Long? = null,
 )
 
 /**
- * 合并后的有效脚本视图（兼容主 YAML 配置托管与本地调试覆盖）。
+ * 合并后的脚本轻量元数据视图（列表展示与事件预过滤使用，不读取本地 `.js` 全文）。
+ */
+internal data class EffectiveScriptSummary(
+    val name: String,
+    /** "config"（仅主配置）、"local"（仅本地文件）或 "override"（本地覆盖主配置） */
+    val source: String,
+    val enabled: Boolean,
+    val events: List<String>,
+    val ssid: String?,
+    val captivePortalOnly: Boolean,
+    val timeoutMs: Long,
+    val hasConfig: Boolean,
+    val sizeBytes: Long,
+)
+
+/**
+ * 合并后的有效脚本完整视图（含源码与配置 JSON）。
  */
 internal data class EffectiveScript(
     val name: String,

@@ -29,7 +29,7 @@ export function WifiScanMobileList({
 
   if (groupMode === "flat") {
     return (
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         {flatItems.map((item) => (
           <div
             key={item.bssid}
@@ -77,7 +77,7 @@ export function WifiScanMobileList({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       {groups.map((group) => {
         const multi = group.items.length > 1
         const expanded = !!expandedKeys[group.key]
@@ -149,7 +149,7 @@ export function WifiScanMobileList({
               </Button>
             </div>
             {multi && expanded && (
-              <div className="mt-2 space-y-1.5 border-t border-black/10 pt-2 dark:border-white/10">
+              <div className="mt-2 flex flex-col gap-1.5 border-t border-black/10 pt-2 dark:border-white/10">
                 {group.items.map((sub) => (
                   <div
                     key={sub.bssid}

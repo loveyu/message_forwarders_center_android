@@ -144,7 +144,7 @@ export function NetworkM2mCard({ net, m2m, loading, isMobile, onRefresh }: Netwo
         </Descriptions.Item>
         <Descriptions.Item label="基站信息" span={2}>
           {net?.cellTowers?.length ? (
-            <div className="space-y-1">
+            <div className="flex flex-col gap-1">
               {net.cellTowers.map((cell) => {
                 const meta = formatCellMeta(cell)
                 return (

@@ -96,6 +96,49 @@ class ScriptEngine(
         }
     }
 
+    /**
+     * 仅做 QuickJS 语法编译校验，不执行脚本逻辑与任何宿主副作用。
+     */
+    fun validateSyntax(
+        script: String,
+        timeoutMs: Long = 3_000L,
+    ): ScriptResult {
+        val startMs = System.currentTimeMillis()
+        if (script.isBlank()) {
+            return ScriptResult(
+                ok = false,
+                error = "脚本内容不能为空",
+                durationMs = System.currentTimeMillis() - startMs,
+            )
+        }
+        return try {
+            runBlocking(Dispatchers.IO) {
+                val quickJs = QuickJs.create(Dispatchers.IO)
+                try {
+                    val effectiveTimeout = timeoutMs.coerceIn(500L, 10_000L)
+                    quickJs.evaluationTimeoutMillis = effectiveTimeout
+                    withTimeout(effectiveTimeout + 500L) {
+                        // 使用 QuickJS 原生 Script 编译路径，与 evaluate() 语义完全一致且不执行业务代码
+                        quickJs.compile(script, "<script>", false)
+                    }
+                } finally {
+                    quickJs.close()
+                }
+            }
+            ScriptResult(
+                ok = true,
+                output = "valid",
+                durationMs = System.currentTimeMillis() - startMs,
+            )
+        } catch (e: Exception) {
+            ScriptResult(
+                ok = false,
+                error = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
+                durationMs = System.currentTimeMillis() - startMs,
+            )
+        }
+    }
+
     // ── Helpers ──
 
     private fun installBaseConsole(

@@ -39,7 +39,25 @@ export default function ComponentsPage() {
   const [keyword, setKeyword] = useState("")
   const [debouncedKeyword, setDebouncedKeyword] = useState("")
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [activeKey, setActiveKey] = useState<string | null>(null)
+  const activeKey = searchParams.get("detail")?.trim() || null
+
+  const setActiveKey = useCallback(
+    (nextKey: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          if (nextKey) {
+            params.set("detail", nextKey)
+          } else {
+            params.delete("detail")
+          }
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedKeyword(keyword), 180)
@@ -156,7 +174,7 @@ export default function ComponentsPage() {
   )
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <ComponentsHeaderBar
         filteredCount={filteredItems.length}
         totalCount={stats.total}

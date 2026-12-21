@@ -13,27 +13,34 @@ import { json } from "@codemirror/lang-json"
 import { oneDark } from "@codemirror/theme-one-dark"
 import { useAppStore } from "@/core/store/app"
 import { copyCodeText, tryParseJson } from "./codeFormatters"
+import { quickjsExtensions } from "./quickjsLanguage"
 
 interface CodeEditorProps {
   value: string
   onChange?: (val: string) => void
   language: "yaml" | "json" | "javascript"
   height?: string
+  /** 开启后编辑器容器使用 flex-1 占满父容器剩余高度并支持内部滚动。 */
+  fillHeight?: boolean
   readOnly?: boolean
   placeholder?: string
   /** 是否显示顶部工具栏（语言标签、强制换行、JSON 格式化/压缩、复制）。 */
   showToolbar?: boolean
   /** 工具栏左侧自定义标题。 */
   title?: ReactNode
+  /** 工具栏额外右侧状态/操作内容。 */
+  toolbarExtra?: ReactNode
   /** 是否默认开启强制自动换行，默认 false（编辑配置时保持行对齐，可一键切换）。 */
   defaultWrap?: boolean
 }
 
-function buildEditorWrapTheme(wordWrap: boolean): Extension {
+function buildEditorWrapTheme(wordWrap: boolean, fillHeight: boolean): Extension {
   return EditorView.theme({
+    "&": fillHeight ? { height: "100%", maxHeight: "100%" } : {},
     "&.cm-focused": {
       outline: "none",
     },
+    ".cm-scroller": fillHeight ? { overflow: "auto", height: "100%" } : {},
     ".cm-line": wordWrap
       ? {
           overflowWrap: "anywhere",
@@ -49,10 +56,12 @@ export function CodeEditor({
   onChange,
   language,
   height = "460px",
+  fillHeight = false,
   readOnly = false,
   placeholder,
   showToolbar = false,
   title,
+  toolbarExtra,
   defaultWrap = false,
 }: CodeEditorProps) {
   const { message } = AntdApp.useApp()
@@ -86,17 +95,19 @@ export function CodeEditor({
   }, [])
 
   const extensions = useMemo(() => {
-    const exts: Extension[] = [buildEditorWrapTheme(wordWrap)]
+    const exts: Extension[] = [buildEditorWrapTheme(wordWrap, fillHeight)]
     if (language === "yaml") {
       exts.unshift(yaml())
     } else if (language === "json") {
       exts.unshift(json())
+    } else if (language === "javascript") {
+      exts.unshift(...quickjsExtensions())
     }
     if (wordWrap) {
       exts.push(EditorView.lineWrapping)
     }
     return exts
-  }, [language, wordWrap])
+  }, [language, wordWrap, fillHeight])
 
   const handleFormatJson = (compact: boolean) => {
     if (!onChange) return
@@ -125,14 +136,21 @@ export function CodeEditor({
   }
 
   return (
-    <div className="min-w-0 max-w-full overflow-hidden rounded-md border border-black/15 dark:border-white/15">
+    <div
+      className={
+        fillHeight
+          ? "flex min-h-0 max-w-full flex-1 flex-col overflow-hidden rounded-md border border-black/15 dark:border-white/15"
+          : "min-w-0 max-w-full overflow-hidden rounded-md border border-black/15 dark:border-white/15"
+      }
+    >
       {showToolbar && (
-        <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-black/10 bg-black/[0.03] px-2 py-1 dark:border-white/10 dark:bg-white/[0.04]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-black/10 bg-black/[0.03] px-2 py-1 dark:border-white/10 dark:bg-white/[0.04]">
           <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
             {title && <span className="font-medium">{title}</span>}
             <span className="mono rounded bg-black/8 px-1.5 py-0 text-[10px] font-medium uppercase opacity-75 dark:bg-white/10">
               {language}
             </span>
+            {toolbarExtra}
           </div>
           <div className="flex flex-wrap items-center gap-0.5">
             {language === "json" && !readOnly && onChange && (
@@ -187,17 +205,23 @@ export function CodeEditor({
           </div>
         </div>
       )}
-      <CodeMirror
-        value={value}
-        height={height}
-        theme={resolvedTheme === "dark" ? oneDark : "light"}
-        extensions={extensions}
-        editable={!readOnly}
-        readOnly={readOnly}
-        placeholder={placeholder}
-        basicSetup={basicSetup}
-        onChange={handleEditorChange}
-      />
+      <div className={fillHeight ? "relative min-h-0 flex-1 overflow-hidden" : undefined}>
+        <div className={fillHeight ? "absolute inset-0" : undefined}>
+          <CodeMirror
+            className={fillHeight ? "h-full" : undefined}
+            style={fillHeight ? { height: "100%" } : undefined}
+            value={value}
+            height={fillHeight ? "100%" : height}
+            theme={resolvedTheme === "dark" ? oneDark : "light"}
+            extensions={extensions}
+            editable={!readOnly}
+            readOnly={readOnly}
+            placeholder={placeholder}
+            basicSetup={basicSetup}
+            onChange={handleEditorChange}
+          />
+        </div>
+      </div>
     </div>
   )
 }
