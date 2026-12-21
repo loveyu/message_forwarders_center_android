@@ -38,7 +38,8 @@ import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
 import info.loveyu.mfca.ui.config.ConfigActivity
 import info.loveyu.mfca.m2m.core.M2mManager
-import info.loveyu.mfca.m2m.models.M2mUiState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import info.loveyu.mfca.ui.main.BottomTab
 import info.loveyu.mfca.ui.main.MainBottomBar
 import info.loveyu.mfca.ui.main.ensureServiceRunning
@@ -173,19 +174,21 @@ private fun MainContent(
     var highlightNotifyId by remember { mutableStateOf<Int?>(null) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var lastTabClickTime by remember { mutableStateOf(0L) }
-    val vpnUiState by M2mManager.state.collectAsState()
+    val hasVpnConfig by
+        remember { M2mManager.state.map { it.hasVpnConfig }.distinctUntilChanged() }
+            .collectAsState(initial = M2mManager.state.value.hasVpnConfig)
     val loadedConfig by ForwardService.configFlow.collectAsState()
     LaunchedEffect(loadedConfig) {
         if (loadedConfig != null) {
             activity.requestMissingConfigPermissions(loadedConfig)
         }
     }
-    val tabs = remember(vpnUiState.hasVpnConfig) {
+    val tabs = remember(hasVpnConfig) {
         buildList {
             add(BottomTab.HOME)
             add(BottomTab.NOTIFY_HISTORY)
             add(BottomTab.CLIPBOARD_HISTORY)
-            if (vpnUiState.hasVpnConfig) {
+            if (hasVpnConfig) {
                 add(BottomTab.VPN)
             }
         }

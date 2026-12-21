@@ -28,7 +28,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +68,7 @@ fun M2mRuntimeCard(
     onBatchTestAll: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showHistorySheet by remember { mutableStateOf(false) }
     var showRuleModeSheet by remember { mutableStateOf(false) }
     var showLogLevelSheet by remember { mutableStateOf(false) }
@@ -146,8 +151,10 @@ fun M2mRuntimeCard(
                         if (enabled) {
                             startOrRestartM2m(forceRestart = false)
                         } else {
-                            M2mManager.setEnabled(false)
-                            context.startService(MfcaM2mService.disableIntent(context))
+                            scope.launch {
+                                withContext(Dispatchers.IO) { M2mManager.setEnabled(false) }
+                                context.startService(MfcaM2mService.disableIntent(context))
+                            }
                         }
                     },
                 )

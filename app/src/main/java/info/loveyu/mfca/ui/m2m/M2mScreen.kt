@@ -49,7 +49,6 @@ import kotlinx.coroutines.withContext
 fun M2mScreen(contentPadding: PaddingValues) {
     val context = LocalContext.current
     val uiState by M2mManager.state.collectAsState()
-    val trafficStats by M2mManager.trafficStats.collectAsState()
     val scope = rememberCoroutineScope()
     var workingConfigCandidateName by remember { mutableStateOf<String?>(null) }
     var coreActionWorking by remember { mutableStateOf(false) }
@@ -100,13 +99,14 @@ fun M2mScreen(contentPadding: PaddingValues) {
         scope.launch {
             val result =
                 withContext(Dispatchers.IO) {
-                    M2mManager.downloadConfig(context, candidateName)
+                    val res = M2mManager.downloadConfig(context, candidateName)
+                    M2mManager.refresh()
+                    res
                 }
             result.onFailure { e ->
                 configActionError = e.message ?: e.toString()
                 configActionErrorCandidateName = candidateName
             }
-            M2mManager.refresh()
             workingConfigCandidateName = null
         }
     }
@@ -115,8 +115,8 @@ fun M2mScreen(contentPadding: PaddingValues) {
         scope.launch {
             withContext(Dispatchers.IO) {
                 M2mManager.deleteConfigCache(context, candidateName)
+                M2mManager.refresh()
             }
-            M2mManager.refresh()
         }
     }
 
@@ -264,8 +264,8 @@ fun M2mScreen(contentPadding: PaddingValues) {
                 }
             }
 
-            item {
-                M2mTrafficCard(trafficStats = trafficStats)
+            item(key = "traffic_card") {
+                M2mTrafficCard()
             }
         }
     }
@@ -276,10 +276,9 @@ fun M2mScreen(contentPadding: PaddingValues) {
             onProxyTextChange = { downloadProxyText = it },
             onDismiss = { showDownloadProxySheet = false },
             onSave = {
-                M2mManager.setDownloadProxyOverride(
-                    downloadProxyText.trim().takeIf { it.isNotBlank() },
-                )
+                val proxy = downloadProxyText.trim().takeIf { it.isNotBlank() }
                 showDownloadProxySheet = false
+                scope.launch(Dispatchers.IO) { M2mManager.setDownloadProxyOverride(proxy) }
             },
         )
     }
@@ -305,8 +304,8 @@ fun M2mScreen(contentPadding: PaddingValues) {
                         }
                         parsed
                     }
-                M2mManager.setGlobalLocalPort(port)
                 showGlobalPortSheet = false
+                scope.launch(Dispatchers.IO) { M2mManager.setGlobalLocalPort(port) }
             },
         )
     }

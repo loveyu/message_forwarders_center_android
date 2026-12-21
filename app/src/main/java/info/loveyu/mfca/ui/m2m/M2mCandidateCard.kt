@@ -28,6 +28,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -231,19 +235,28 @@ fun M2mCandidateCard(
                             isRunning -> "固定当前网络"
                             else -> "临时使用"
                         }
+                    val scope = rememberCoroutineScope()
+                    val onSelectManual: () -> Unit = {
+                        val candidateName = candidate.config.name
+                        val m2mEnabled = uiState.isEnabled
+                        scope.launch {
+                            val result =
+                                withContext(Dispatchers.IO) {
+                                    M2mManager.selectManualCandidate(candidateName)
+                                }
+                            if (result.isSuccess && m2mEnabled) {
+                                ContextCompat.startForegroundService(
+                                    context,
+                                    MfcaM2mService.refreshIntent(context, forceRestart = true),
+                                )
+                            }
+                        }
+                    }
                     if (isRunning && !isManualSelected) {
                         Button(
                             enabled = canManualSelect,
                             contentPadding = btnPadding,
-                            onClick = {
-                                val result = M2mManager.selectManualCandidate(candidate.config.name)
-                                if (result.isSuccess && uiState.isEnabled) {
-                                    ContextCompat.startForegroundService(
-                                        context,
-                                        MfcaM2mService.refreshIntent(context, forceRestart = true),
-                                    )
-                                }
-                            },
+                            onClick = onSelectManual,
                         ) {
                             Text(buttonText, style = MaterialTheme.typography.labelMedium)
                         }
@@ -251,15 +264,7 @@ fun M2mCandidateCard(
                         FilledTonalButton(
                             enabled = canManualSelect && !isManualSelected,
                             contentPadding = btnPadding,
-                            onClick = {
-                                val result = M2mManager.selectManualCandidate(candidate.config.name)
-                                if (result.isSuccess && uiState.isEnabled) {
-                                    ContextCompat.startForegroundService(
-                                        context,
-                                        MfcaM2mService.refreshIntent(context, forceRestart = true),
-                                    )
-                                }
-                            },
+                            onClick = onSelectManual,
                         ) {
                             Text(buttonText, style = MaterialTheme.typography.labelMedium)
                         }

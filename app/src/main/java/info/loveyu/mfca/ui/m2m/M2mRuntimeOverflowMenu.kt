@@ -217,12 +217,13 @@ internal fun M2mRuntimeOverflowMenu(
                                         scope.launch {
                                             val result =
                                                 withContext(Dispatchers.IO) {
-                                                    M2mManager.downloadCorePlugin(context)
+                                                    val res = M2mManager.downloadCorePlugin(context)
+                                                    M2mManager.refresh()
+                                                    res
                                                 }
                                             result.onFailure { e ->
                                                 onCoreActionErrorChange(e.message ?: e.toString())
                                             }
-                                            M2mManager.refresh()
                                             onCoreActionWorkingChange(false)
                                         }
                                     },
@@ -240,12 +241,13 @@ internal fun M2mRuntimeOverflowMenu(
                                         scope.launch {
                                             val result =
                                                 withContext(Dispatchers.IO) {
-                                                    M2mManager.deleteCorePlugin(context)
+                                                    val res = M2mManager.deleteCorePlugin(context)
+                                                    M2mManager.refresh()
+                                                    res
                                                 }
                                             result.onFailure { e ->
                                                 onCoreActionErrorChange(e.message ?: e.toString())
                                             }
-                                            M2mManager.refresh()
                                             onCoreActionWorkingChange(false)
                                         }
                                     },

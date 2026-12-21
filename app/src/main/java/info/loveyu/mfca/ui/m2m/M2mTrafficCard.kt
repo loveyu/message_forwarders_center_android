@@ -13,16 +13,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
+import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
-import info.loveyu.mfca.m2m.models.M2mTrafficStats
 
 @Composable
-fun M2mTrafficCard(trafficStats: M2mTrafficStats?) {
+fun M2mTrafficCard() {
+    val trafficStats by M2mManager.trafficStats.collectAsState()
     ElevatedCard {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),

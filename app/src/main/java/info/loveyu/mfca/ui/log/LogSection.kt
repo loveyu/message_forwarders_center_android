@@ -70,8 +70,13 @@ fun LogSection(
 
     val lastLogId = logs.lastOrNull()?.id
     LaunchedEffect(lastLogId) {
-        if (logs.isNotEmpty()) {
-            listState.animateScrollToItem(logs.size - 1)
+        if (logs.isEmpty()) return@LaunchedEffect
+        val layoutInfo = listState.layoutInfo
+        val total = layoutInfo.totalItemsCount
+        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        // 仅在首次填充或用户本来就位于底部附近时追底，避免抢占滚动手势与动画帧预算
+        if (total == 0 || lastVisible < 0 || lastVisible >= total - 3) {
+            listState.scrollToItem(logs.lastIndex)
         }
     }
 

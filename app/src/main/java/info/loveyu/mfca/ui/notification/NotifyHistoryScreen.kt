@@ -86,11 +86,14 @@ fun NotifyHistoryContent(
 
     LaunchedEffect(activeFilterCount) { onActiveFilterCountChange(activeFilterCount) }
 
-    fun loadRecords() {
+    var filterOptionsLoaded by remember { mutableStateOf(false) }
+
+    fun loadRecords(refreshFilterOptions: Boolean = false) {
         val kw = searchKeyword.ifBlank { null }
         val rule = selectedSourceRule
         val output = selectedOutputName
         val range = selectedTimeRange
+        val shouldLoadOptions = refreshFilterOptions || !filterOptionsLoaded
         loadJob?.cancel()
         loadJob = scope.launch {
             val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -110,26 +113,38 @@ fun NotifyHistoryContent(
                         outputName = output,
                         timeRange = range,
                     )
-                val rules = dbHelper.getDistinctSourceRules()
-                val outputs = dbHelper.getDistinctOutputNames()
+                val rules = if (shouldLoadOptions) dbHelper.getDistinctSourceRules() else null
+                val outputs = if (shouldLoadOptions) dbHelper.getDistinctOutputNames() else null
                 listOf(result, count, rules, outputs)
             }
             @Suppress("UNCHECKED_CAST")
             records = loaded[0] as List<NotifyRecord>
             totalCount = loaded[1] as Int
-            @Suppress("UNCHECKED_CAST")
-            sourceRuleOptions = loaded[2] as List<String>
-            @Suppress("UNCHECKED_CAST")
-            outputNameOptions = loaded[3] as List<String>
+            if (shouldLoadOptions) {
+                @Suppress("UNCHECKED_CAST")
+                sourceRuleOptions = loaded[2] as List<String>
+                @Suppress("UNCHECKED_CAST")
+                outputNameOptions = loaded[3] as List<String>
+                filterOptionsLoaded = true
+            }
             isLoading = false
         }
     }
 
-    LaunchedEffect(selectedSourceRule, selectedOutputName, selectedTimeRange) { loadRecords() }
+    var hasResumedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedSourceRule, selectedOutputName, selectedTimeRange) {
+        loadRecords(refreshFilterOptions = false)
+    }
     val dbVersion by changeVersion.collectAsState()
-    LaunchedEffect(dbVersion) { if (dbVersion > 0) loadRecords() }
+    LaunchedEffect(dbVersion) {
+        if (dbVersion > 0) loadRecords(refreshFilterOptions = true)
+    }
     LifecycleResumeEffect(Unit) {
-        loadRecords()
+        if (hasResumedOnce) {
+            loadRecords(refreshFilterOptions = true)
+        } else {
+            hasResumedOnce = true
+        }
         onPauseOrDispose {}
     }
     LaunchedEffect(Unit) {
@@ -137,7 +152,7 @@ fun NotifyHistoryContent(
             .drop(1)
             .debounce(300)
             .distinctUntilChanged()
-            .collect { loadRecords() }
+            .collect { loadRecords(refreshFilterOptions = false) }
     }
     LaunchedEffect(highlightNotifyId) {
         if (highlightNotifyId != null) {
@@ -160,7 +175,7 @@ fun NotifyHistoryContent(
     LaunchedEffect(refreshTrigger) {
         if (refreshTrigger > 0) {
             listState.scrollToItem(0)
-            loadRecords()
+            loadRecords(refreshFilterOptions = true)
         }
     }
 
@@ -331,7 +346,7 @@ fun NotifyHistoryContent(
                     )
                     launch(Dispatchers.Main) {
                         onDismissClearDialog()
-                        loadRecords()
+                        loadRecords(refreshFilterOptions = true)
                     }
                 }
             },

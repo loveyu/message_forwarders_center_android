@@ -49,6 +49,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -105,8 +106,6 @@ fun ClipboardHistoryContent(
         }
     }
 
-    LaunchedEffect(Unit) { loadRecords() }
-
     val dbVersion by ClipboardHistoryDbHelper.changeVersion.collectAsState()
     LaunchedEffect(dbVersion) {
         if (dbVersion > 0) loadRecords()
@@ -119,6 +118,7 @@ fun ClipboardHistoryContent(
 
     LaunchedEffect(Unit) {
         snapshotFlow { searchKeyword }
+            .drop(1)
             .debounce(300)
             .distinctUntilChanged()
             .collect { loadRecords() }

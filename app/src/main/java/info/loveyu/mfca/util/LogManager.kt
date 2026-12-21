@@ -15,6 +15,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 enum class LogLevel(val androidPriority: Int, val tag: String) {
     DEBUG(Log.DEBUG, "D"),
@@ -77,6 +80,20 @@ object LogManager {
     private var contextRef: WeakReference<Context>? = null
     private val fileLock = Any()
 
+    // 串行后台文件日志写入线程（有界队列），避免 UI 主线程与业务热路径同步磁盘 IO
+    private val fileLogExecutor =
+        ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(4096),
+            { runnable ->
+                Thread(runnable, "mfca-log-writer").apply { isDaemon = true }
+            },
+            ThreadPoolExecutor.DiscardOldestPolicy(),
+        )
+
     // 线程安全的 DateTimeFormatter（替代非线程安全的 SimpleDateFormat）
     private val dateFormat = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
         .withZone(ZoneId.systemDefault())
@@ -106,11 +123,9 @@ object LogManager {
         isAllLogcatEnabled = prefs.logToLogcatAll
         maxLogLines = prefs.maxLogLines
         if (isFileLoggingEnabled) {
-            if (logFileWriter == null) {
-                startFileLogging()
-            }
-        } else if (logFileWriter != null) {
-            stopFileLogging()
+            scheduleStartFileLoggingIfNeeded()
+        } else {
+            scheduleStopFileLogging()
         }
     }
 
@@ -164,7 +179,7 @@ object LogManager {
             } else {
                 "[$fileTimestamp] [${level.tag}:$tag] $message"
             }
-            writeToFile(fileLine)
+            fileLogExecutor.execute { writeToFile(fileLine) }
         }
     }
 
@@ -235,9 +250,25 @@ object LogManager {
         isFileLoggingEnabled = enabled
         prefs.logToFile = enabled
         if (enabled) {
-            startFileLogging()
+            scheduleStartFileLoggingIfNeeded()
         } else {
-            stopFileLogging()
+            scheduleStopFileLogging()
+        }
+    }
+
+    private fun scheduleStartFileLoggingIfNeeded() {
+        fileLogExecutor.execute {
+            if (isFileLoggingEnabled && logFileWriter == null) {
+                startFileLogging()
+            }
+        }
+    }
+
+    private fun scheduleStopFileLogging() {
+        fileLogExecutor.execute {
+            if (!isFileLoggingEnabled && logFileWriter != null) {
+                stopFileLogging()
+            }
         }
     }
 
@@ -367,12 +398,14 @@ object LogManager {
      * 避免每条日志都触发磁盘 I/O。
      */
     fun flush() {
-        try {
-            synchronized(fileLock) {
-                logFileWriter?.flush()
+        fileLogExecutor.execute {
+            try {
+                synchronized(fileLock) {
+                    logFileWriter?.flush()
+                }
+            } catch (e: Exception) {
+                Log.e("LogManager", "Failed to flush log file", e)
             }
-        } catch (e: Exception) {
-            Log.e("LogManager", "Failed to flush log file", e)
         }
     }
 
