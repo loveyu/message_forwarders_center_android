@@ -6,6 +6,8 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import info.loveyu.mfca.util.LogManager
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -99,7 +101,7 @@ internal object WifiEventMonitor {
                     NetworkChecker.invalidateCache()
                     val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     val captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-                    val currentBssid = NetworkChecker.getCurrentBssid(appCtx)
+                    val (_, currentBssid) = readWifiIdentity(appCtx, caps)
 
                     val previousBssid = lastBssid
                     lastBssid = currentBssid
@@ -195,15 +197,41 @@ internal object WifiEventMonitor {
                 ?.hostAddress
         val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val captivePortal = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+        val (ssid, bssid) = readWifiIdentity(context, caps)
         return WifiEvent(
             event = eventType,
-            ssid = NetworkChecker.getCurrentSsid(context),
-            bssid = NetworkChecker.getCurrentBssid(context),
+            ssid = ssid,
+            bssid = bssid,
             ip = ipv4,
             validated = validated,
             captivePortal = captivePortal,
             networkHandle = network.networkHandle,
         )
+    }
+
+    /**
+     * 直接从目标 WiFi 的 NetworkCapabilities.transportInfo 读取 SSID/BSSID，
+     * 避免 Captive Portal 期间系统 activeNetwork 仍为蜂窝网络时读到 null。
+     */
+    private fun readWifiIdentity(
+        context: Context,
+        caps: NetworkCapabilities?,
+    ): Pair<String?, String?> {
+        return try {
+            val transportWifi = caps?.transportInfo as? WifiInfo
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val fallbackWifi = wm?.connectionInfo
+            val ssid =
+                NetworkChecker.normalizeSsid(transportWifi?.ssid)
+                    ?: NetworkChecker.normalizeSsid(fallbackWifi?.ssid)
+            val bssid =
+                NetworkChecker.normalizeBssid(transportWifi?.bssid)
+                    ?: NetworkChecker.normalizeBssid(fallbackWifi?.bssid)
+            ssid to bssid
+        } catch (_: SecurityException) {
+            null to null
+        }
     }
 
     private fun emitIfNeeded(

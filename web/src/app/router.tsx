@@ -8,6 +8,7 @@ const DashboardPage = lazy(() => import("@/pages/DashboardPage"))
 const ComponentsPage = lazy(() => import("@/pages/ComponentsPage"))
 const M2mProxiesPage = lazy(() => import("@/pages/M2mProxiesPage"))
 const PluginsPage = lazy(() => import("@/pages/PluginsPage"))
+const ScriptsPage = lazy(() => import("@/pages/ScriptsPage"))
 const NotificationsPage = lazy(() => import("@/pages/NotificationsPage"))
 const TracesPage = lazy(() => import("@/pages/TracesPage"))
 const LogsPage = lazy(() => import("@/pages/LogsPage"))
@@ -45,6 +46,7 @@ export const router = createBrowserRouter([
           { path: "components", element: wrapLazy(<ComponentsPage />) },
           { path: "m2m-proxies", element: wrapLazy(<M2mProxiesPage />) },
           { path: "plugins", element: wrapLazy(<PluginsPage />) },
+          { path: "scripts", element: wrapLazy(<ScriptsPage />) },
           { path: "notifications", element: wrapLazy(<NotificationsPage />) },
           { path: "traces", element: wrapLazy(<TracesPage />) },
           { path: "logs", element: wrapLazy(<LogsPage />) },

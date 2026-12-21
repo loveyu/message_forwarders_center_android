@@ -13,6 +13,7 @@ import info.loveyu.mfca.config.schema.nodes.QueueNodes.queues
 import info.loveyu.mfca.config.schema.nodes.QuickSettingsNode.quickSettings
 import info.loveyu.mfca.config.schema.nodes.RuleNodes.rules
 import info.loveyu.mfca.config.schema.nodes.SchedulerNode.scheduler
+import info.loveyu.mfca.config.schema.nodes.ScriptsNode.scripts
 
 object AppConfigSchema {
 
@@ -34,5 +35,6 @@ object AppConfigSchema {
         rules()
         deadLetter()
         quickSettings()
+        scripts()
     }
 }

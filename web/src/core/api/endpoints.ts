@@ -43,8 +43,13 @@ import type {
   RuleTracesData,
   ScreenshotData,
   ScreenshotSize,
+  ScriptDetailData,
+  ScriptRuleItem,
+  ScriptRunData,
+  ScriptsListData,
   SettingsSnapshot,
   TraceDeleteResult,
+  WifiStatusData,
 } from "./types"
 
 type SignalOpt = { signal?: AbortSignal }
@@ -492,4 +497,41 @@ export const debugApi = {
       method: "POST",
       body: { level },
     }),
+
+  getScripts: (opt?: SignalOpt) =>
+    debugRequest<ScriptsListData>("/api/debug/scripts", { signal: opt?.signal }),
+
+  getScriptDetail: (name: string, opt?: SignalOpt) =>
+    debugRequest<ScriptDetailData>("/api/debug/scripts", {
+      query: { name },
+      signal: opt?.signal,
+    }),
+
+  saveScript: (params: { name: string; content: string; rule?: Omit<ScriptRuleItem, "name"> }) =>
+    debugRequest<{ name: string }>("/api/debug/scripts/save", {
+      method: "POST",
+      body: params,
+    }),
+
+  deleteScript: (name: string) =>
+    debugRequest<{ deleted: boolean }>("/api/debug/scripts/delete", {
+      method: "POST",
+      body: { name },
+    }),
+
+  runScript: (params: {
+    name?: string
+    script?: string
+    event?: Record<string, unknown>
+    config?: Record<string, unknown>
+    timeoutMs?: number
+  }) =>
+    debugRequest<ScriptRunData>("/api/debug/scripts/run", {
+      method: "POST",
+      body: params,
+      timeoutMs: Math.max((params.timeoutMs ?? 15_000) + 5_000, 20_000),
+    }),
+
+  getWifiStatus: (opt?: SignalOpt) =>
+    debugRequest<WifiStatusData>("/api/debug/wifi/status", { signal: opt?.signal }),
 }

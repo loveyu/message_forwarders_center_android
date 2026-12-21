@@ -2,6 +2,7 @@ package info.loveyu.mfca.script
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.define
@@ -35,6 +36,11 @@ internal class ScriptHostApi(
                 const raw = __fgHost.getCurrentWifi();
                 return raw ? JSON.parse(raw) : null;
               },
+              reportConnectivity: (networkHandle, hasConnectivity = true) =>
+                Boolean(__fgHost.reportConnectivity(
+                  networkHandle == null ? null : String(networkHandle),
+                  Boolean(hasConnectivity),
+                )),
             };
             globalThis.http = {
               request: (opts) => JSON.parse(__fgHost.httpRequest(JSON.stringify(opts || {}))),
@@ -76,6 +82,18 @@ internal class ScriptHostApi(
         quickJs.define("__fgHost") {
             function("getCurrentWifi") {
                 WifiEventMonitor.getCurrentWifi(context)?.toJsonString()
+            }
+            function("reportConnectivity") { args ->
+                val handle = args.getOrNull(0)?.toString()?.toLongOrNull() ?: execCtx.networkHandle
+                val hasConnectivity = args.getOrNull(1) as? Boolean ?: true
+                val net = handle?.let { WifiEventMonitor.getNetwork(it) } ?: return@function false
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return@function false
+                runCatching {
+                    // 通知系统重新探测该网络，使 Portal 认证通过后尽快解除 CAPTIVE_PORTAL 标记
+                    cm.reportNetworkConnectivity(net, hasConnectivity)
+                    true
+                }.getOrDefault(false)
             }
             function("httpRequest") { args ->
                 val optsJson = args.firstOrNull()?.toString() ?: "{}"

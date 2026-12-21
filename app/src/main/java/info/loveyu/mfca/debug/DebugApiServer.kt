@@ -375,7 +375,7 @@ internal class DebugApiServer(
             uri == "/api/debug/tools/installed-apps" && method == Method.GET ->
                 toolHandlers.handleListInstalledApps(query)
             uri == "/api/debug/scripts" && method == Method.GET ->
-                scriptHandlers.handleListScripts()
+                scriptHandlers.handleListScripts(query)
             uri == "/api/debug/scripts/save" && method == Method.POST ->
                 scriptHandlers.handleSaveScript(body)
             uri == "/api/debug/scripts/delete" && method == Method.POST ->

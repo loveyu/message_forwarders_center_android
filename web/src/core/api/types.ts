@@ -380,3 +380,4 @@ export interface ScreenshotData {
 
 export * from "./traceNotificationTypes"
 export * from "./m2mRuntimeTypes"
+export * from "./scriptTypes"

@@ -19,6 +19,17 @@ data class AppMatchProfileConfig(
     val packages: List<String> = emptyList(),
 )
 
+data class ScriptItemConfig(
+    val name: String,
+    val enabled: Boolean = true,
+    val events: List<String> = emptyList(),
+    val ssid: String? = null,
+    val captivePortalOnly: Boolean = false,
+    val timeout: Duration = Duration("10s"),
+    val config: Map<String, Any?> = emptyMap(),
+    val content: String = "",
+)
+
 data class AppConfig(
     val version: String = "",
     val networkGroups: Map<String, NetworkGroupConfig> = emptyMap(),
@@ -33,7 +44,8 @@ data class AppConfig(
     val calls: List<CallConfig> = emptyList(),
     val rules: List<RuleConfig> = emptyList(),
     val deadLetter: DeadLetterConfig = DeadLetterConfig(),
-    val quickSettings: QuickSettingsConfig = QuickSettingsConfig()
+    val quickSettings: QuickSettingsConfig = QuickSettingsConfig(),
+    val scripts: List<ScriptItemConfig> = emptyList(),
 )
 
 data class PluginConfig(

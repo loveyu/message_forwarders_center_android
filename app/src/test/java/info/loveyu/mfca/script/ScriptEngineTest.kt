@@ -1,5 +1,6 @@
 package info.loveyu.mfca.script
 
+import info.loveyu.mfca.config.ConfigLoader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,6 +29,75 @@ class ScriptEngineTest {
         assertTrue("expected ok, got error=${result.error}", result.ok)
         assertEquals("ssid=Corp-WiFi,portal=true", result.output)
         assertEquals(listOf("wifi Corp-WiFi"), result.logs)
+    }
+
+    @Test
+    fun injectsConfigObjectAndDefaultsToEmptyObject() {
+        val withConfig =
+            engine.execute(
+                script = """`${'$'}{config.username}@${'$'}{config.portalHost}:${'$'}{config.retries}`""",
+                context =
+                    ScriptExecutionContext(
+                        scriptName = "portal",
+                        configJson = """{"username":"alice","portalHost":"1.1.1.3","retries":2}""",
+                    ),
+            )
+        assertTrue("expected ok, got error=${withConfig.error}", withConfig.ok)
+        assertEquals("alice@1.1.1.3:2", withConfig.output)
+
+        val defaultConfig =
+            engine.execute(
+                script = "typeof config === 'object' && Object.keys(config).length === 0 ? 'empty' : 'other'",
+            )
+        assertTrue(defaultConfig.ok)
+        assertEquals("empty", defaultConfig.output)
+    }
+
+    @Test
+    fun loadsScriptsNodeFromYamlConfigAndEncodesConfigMap() {
+        val yaml =
+            """
+            version: "0.1"
+            scripts:
+              - name: wsw_portal_auth
+                enabled: true
+                events:
+                  - wifi_captive_portal
+                  - wifi_available
+                captivePortalOnly: true
+                timeout: 15s
+                config:
+                  portalHost: "1.1.1.3"
+                  username: "alice"
+                  trustedHosts:
+                    - "1.1.1.3"
+                    - "10.0.2.210"
+                content: |
+                  `${'$'}{config.username}@${'$'}{config.portalHost}:${'$'}{config.trustedHosts.length}`;
+            """.trimIndent()
+
+        val appConfig = ConfigLoader.loadConfig(yaml)
+        assertEquals(1, appConfig.scripts.size)
+        val item = appConfig.scripts.first()
+        assertEquals("wsw_portal_auth", item.name)
+        assertTrue(item.enabled)
+        assertTrue(item.captivePortalOnly)
+        assertEquals(listOf("wifi_captive_portal", "wifi_available"), item.events)
+        assertEquals(15_000L, item.timeout.millis)
+
+        val configJson = ScriptRuntime.encodeMapToJson(item.config)
+        val run =
+            engine.execute(
+                script = item.content,
+                context =
+                    ScriptExecutionContext(
+                        scriptName = item.name,
+                        configJson = configJson,
+                        timeoutMs = item.timeout.millis,
+                    ),
+            )
+        assertTrue("expected ok, got error=${run.error}", run.ok)
+        assertEquals("alice@1.1.1.3:2", run.output)
     }
 
     @Test

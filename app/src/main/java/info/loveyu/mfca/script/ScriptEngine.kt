@@ -41,15 +41,20 @@ class ScriptEngine(
                         installBaseConsole(quickJs, capturedLogs)
                         hostInstaller?.invoke(quickJs, context, capturedLogs)
 
-                        // 注入标准化 event 对象（若无事件则为 null）
+                        // 注入标准化 event 与 config 对象
                         val eventExpr =
                             context.eventJson
                                 ?.takeIf { it.isNotBlank() }
                                 ?.let { "JSON.parse(${JSONObject.quote(it)})" }
                                 ?: "null"
+                        val configExpr =
+                            context.configJson
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { "JSON.parse(${JSONObject.quote(it)})" }
+                                ?: "{}"
 
                         withTimeout(context.timeoutMs + 500L) {
-                            quickJs.evaluate<Any?>("globalThis.event = $eventExpr;")
+                            quickJs.evaluate<Any?>("globalThis.event = $eventExpr; globalThis.config = $configExpr;")
                             val raw = quickJs.evaluate<Any?>(script)
                             formatOutput(raw)
                         }

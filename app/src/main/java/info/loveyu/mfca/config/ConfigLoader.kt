@@ -40,6 +40,7 @@ object ConfigLoader {
                 rules = parseRules(data["rules"]),
                 deadLetter = parseDeadLetter(data["deadLetter"]),
                 quickSettings = parseQuickSettings(data["quickSettings"]),
+                scripts = parseScripts(data["scripts"]),
             )
         } catch (e: SchemaValidationException) {
             throw ConfigLoadException("Config schema validation failed: ${e.message}", e)

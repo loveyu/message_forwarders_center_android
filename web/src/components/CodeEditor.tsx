@@ -17,7 +17,7 @@ import { copyCodeText, tryParseJson } from "./codeFormatters"
 interface CodeEditorProps {
   value: string
   onChange?: (val: string) => void
-  language: "yaml" | "json"
+  language: "yaml" | "json" | "javascript"
   height?: string
   readOnly?: boolean
   placeholder?: string
@@ -86,10 +86,12 @@ export function CodeEditor({
   }, [])
 
   const extensions = useMemo(() => {
-    const exts: Extension[] = [
-      language === "yaml" ? yaml() : json(),
-      buildEditorWrapTheme(wordWrap),
-    ]
+    const exts: Extension[] = [buildEditorWrapTheme(wordWrap)]
+    if (language === "yaml") {
+      exts.unshift(yaml())
+    } else if (language === "json") {
+      exts.unshift(json())
+    }
     if (wordWrap) {
       exts.push(EditorView.lineWrapping)
     }

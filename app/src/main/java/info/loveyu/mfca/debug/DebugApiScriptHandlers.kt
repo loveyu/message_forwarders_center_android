@@ -19,25 +19,74 @@ internal class DebugApiScriptHandlers(
 ) {
     private val runtime get() = ScriptRuntime.getInstance(context)
 
-    fun handleListScripts(): ApiResult {
-        val scripts = runtime.registry.listScripts()
-        val rules = runtime.registry.loadRules()
+    fun handleListScripts(query: Map<String, String> = emptyMap()): ApiResult {
+        val targetName = query["name"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetName != null) {
+            val item =
+                runtime.getEffectiveScript(targetName)
+                    ?: return ApiResult.error(
+                        NanoHTTPD.Response.Status.NOT_FOUND,
+                        "未找到脚本：$targetName",
+                    )
+            return ApiResult.ok(
+                JSONObject().apply {
+                    put("name", item.name)
+                    put("source", item.source)
+                    put("content", item.content)
+                    put("timeoutMs", item.timeoutMs)
+                    if (item.configJson != null) {
+                        put("config", JSONObject(item.configJson))
+                    } else {
+                        put("config", JSONObject.NULL)
+                    }
+                    put(
+                        "rule",
+                        JSONObject().apply {
+                            put("name", item.name)
+                            put("enabled", item.enabled)
+                            put("events", JSONArray(item.events))
+                            if (item.ssid != null) put("ssid", item.ssid)
+                            put("captivePortalOnly", item.captivePortalOnly)
+                        },
+                    )
+                },
+            )
+        }
+
+        val effective = runtime.listEffectiveScripts()
+        val scriptsArr = JSONArray()
         val rulesArr = JSONArray()
-        rules.forEach { r ->
+        val itemsArr = JSONArray()
+        effective.forEach { item ->
+            scriptsArr.put(item.name)
             rulesArr.put(
                 JSONObject().apply {
-                    put("name", r.name)
-                    put("enabled", r.enabled)
-                    put("events", JSONArray(r.events))
-                    if (r.ssid != null) put("ssid", r.ssid)
-                    put("captivePortalOnly", r.captivePortalOnly)
+                    put("name", item.name)
+                    put("enabled", item.enabled)
+                    put("events", JSONArray(item.events))
+                    if (item.ssid != null) put("ssid", item.ssid)
+                    put("captivePortalOnly", item.captivePortalOnly)
+                },
+            )
+            itemsArr.put(
+                JSONObject().apply {
+                    put("name", item.name)
+                    put("source", item.source)
+                    put("enabled", item.enabled)
+                    put("events", JSONArray(item.events))
+                    if (item.ssid != null) put("ssid", item.ssid)
+                    put("captivePortalOnly", item.captivePortalOnly)
+                    put("timeoutMs", item.timeoutMs)
+                    put("hasConfig", item.configJson != null)
+                    put("sizeBytes", item.content.toByteArray(Charsets.UTF_8).size)
                 },
             )
         }
         return ApiResult.ok(
             JSONObject().apply {
-                put("scripts", JSONArray(scripts))
+                put("scripts", scriptsArr)
                 put("rules", rulesArr)
+                put("items", itemsArr)
             },
         )
     }
@@ -91,15 +140,21 @@ internal class DebugApiScriptHandlers(
         runCatching {
             val obj = JSONObject(body)
             val scriptName = obj.optString("name").takeIf { it.isNotBlank() } ?: "inline"
+            val effective = if (scriptName != "inline") runtime.getEffectiveScript(scriptName) else null
             val scriptCode =
                 obj.optString("script").takeIf { it.isNotBlank() }
-                    ?: runtime.registry.readScript(scriptName)
+                    ?: effective?.content
                     ?: error("缺少 script 内容且未找到脚本：$scriptName")
 
             val eventJson =
                 when {
                     obj.has("event") && !obj.isNull("event") -> obj.get("event").toString()
                     else -> WifiEventMonitor.getCurrentWifi(context)?.toJsonString()
+                }
+            val configJson =
+                when {
+                    obj.has("config") && !obj.isNull("config") -> obj.get("config").toString()
+                    else -> effective?.configJson
                 }
             val networkHandle =
                 if (obj.has("networkHandle") && !obj.isNull("networkHandle")) {
@@ -109,7 +164,7 @@ internal class DebugApiScriptHandlers(
                 }
             val timeoutMs =
                 obj
-                    .optLong("timeoutMs", ScriptExecutionContext.DEFAULT_TIMEOUT_MS)
+                    .optLong("timeoutMs", effective?.timeoutMs ?: ScriptExecutionContext.DEFAULT_TIMEOUT_MS)
                     .coerceIn(200L, 60_000L)
 
             val result =
@@ -119,6 +174,7 @@ internal class DebugApiScriptHandlers(
                         ScriptExecutionContext(
                             scriptName = scriptName,
                             eventJson = eventJson,
+                            configJson = configJson,
                             networkHandle = networkHandle,
                             timeoutMs = timeoutMs,
                         ),

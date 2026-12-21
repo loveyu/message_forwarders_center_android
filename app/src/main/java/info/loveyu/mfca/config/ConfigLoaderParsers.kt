@@ -34,6 +34,7 @@ import info.loveyu.mfca.config.models.ReconnectConfig
 import info.loveyu.mfca.config.models.RetryConfig
 import info.loveyu.mfca.config.models.RuleConfig
 import info.loveyu.mfca.config.models.SchedulerConfig
+import info.loveyu.mfca.config.models.ScriptItemConfig
 import info.loveyu.mfca.config.models.SqliteQueueConfig
 import info.loveyu.mfca.config.models.TlsConfig
 import info.loveyu.mfca.config.models.TransformConfig
@@ -574,3 +575,41 @@ internal fun parseQuickSettings(quickSettings: Any?): QuickSettingsConfig {
         inputMethodSwitcher = map["inputMethodSwitcher"] as? Boolean ?: false,
     )
 }
+
+internal fun parseScripts(raw: Any?): List<ScriptItemConfig> {
+    val list = raw as? List<*> ?: return emptyList()
+    return list.mapNotNull { item ->
+        val map = item as? Map<*, *> ?: return@mapNotNull null
+        val name = (map["name"] as? String)?.trim()?.removeSuffix(".js").orEmpty()
+        if (!name.matches(SCRIPT_SAFE_NAME_REGEX)) {
+            LogManager.logWarn("CONFIG", "scripts 中存在非法脚本名称 '$name'，已忽略")
+            return@mapNotNull null
+        }
+        val content = map["content"] as? String ?: ""
+        val events = parseStringListFlexible(map["events"])
+        val ssid = (map["ssid"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val timeout = Duration(map["timeout"] as? String ?: "10s")
+        val rawConfig = map["config"] as? Map<*, *>
+        val configMap =
+            rawConfig
+                ?.entries
+                ?.mapNotNull { (k, v) ->
+                    val key = k?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    key to v
+                }
+                ?.toMap()
+                ?: emptyMap()
+        ScriptItemConfig(
+            name = name,
+            enabled = map["enabled"] as? Boolean ?: true,
+            events = events,
+            ssid = ssid,
+            captivePortalOnly = map["captivePortalOnly"] as? Boolean ?: false,
+            timeout = timeout,
+            config = configMap,
+            content = content,
+        )
+    }
+}
+
+private val SCRIPT_SAFE_NAME_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")

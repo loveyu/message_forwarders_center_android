@@ -145,3 +145,40 @@ object QuickSettingsNode {
         }
     }
 }
+
+object ScriptsNode {
+    fun ObjectNodeBuilder.scripts() {
+        objectList("scripts", block = { description = "QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 config 注入账号密码等参数）" }) {
+            string("name") {
+                required()
+                description = "脚本唯一名称（仅允许字母、数字、下划线、短横线）"
+            }
+            boolean("enabled") {
+                description = "是否启用该脚本自动触发"
+                default = true
+            }
+            stringList("events") {
+                description = "触发事件列表（如 wifi_captive_portal、wifi_available、wifi_validated、wifi_bssid_changed、wifi_lost；留空匹配全部）"
+            }
+            string("ssid") {
+                description = "可选：限定触发 WiFi SSID（留空不限）"
+            }
+            boolean("captivePortalOnly") {
+                description = "是否仅在 Captive Portal 状态触发"
+                default = false
+            }
+            duration("timeout") {
+                description = "单次脚本执行超时时间（默认 10s，最大 60s）"
+                default = "10s"
+            }
+            objectNode("config") {
+                description = "可选：注入为 JS 全局变量 config 的任意配置对象（如 portalHost、username、password）"
+                any("*") { description = "任意配置项" }
+            }
+            string("content") {
+                required()
+                description = "JavaScript 源码内容"
+            }
+        }
+    }
+}

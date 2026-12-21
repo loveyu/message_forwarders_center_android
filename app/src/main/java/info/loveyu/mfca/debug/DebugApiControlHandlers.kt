@@ -511,6 +511,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
                             put("internalOutputs", cfg.outputs.internal.size)
                             put("calls", cfg.calls.size)
                             put("rules", cfg.rules.size)
+                            put("scripts", cfg.scripts.size)
                         },
                     )
                 }

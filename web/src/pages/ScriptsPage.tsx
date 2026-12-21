@@ -1,0 +1,408 @@
+import { useMemo, useState } from "react"
+import {
+  Alert,
+  App as AntdApp,
+  Button,
+  Card,
+  Popconfirm,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from "antd"
+import type { ColumnsType } from "antd/es/table"
+import {
+  CodeOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  WifiOutlined,
+} from "@ant-design/icons"
+import { useMutation, useQuery } from "@tanstack/react-query"
+import { debugApi } from "@/core/api/endpoints"
+import type { ScriptDetailData, ScriptRunData, ScriptSummaryItem } from "@/core/api/types"
+import { useAppStore } from "@/core/store/app"
+import { ScriptEditorDrawer } from "./scripts/ScriptEditorDrawer"
+import { ScriptLogsCard } from "./scripts/ScriptLogsCard"
+
+const SOURCE_LABELS: Record<ScriptSummaryItem["source"], { color: string; text: string }> = {
+  config: { color: "blue", text: "主配置" },
+  local: { color: "cyan", text: "本地脚本" },
+  override: { color: "gold", text: "本地覆盖" },
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return "-"
+  if (bytes < 1024) return `${bytes} B`
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+export default function ScriptsPage() {
+  const { message } = AntdApp.useApp()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
+
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerMode, setDrawerMode] = useState<"create" | "edit">("create")
+  const [editingDetail, setEditingDetail] = useState<ScriptDetailData | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [lastRun, setLastRun] = useState<{ name: string; result: ScriptRunData } | null>(null)
+
+  const scriptsQuery = useQuery({
+    queryKey: ["scripts"],
+    queryFn: ({ signal }) => debugApi.getScripts({ signal }),
+    enabled: Boolean(token) && !authRequired,
+    retry: false,
+    refetchInterval: !authRequired ? 5_000 : false,
+  })
+
+  const wifiQuery = useQuery({
+    queryKey: ["wifi-status"],
+    queryFn: ({ signal }) => debugApi.getWifiStatus({ signal }),
+    enabled: Boolean(token) && !authRequired,
+    retry: false,
+    refetchInterval: !authRequired ? 5_000 : false,
+  })
+
+  const items = useMemo<ScriptSummaryItem[]>(() => {
+    const data = scriptsQuery.data
+    if (!data) return []
+    if (data.items) return data.items
+    // 兼容旧版手机端（仅返回 scripts + rules）
+    const ruleMap = new Map(data.rules.map((r) => [r.name, r]))
+    const names = Array.from(new Set([...data.scripts, ...data.rules.map((r) => r.name)])).sort()
+    return names.map((name) => {
+      const r = ruleMap.get(name)
+      return {
+        name,
+        source: "local",
+        enabled: r?.enabled ?? true,
+        events: r?.events ?? [],
+        ssid: r?.ssid,
+        captivePortalOnly: r?.captivePortalOnly ?? false,
+        timeoutMs: 10_000,
+        hasConfig: false,
+        sizeBytes: 0,
+      }
+    })
+  }, [scriptsQuery.data])
+
+  const runMutation = useMutation({
+    mutationFn: (name: string) => debugApi.runScript({ name, timeoutMs: 20_000 }),
+    onSuccess: (res, name) => {
+      setLastRun({ name, result: res })
+      if (res.scriptOk) {
+        message.success(`脚本「${name}」运行成功 (${res.durationMs}ms)`)
+      } else {
+        message.warning(`脚本「${name}」执行失败：${res.error ?? "未知错误"}`)
+      }
+    },
+    onError: (err, name) => {
+      message.error(`脚本「${name}」调用失败：${err instanceof Error ? err.message : String(err)}`)
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (name: string) => debugApi.deleteScript(name),
+    onSuccess: (_, name) => {
+      message.success(`已删除本地脚本「${name}」`)
+      void scriptsQuery.refetch()
+    },
+    onError: (err) => {
+      message.error(err instanceof Error ? err.message : "删除失败")
+    },
+  })
+
+  const openCreate = () => {
+    setDrawerMode("create")
+    setEditingDetail(null)
+    setDetailError(null)
+    setDrawerOpen(true)
+  }
+
+  const openEdit = async (item: ScriptSummaryItem) => {
+    setDrawerMode("edit")
+    setDetailError(null)
+    setEditingDetail({
+      name: item.name,
+      source: item.source,
+      content: "",
+      timeoutMs: item.timeoutMs,
+      config: null,
+      rule: {
+        name: item.name,
+        enabled: item.enabled,
+        events: item.events,
+        ssid: item.ssid,
+        captivePortalOnly: item.captivePortalOnly,
+      },
+    })
+    setDrawerOpen(true)
+    setDetailLoading(true)
+    try {
+      const detail = await debugApi.getScriptDetail(item.name)
+      if (typeof detail?.content === "string") {
+        setEditingDetail(detail)
+      } else {
+        setDetailError("设备端尚未升级到支持按名称读取源码的版本")
+      }
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "读取源码失败")
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const columns: ColumnsType<ScriptSummaryItem> = [
+    {
+      title: "脚本名称",
+      key: "name",
+      width: 210,
+      render: (_, r) => (
+        <Space size={6} wrap>
+          <CodeOutlined className="opacity-65" />
+          <Typography.Text strong>{r.name}</Typography.Text>
+          <Tag color={SOURCE_LABELS[r.source].color} className="!m-0">
+            {SOURCE_LABELS[r.source].text}
+          </Tag>
+        </Space>
+      ),
+    },
+    {
+      title: "状态",
+      key: "enabled",
+      width: 100,
+      render: (_, r) => (
+        <Tag color={r.enabled ? "success" : "default"}>{r.enabled ? "已启用" : "已禁用"}</Tag>
+      ),
+    },
+    {
+      title: "触发事件",
+      key: "events",
+      width: 250,
+      render: (_, r) =>
+        r.events.length === 0 ? (
+          <Typography.Text type="secondary">全部 WiFi 事件</Typography.Text>
+        ) : (
+          <Space size={4} wrap>
+            {r.events.map((ev) => (
+              <Tag key={ev} className="!m-0">
+                {ev}
+              </Tag>
+            ))}
+          </Space>
+        ),
+    },
+    {
+      title: "触发条件",
+      key: "condition",
+      width: 200,
+      render: (_, r) => (
+        <Space size={4} wrap>
+          {r.captivePortalOnly && (
+            <Tag color="orange" className="!m-0">
+              仅 Captive Portal
+            </Tag>
+          )}
+          {r.ssid && (
+            <Tag color="purple" className="!m-0">
+              SSID: {r.ssid}
+            </Tag>
+          )}
+          {r.hasConfig && (
+            <Tag color="geekblue" className="!m-0">
+              含 config
+            </Tag>
+          )}
+          {!r.captivePortalOnly && !r.ssid && !r.hasConfig && (
+            <Typography.Text type="secondary">-</Typography.Text>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: "大小 / 超时",
+      key: "meta",
+      width: 130,
+      render: (_, r) => (
+        <Typography.Text type="secondary" className="text-xs">
+          {formatBytes(r.sizeBytes)} · {(r.timeoutMs / 1000).toFixed(0)}s
+        </Typography.Text>
+      ),
+    },
+    {
+      title: "操作",
+      key: "actions",
+      width: 200,
+      render: (_, r) => (
+        <Space size={4}>
+          <Button
+            size="small"
+            type="link"
+            icon={<PlayCircleOutlined />}
+            className="!px-1"
+            loading={runMutation.isPending && runMutation.variables === r.name}
+            onClick={() => runMutation.mutate(r.name)}
+          >
+            试跑
+          </Button>
+          <Button
+            size="small"
+            type="link"
+            icon={<EditOutlined />}
+            className="!px-1"
+            onClick={() => void openEdit(r)}
+          >
+            编辑
+          </Button>
+          {r.source !== "config" && (
+            <Popconfirm
+              title={
+                r.source === "override"
+                  ? `清除「${r.name}」的本地覆盖并恢复为主配置版本？`
+                  : `确认删除本地脚本「${r.name}」？`
+              }
+              onConfirm={() => deleteMutation.mutate(r.name)}
+            >
+              <Button size="small" type="link" danger icon={<DeleteOutlined />} className="!px-1">
+                {r.source === "override" ? "重置" : "删除"}
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ),
+    },
+  ]
+
+  const currentWifi = wifiQuery.data?.current
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Typography.Title level={4} className="!mb-0">
+          动态脚本（QuickJS）
+        </Typography.Title>
+        <Space size={8}>
+          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+            新建脚本
+          </Button>
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={scriptsQuery.isFetching || wifiQuery.isFetching}
+            onClick={() => {
+              void scriptsQuery.refetch()
+              void wifiQuery.refetch()
+            }}
+          >
+            刷新
+          </Button>
+        </Space>
+      </div>
+
+      <Card size="small">
+        <Space wrap size={12} className="text-xs">
+          <Space size={6}>
+            <WifiOutlined />
+            <Typography.Text strong>当前 WiFi 监听器状态：</Typography.Text>
+          </Space>
+          {currentWifi ? (
+            <>
+              <Tag color={currentWifi.validated ? "success" : "warning"} className="!m-0">
+                {currentWifi.validated ? "已验证 (VALIDATED)" : "未验证"}
+              </Tag>
+              {currentWifi.captivePortal && (
+                <Tag color="error" className="!m-0">
+                  CAPTIVE_PORTAL
+                </Tag>
+              )}
+              <span>SSID: {currentWifi.ssid ?? "unknown"}</span>
+              <span>BSSID: {currentWifi.bssid ?? "-"}</span>
+              <span>IP: {currentWifi.ip ?? "-"}</span>
+            </>
+          ) : (
+            <Typography.Text type="secondary">当前无活跃 WiFi 连接</Typography.Text>
+          )}
+        </Space>
+      </Card>
+
+      {scriptsQuery.isError && (
+        <Alert
+          type="error"
+          showIcon
+          message="加载脚本列表失败"
+          description={scriptsQuery.error instanceof Error ? scriptsQuery.error.message : "请求失败"}
+        />
+      )}
+
+      <Card size="small" title={`已注册脚本 (${items.length})`}>
+        <Table
+          size="small"
+          rowKey="name"
+          loading={scriptsQuery.isPending}
+          dataSource={items}
+          columns={columns}
+          pagination={false}
+          scroll={{ x: 860 }}
+          locale={{ emptyText: "尚未配置或保存任何动态脚本" }}
+        />
+      </Card>
+
+      {lastRun && (
+        <Card
+          size="small"
+          title={
+            <Space size={8}>
+              <span>最近一次试跑：{lastRun.name}</span>
+              <Tag color={lastRun.result.scriptOk ? "success" : "error"} className="!m-0">
+                {lastRun.result.scriptOk ? "成功" : "失败"}
+              </Tag>
+              <Typography.Text type="secondary" className="text-xs">
+                {lastRun.result.durationMs} ms
+              </Typography.Text>
+            </Space>
+          }
+          extra={
+            <Button size="small" type="link" onClick={() => setLastRun(null)}>
+              关闭
+            </Button>
+          }
+        >
+          <div className="space-y-2 text-xs">
+            {lastRun.result.error && (
+              <Alert type="error" showIcon message={lastRun.result.error} />
+            )}
+            {lastRun.result.output != null && (
+              <pre className="mono m-0 max-h-40 overflow-auto rounded bg-black/[0.03] p-2 dark:bg-white/[0.04]">
+                {lastRun.result.output}
+              </pre>
+            )}
+            {lastRun.result.logs.length > 0 && (
+              <pre className="mono m-0 max-h-40 overflow-auto rounded bg-black/[0.03] p-2 dark:bg-white/[0.04]">
+                {lastRun.result.logs.join("\n")}
+              </pre>
+            )}
+          </div>
+        </Card>
+      )}
+
+      <ScriptLogsCard scriptNames={items.map((i) => i.name)} />
+
+      <ScriptEditorDrawer
+        open={drawerOpen}
+        mode={drawerMode}
+        loadingDetail={detailLoading}
+        detail={editingDetail}
+        detailError={detailError}
+        onClose={() => setDrawerOpen(false)}
+        onSaved={() => {
+          setDrawerOpen(false)
+          void scriptsQuery.refetch()
+        }}
+      />
+    </div>
+  )
+}
