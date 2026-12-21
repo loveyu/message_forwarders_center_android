@@ -2,10 +2,12 @@ package info.loveyu.mfca.script
 
 import info.loveyu.mfca.config.ConfigLoader
 import info.loveyu.mfca.config.models.Duration
+import info.loveyu.mfca.config.models.NetworkGroupConfig
 import info.loveyu.mfca.config.models.ScriptItemConfig
+import info.loveyu.mfca.util.network.NetworkConditionChecker
+import info.loveyu.mfca.util.network.WifiEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +69,11 @@ class ScriptEngineTest {
                 events:
                   - wifi_captive_portal
                   - wifi_available
+                wifiGroups:
+                  - office
+                ssids:
+                  - wsw-download
+                  - "~OP-.*"
                 captivePortalOnly: true
                 timeout: 15s
                 config:
@@ -86,6 +93,8 @@ class ScriptEngineTest {
         assertTrue(item.enabled)
         assertTrue(item.captivePortalOnly)
         assertEquals(listOf("wifi_captive_portal", "wifi_available"), item.events)
+        assertEquals(listOf("office"), item.wifiGroups)
+        assertEquals(listOf("wsw-download", "~OP-.*"), item.ssids)
         assertEquals(15_000L, item.timeout.millis)
 
         val configJson = ScriptRuntime.encodeMapToJson(item.config)
@@ -119,13 +128,14 @@ class ScriptEngineTest {
     }
 
     @Test
-    fun resolvesEffectiveSummaryAllowsClearingSsidAndOverridingTimeout() {
+    fun resolvesEffectiveSummaryAllowsClearingWifiFilterAndOverridingTimeout() {
         val cfg =
             ScriptItemConfig(
                 name = "portal",
                 enabled = true,
                 events = listOf("wifi_captive_portal"),
-                ssid = "wsw-download",
+                ssids = listOf("wsw-download", "~OP-.*"),
+                wifiGroups = listOf("office"),
                 captivePortalOnly = true,
                 timeout = Duration("15s"),
                 config = mapOf("host" to "1.1.1.3"),
@@ -135,28 +145,92 @@ class ScriptEngineTest {
         // 仅主配置托管
         val fromConfig = ScriptRuntime.resolveEffectiveSummary("portal", cfg, null, null)!!
         assertEquals("config", fromConfig.source)
-        assertEquals("wsw-download", fromConfig.ssid)
+        assertEquals(listOf("wsw-download", "~OP-.*"), fromConfig.ssids)
+        assertEquals(listOf("office"), fromConfig.wifiGroups)
         assertEquals(15_000L, fromConfig.timeoutMs)
         assertTrue(fromConfig.hasConfig)
         assertEquals("const a = 1;".toByteArray(Charsets.UTF_8).size.toLong(), fromConfig.sizeBytes)
 
-        // 本地覆盖显式清空 ssid（localRule.ssid == null）时，不得回落到主配置 ssid，且可覆盖 timeoutMs
+        // 本地覆盖显式清空 ssids/wifiGroups 时，不得回落到主配置，且可覆盖 timeoutMs
         val clearedLocalRule =
             ScriptRule(
                 name = "portal",
                 enabled = true,
                 events = listOf("wifi_available"),
-                ssid = null,
+                ssids = emptyList(),
+                wifiGroups = emptyList(),
                 captivePortalOnly = false,
                 timeoutMs = 25_000L,
             )
         val overridden = ScriptRuntime.resolveEffectiveSummary("portal", cfg, 128L, clearedLocalRule)!!
         assertEquals("override", overridden.source)
-        assertNull(overridden.ssid)
+        assertTrue(overridden.ssids.isEmpty())
+        assertTrue(overridden.wifiGroups.isEmpty())
         assertEquals(25_000L, overridden.timeoutMs)
         assertEquals(128L, overridden.sizeBytes)
         assertEquals(listOf("wifi_available"), overridden.events)
         assertFalse(overridden.captivePortalOnly)
+    }
+
+    @Test
+    fun matchesWifiEventByWifiGroupAndMultiSsidRegex() {
+        val prevGroups = NetworkConditionChecker.getNetworkGroups()
+        try {
+            NetworkConditionChecker.setNetworkGroups(
+                mapOf(
+                    "office" to
+                        NetworkGroupConfig(
+                            ssid = listOf("wsw-download", "~OP-.*"),
+                            bssid = listOf("aa:bb:cc:dd:ee:01"),
+                        ),
+                ),
+            )
+
+            val summary =
+                EffectiveScriptSummary(
+                    name = "wsw_portal_auth",
+                    source = "local",
+                    enabled = true,
+                    events = listOf("wifi_captive_portal", "wifi_available"),
+                    ssids = listOf("Guest-Lab", "~Test-\\d+"),
+                    wifiGroups = listOf("office"),
+                    captivePortalOnly = true,
+                    timeoutMs = 15_000L,
+                    hasConfig = false,
+                    sizeBytes = 100L,
+                )
+
+            fun mkEvent(
+                ssid: String?,
+                bssid: String? = null,
+                portal: Boolean = true,
+                type: String = "wifi_captive_portal",
+            ) = WifiEvent(
+                event = type,
+                ssid = ssid,
+                bssid = bssid,
+                ip = "10.4.117.50",
+                validated = false,
+                captivePortal = portal,
+                networkHandle = 1L,
+            )
+
+            // 命中 wifiGroup 内精确 SSID
+            assertTrue(ScriptRuntime.matchesWifiEvent(summary, mkEvent("wsw-download")))
+            // 命中 wifiGroup 内正则 SSID
+            assertTrue(ScriptRuntime.matchesWifiEvent(summary, mkEvent("OP-Office-5G")))
+            // SSID 改名但命中 wifiGroup 内 BSSID（忽略大小写）
+            assertTrue(ScriptRuntime.matchesWifiEvent(summary, mkEvent("Renamed-AP", bssid = "AA:BB:CC:DD:EE:01")))
+            // 命中规则自身多 SSID / 正则（并集）
+            assertTrue(ScriptRuntime.matchesWifiEvent(summary, mkEvent("Guest-Lab")))
+            assertTrue(ScriptRuntime.matchesWifiEvent(summary, mkEvent("Test-42")))
+            // 家庭 WiFi 不命中
+            assertFalse(ScriptRuntime.matchesWifiEvent(summary, mkEvent("Home-WiFi", bssid = "11:22:33:44:55:66")))
+            // 非 Captive Portal 不命中
+            assertFalse(ScriptRuntime.matchesWifiEvent(summary, mkEvent("wsw-download", portal = false)))
+        } finally {
+            NetworkConditionChecker.setNetworkGroups(prevGroups)
+        }
     }
 
     @Test

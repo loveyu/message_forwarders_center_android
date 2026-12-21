@@ -179,9 +179,12 @@ internal object NetworkConditionChecker {
      * 直接传递原始列表，避免含逗号的 SSID 或正则量词（如 {1,3}）被 split 截断。
      */
     private fun checkWifiGroup(snapshot: NetworkChecker.NetworkSnapshot, groupNames: String): Boolean {
-        if (snapshot.networkType != "wifi") return false
         val names = groupNames.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        if (names.isEmpty()) return false
+        return matchesWifiGroupNames(snapshot, names)
+    }
+
+    private fun matchesWifiGroupNames(snapshot: NetworkChecker.NetworkSnapshot, names: List<String>): Boolean {
+        if (snapshot.networkType != "wifi" || names.isEmpty()) return false
         return names.any { name ->
             val group = networkGroups[name]
             if (group == null) {
@@ -194,5 +197,23 @@ internal object NetworkConditionChecker {
                 group.bssid.isNotEmpty() && matchesBssidPatterns(snapshot, group.bssid)
             ssidMatched || bssidMatched
         }
+    }
+
+    /**
+     * 校验单次 WiFi 事件（直接传入 ssid/bssid）是否命中限定的 wifiGroups 或 ssids。
+     * - 两者均为空时表示不限制，直接返回 true；
+     * - 同时配置 wifiGroups 与 ssids 时取并集（命中任一即通过）；
+     * - ssids 支持精确匹配与 `~正则` 前缀，wifiGroups 复用顶层 networkGroups（匹配组内 ssid 或 bssid）。
+     */
+    internal fun matchesWifiFilter(
+        ssid: String?,
+        bssid: String?,
+        wifiGroups: List<String>,
+        ssids: List<String>,
+    ): Boolean {
+        if (wifiGroups.isEmpty() && ssids.isEmpty()) return true
+        val snapshot = NetworkChecker.NetworkSnapshot("wifi", ssid, bssid, null)
+        if (wifiGroups.isNotEmpty() && matchesWifiGroupNames(snapshot, wifiGroups)) return true
+        return ssids.isNotEmpty() && matchesSsidPatterns(snapshot, ssids)
     }
 }

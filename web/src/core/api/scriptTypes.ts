@@ -3,6 +3,8 @@ export interface ScriptRuleItem {
   enabled: boolean
   events: string[]
   ssid?: string
+  ssids?: string[]
+  wifiGroups?: string[]
   captivePortalOnly: boolean
   timeoutMs?: number
 }
@@ -13,6 +15,8 @@ export interface ScriptSummaryItem {
   enabled: boolean
   events: string[]
   ssid?: string
+  ssids?: string[]
+  wifiGroups?: string[]
   captivePortalOnly: boolean
   timeoutMs: number
   hasConfig: boolean
@@ -23,6 +27,7 @@ export interface ScriptsListData {
   scripts: string[]
   rules: ScriptRuleItem[]
   items?: ScriptSummaryItem[]
+  networkGroups?: string[]
 }
 
 export interface ScriptDetailData {

@@ -21,6 +21,21 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
+      // Tailwind v4 的 space-y-*/space-x-* 编译为 :where(...) 的 margin-block-end，易被子元素 margin:0 / !mb-0 覆盖导致间距丢失
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: 'JSXAttribute[name.name="className"] Literal[value=/\\bspace-[xy]-/]',
+          message:
+            "禁止使用 Tailwind space-y-*/space-x-*，请改用 flex flex-col gap-* 或 flex gap-*（避免与子元素 margin 冲突导致间距丢失）。",
+        },
+        {
+          selector:
+            'JSXAttribute[name.name="className"] TemplateElement[value.raw=/\\bspace-[xy]-/]',
+          message:
+            "禁止使用 Tailwind space-y-*/space-x-*，请改用 flex flex-col gap-* 或 flex gap-*（避免与子元素 margin 冲突导致间距丢失）。",
+        },
+      ],
     },
   },
   {

@@ -99,14 +99,17 @@ export default function ScriptsPage() {
     const names = Array.from(new Set([...data.scripts, ...data.rules.map((r) => r.name)])).sort()
     return names.map((name) => {
       const r = ruleMap.get(name)
+      const ssids = r?.ssids ?? (r?.ssid ? r.ssid.split(",").map((s) => s.trim()).filter(Boolean) : [])
       return {
         name,
         source: "local",
         enabled: r?.enabled ?? true,
         events: r?.events ?? [],
         ssid: r?.ssid,
+        ssids,
+        wifiGroups: r?.wifiGroups ?? [],
         captivePortalOnly: r?.captivePortalOnly ?? false,
-        timeoutMs: 10_000,
+        timeoutMs: r?.timeoutMs ?? 10_000,
         hasConfig: false,
         sizeBytes: 0,
       }
@@ -138,7 +141,10 @@ export default function ScriptsPage() {
         enabled: fallbackItem?.enabled ?? true,
         events: fallbackItem?.events ?? [],
         ssid: fallbackItem?.ssid,
+        ssids: fallbackItem?.ssids ?? [],
+        wifiGroups: fallbackItem?.wifiGroups ?? [],
         captivePortalOnly: fallbackItem?.captivePortalOnly ?? false,
+        timeoutMs: fallbackItem?.timeoutMs,
       },
     }
   }, [editName, detailQuery.data, items])
@@ -234,29 +240,38 @@ export default function ScriptsPage() {
     {
       title: "触发条件",
       key: "condition",
-      width: 200,
-      render: (_, r) => (
-        <Space size={4} wrap>
-          {r.captivePortalOnly && (
-            <Tag color="orange" className="!m-0">
-              仅 Captive Portal
-            </Tag>
-          )}
-          {r.ssid && (
-            <Tag color="purple" className="!m-0">
-              SSID: {r.ssid}
-            </Tag>
-          )}
-          {r.hasConfig && (
-            <Tag color="geekblue" className="!m-0">
-              含 config
-            </Tag>
-          )}
-          {!r.captivePortalOnly && !r.ssid && !r.hasConfig && (
-            <Typography.Text type="secondary">-</Typography.Text>
-          )}
-        </Space>
-      ),
+      width: 240,
+      render: (_, r) => {
+        const groups = r.wifiGroups ?? []
+        const ssids =
+          r.ssids ?? (r.ssid ? r.ssid.split(",").map((s) => s.trim()).filter(Boolean) : [])
+        const empty = !r.captivePortalOnly && groups.length === 0 && ssids.length === 0 && !r.hasConfig
+        return (
+          <Space size={4} wrap>
+            {r.captivePortalOnly && (
+              <Tag color="orange" className="!m-0">
+                仅 Captive Portal
+              </Tag>
+            )}
+            {groups.map((g) => (
+              <Tag key={`g:${g}`} color="cyan" className="!m-0">
+                分组: {g}
+              </Tag>
+            ))}
+            {ssids.map((s) => (
+              <Tag key={`s:${s}`} color="purple" className="!m-0">
+                SSID: {s}
+              </Tag>
+            ))}
+            {r.hasConfig && (
+              <Tag color="geekblue" className="!m-0">
+                含 config
+              </Tag>
+            )}
+            {empty && <Typography.Text type="secondary">-</Typography.Text>}
+          </Space>
+        )
+      },
     },
     {
       title: "大小 / 超时",
@@ -433,6 +448,7 @@ export default function ScriptsPage() {
         detailLoaded={Boolean(editName) && Boolean(detailQuery.data)}
         detail={editingDetail}
         detailError={detailError}
+        availableNetworkGroups={scriptsQuery.data?.networkGroups ?? []}
         onClose={() => updateDrawerParams({})}
         onSaved={(savedName) => {
           updateDrawerParams({})

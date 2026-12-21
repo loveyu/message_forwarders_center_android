@@ -587,7 +587,9 @@ internal fun parseScripts(raw: Any?): List<ScriptItemConfig> {
         }
         val content = map["content"] as? String ?: ""
         val events = parseStringListFlexible(map["events"])
-        val ssid = (map["ssid"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val ssids = (parseStringListFlexible(map["ssids"]) + parseStringListFlexible(map["ssid"])).distinct()
+        val wifiGroups =
+            (parseStringListFlexible(map["wifiGroups"]) + parseStringListFlexible(map["wifiGroup"])).distinct()
         val timeout = Duration(map["timeout"] as? String ?: "10s")
         val rawConfig = map["config"] as? Map<*, *>
         val configMap =
@@ -603,7 +605,8 @@ internal fun parseScripts(raw: Any?): List<ScriptItemConfig> {
             name = name,
             enabled = map["enabled"] as? Boolean ?: true,
             events = events,
-            ssid = ssid,
+            ssids = ssids,
+            wifiGroups = wifiGroups,
             captivePortalOnly = map["captivePortalOnly"] as? Boolean ?: false,
             timeout = timeout,
             config = configMap,

@@ -7,6 +7,7 @@ import info.loveyu.mfca.script.ScriptRule
 import info.loveyu.mfca.script.ScriptRuntime
 import info.loveyu.mfca.ui.popup.PopupManager
 import info.loveyu.mfca.ui.popup.PopupRequest
+import info.loveyu.mfca.util.network.NetworkConditionChecker
 import info.loveyu.mfca.util.network.WifiEventMonitor
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,7 +46,9 @@ internal class DebugApiScriptHandlers(
                             put("name", item.name)
                             put("enabled", item.enabled)
                             put("events", JSONArray(item.events))
-                            if (item.ssid != null) put("ssid", item.ssid)
+                            put("ssids", JSONArray(item.ssids))
+                            put("wifiGroups", JSONArray(item.wifiGroups))
+                            if (item.ssids.isNotEmpty()) put("ssid", item.ssids.joinToString(","))
                             put("captivePortalOnly", item.captivePortalOnly)
                             put("timeoutMs", item.timeoutMs)
                         },
@@ -65,7 +68,9 @@ internal class DebugApiScriptHandlers(
                     put("name", item.name)
                     put("enabled", item.enabled)
                     put("events", JSONArray(item.events))
-                    if (item.ssid != null) put("ssid", item.ssid)
+                    put("ssids", JSONArray(item.ssids))
+                    put("wifiGroups", JSONArray(item.wifiGroups))
+                    if (item.ssids.isNotEmpty()) put("ssid", item.ssids.joinToString(","))
                     put("captivePortalOnly", item.captivePortalOnly)
                     put("timeoutMs", item.timeoutMs)
                 },
@@ -76,7 +81,9 @@ internal class DebugApiScriptHandlers(
                     put("source", item.source)
                     put("enabled", item.enabled)
                     put("events", JSONArray(item.events))
-                    if (item.ssid != null) put("ssid", item.ssid)
+                    put("ssids", JSONArray(item.ssids))
+                    put("wifiGroups", JSONArray(item.wifiGroups))
+                    if (item.ssids.isNotEmpty()) put("ssid", item.ssids.joinToString(","))
                     put("captivePortalOnly", item.captivePortalOnly)
                     put("timeoutMs", item.timeoutMs)
                     put("hasConfig", item.hasConfig)
@@ -89,6 +96,7 @@ internal class DebugApiScriptHandlers(
                 put("scripts", scriptsArr)
                 put("rules", rulesArr)
                 put("items", itemsArr)
+                put("networkGroups", JSONArray(NetworkConditionChecker.getNetworkGroups().keys.sorted()))
             },
         )
     }
@@ -101,19 +109,26 @@ internal class DebugApiScriptHandlers(
             runtime.registry.saveScript(name, content)
 
             obj.optJSONObject("rule")?.let { rObj ->
-                val eventsArr = rObj.optJSONArray("events")
-                val events =
-                    if (eventsArr != null) {
-                        (0 until eventsArr.length()).map { eventsArr.getString(it) }
+                val events = parseJsonStringList(rObj.optJSONArray("events"))
+                val ssids =
+                    if (rObj.has("ssids")) {
+                        parseJsonStringList(rObj.optJSONArray("ssids"))
                     } else {
-                        emptyList()
-                    }
+                        rObj.optString("ssid", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    }.distinct()
+                val wifiGroups =
+                    if (rObj.has("wifiGroups")) {
+                        parseJsonStringList(rObj.optJSONArray("wifiGroups"))
+                    } else {
+                        rObj.optString("wifiGroup", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    }.distinct()
                 runtime.registry.upsertRule(
                     ScriptRule(
                         name = name,
                         enabled = rObj.optBoolean("enabled", true),
                         events = events,
-                        ssid = rObj.optString("ssid", "").takeIf { it.isNotBlank() },
+                        ssids = ssids,
+                        wifiGroups = wifiGroups,
                         captivePortalOnly = rObj.optBoolean("captivePortalOnly", false),
                         timeoutMs =
                             rObj
@@ -247,5 +262,15 @@ internal class DebugApiScriptHandlers(
                 put("lastEvent", last?.toJsonObject() ?: JSONObject.NULL)
             },
         )
+    }
+
+    private fun parseJsonStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "").trim()
+                if (item.isNotEmpty()) add(item)
+            }
+        }
     }
 }

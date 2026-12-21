@@ -1,6 +1,7 @@
 package info.loveyu.mfca.script
 
 import android.content.Context
+import info.loveyu.mfca.util.network.NetworkConditionChecker
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -72,19 +73,24 @@ internal class ScriptRegistry(
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
-                    val eventsArr = obj.optJSONArray("events")
-                    val events =
-                        if (eventsArr != null) {
-                            (0 until eventsArr.length()).map { eventsArr.getString(it) }
-                        } else {
-                            emptyList()
-                        }
+                    val events = parseJsonStringList(obj.optJSONArray("events"))
+                    val ssids =
+                        (
+                            parseJsonStringList(obj.optJSONArray("ssids")) +
+                                splitLegacyCsv(obj.optString("ssid", ""))
+                        ).distinct()
+                    val wifiGroups =
+                        (
+                            parseJsonStringList(obj.optJSONArray("wifiGroups")) +
+                                splitLegacyCsv(obj.optString("wifiGroup", ""))
+                        ).distinct()
                     add(
                         ScriptRule(
                             name = obj.getString("name"),
                             enabled = obj.optBoolean("enabled", true),
                             events = events,
-                            ssid = obj.optString("ssid", "").takeIf { it.isNotBlank() },
+                            ssids = ssids,
+                            wifiGroups = wifiGroups,
                             captivePortalOnly = obj.optBoolean("captivePortalOnly", false),
                             timeoutMs = obj.optLong("timeoutMs", 0L).takeIf { it > 0L },
                         ),
@@ -109,14 +115,14 @@ internal class ScriptRegistry(
     fun matchRules(
         eventType: String,
         ssid: String?,
+        bssid: String? = null,
         captivePortal: Boolean,
     ): List<ScriptRule> =
         loadRules().filter { rule ->
             if (!rule.enabled) return@filter false
             if (rule.events.isNotEmpty() && eventType !in rule.events) return@filter false
             if (rule.captivePortalOnly && !captivePortal) return@filter false
-            if (rule.ssid != null && rule.ssid != ssid) return@filter false
-            true
+            NetworkConditionChecker.matchesWifiFilter(ssid, bssid, rule.wifiGroups, rule.ssids)
         }
 
     // ── Helpers ──
@@ -129,7 +135,8 @@ internal class ScriptRegistry(
                     put("name", rule.name)
                     put("enabled", rule.enabled)
                     put("events", JSONArray(rule.events))
-                    if (rule.ssid != null) put("ssid", rule.ssid)
+                    if (rule.ssids.isNotEmpty()) put("ssids", JSONArray(rule.ssids))
+                    if (rule.wifiGroups.isNotEmpty()) put("wifiGroups", JSONArray(rule.wifiGroups))
                     put("captivePortalOnly", rule.captivePortalOnly)
                     if (rule.timeoutMs != null && rule.timeoutMs > 0L) put("timeoutMs", rule.timeoutMs)
                 },
@@ -137,6 +144,19 @@ internal class ScriptRegistry(
         }
         writeAtomic(rulesFile, arr.toString(2))
     }
+
+    private fun parseJsonStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "").trim()
+                if (item.isNotEmpty()) add(item)
+            }
+        }
+    }
+
+    private fun splitLegacyCsv(raw: String): List<String> =
+        raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
     private fun writeAtomic(
         target: File,

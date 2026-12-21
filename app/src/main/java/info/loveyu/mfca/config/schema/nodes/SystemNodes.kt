@@ -161,7 +161,13 @@ object ScriptsNode {
                 description = "触发事件列表（如 wifi_captive_portal、wifi_available、wifi_validated、wifi_bssid_changed、wifi_lost；留空匹配全部）"
             }
             string("ssid") {
-                description = "可选：限定触发 WiFi SSID（留空不限）"
+                description = "可选（兼容旧写法）：单个或逗号分隔的 WiFi SSID，推荐改用 ssids 或 wifiGroups"
+            }
+            stringList("ssids") {
+                description = "可选：限定触发的 WiFi SSID 列表（支持精确匹配与 ~正则 前缀，留空不限）"
+            }
+            stringList("wifiGroups") {
+                description = "可选：引用顶层 networkGroups 分组名列表（命中组内任一 ssid 或 bssid 即触发；与 ssids 同时配置时取并集）"
             }
             boolean("captivePortalOnly") {
                 description = "是否仅在 Captive Portal 状态触发"

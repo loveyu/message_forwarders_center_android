@@ -47,6 +47,7 @@ interface ScriptEditorDrawerProps {
   detailLoaded: boolean
   detail: ScriptDetailData | null
   detailError: string | null
+  availableNetworkGroups: string[]
   onClose: () => void
   onSaved: (name: string) => void
 }
@@ -59,6 +60,7 @@ export function ScriptEditorDrawer({
   detailLoaded,
   detail,
   detailError,
+  availableNetworkGroups,
   onClose,
   onSaved,
 }: ScriptEditorDrawerProps) {
@@ -68,7 +70,8 @@ export function ScriptEditorDrawer({
   const [content, setContent] = useState(DEFAULT_TEMPLATE)
   const [enabled, setEnabled] = useState(true)
   const [events, setEvents] = useState<string[]>(["wifi_captive_portal"])
-  const [ssid, setSsid] = useState("")
+  const [wifiGroups, setWifiGroups] = useState<string[]>([])
+  const [ssids, setSsids] = useState<string[]>([])
   const [captivePortalOnly, setCaptivePortalOnly] = useState(true)
   const [timeoutMs, setTimeoutMs] = useState(15_000)
   const [runResult, setRunResult] = useState<ScriptRunData | null>(null)
@@ -98,7 +101,8 @@ export function ScriptEditorDrawer({
       setContent(DEFAULT_TEMPLATE)
       setEnabled(true)
       setEvents(["wifi_captive_portal"])
-      setSsid("")
+      setWifiGroups([])
+      setSsids([])
       setCaptivePortalOnly(true)
       setTimeoutMs(15_000)
     } else if (detail) {
@@ -106,9 +110,13 @@ export function ScriptEditorDrawer({
       setContent(detail.content)
       setEnabled(detail.rule.enabled)
       setEvents(detail.rule.events)
-      setSsid(detail.rule.ssid ?? "")
+      setWifiGroups(detail.rule.wifiGroups ?? [])
+      setSsids(
+        detail.rule.ssids ??
+          (detail.rule.ssid ? detail.rule.ssid.split(",").map((s) => s.trim()).filter(Boolean) : []),
+      )
       setCaptivePortalOnly(detail.rule.captivePortalOnly)
-      setTimeoutMs(detail.timeoutMs || 15_000)
+      setTimeoutMs(detail.rule.timeoutMs ?? (detail.timeoutMs || 15_000))
     }
   }, [open, mode, detail, detailLoaded])
 
@@ -168,18 +176,25 @@ export function ScriptEditorDrawer({
   })
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      debugApi.saveScript({
+    mutationFn: () => {
+      const normalizedGroups = Array.from(
+        new Set(wifiGroups.map((g) => g.trim()).filter(Boolean)),
+      )
+      const normalizedSsids = Array.from(new Set(ssids.map((s) => s.trim()).filter(Boolean)))
+      return debugApi.saveScript({
         name: name.trim(),
         content,
         rule: {
           enabled,
           events,
-          ssid: ssid.trim() || undefined,
+          wifiGroups: normalizedGroups,
+          ssids: normalizedSsids,
+          ssid: normalizedSsids.length > 0 ? normalizedSsids.join(",") : undefined,
           captivePortalOnly,
           timeoutMs,
         },
-      }),
+      })
+    },
     onSuccess: (res) => {
       message.success(`脚本「${res.name}」已保存到手机`)
       onSaved(res.name)
@@ -330,7 +345,7 @@ export function ScriptEditorDrawer({
         )}
 
         <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-12">
-          <div className="sm:col-span-3">
+          <div className="sm:col-span-4">
             <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
               脚本名称
             </Typography.Text>
@@ -342,18 +357,7 @@ export function ScriptEditorDrawer({
               onChange={(e) => setName(e.target.value)}
             />
           </div>
-          <div className="sm:col-span-3">
-            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
-              限定 SSID（留空不限）
-            </Typography.Text>
-            <Input
-              size="small"
-              placeholder="留空不限"
-              value={ssid}
-              onChange={(e) => setSsid(e.target.value)}
-            />
-          </div>
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-6">
             <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
               触发事件
             </Typography.Text>
@@ -381,6 +385,39 @@ export function ScriptEditorDrawer({
               value={timeoutMs}
               onChange={(v) => setTimeoutMs(Number(v) || 15_000)}
               className="!w-full"
+            />
+          </div>
+          <div className="sm:col-span-5">
+            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
+              限定 WiFi 分组（复用 networkGroups）
+            </Typography.Text>
+            <Select
+              size="small"
+              mode="tags"
+              maxTagCount="responsive"
+              allowClear
+              tokenSeparators={[","]}
+              className="w-full"
+              options={availableNetworkGroups.map((g) => ({ label: g, value: g }))}
+              value={wifiGroups}
+              onChange={setWifiGroups}
+              placeholder="如 office（留空不限）"
+            />
+          </div>
+          <div className="sm:col-span-7">
+            <Typography.Text type="secondary" className="mb-0.5 block text-[11px]">
+              限定 SSID / 正则（多值，支持 ~正则）
+            </Typography.Text>
+            <Select
+              size="small"
+              mode="tags"
+              maxTagCount="responsive"
+              allowClear
+              tokenSeparators={[","]}
+              className="w-full"
+              value={ssids}
+              onChange={setSsids}
+              placeholder="留空不限；例：wsw-download, ~OP-.*"
             />
           </div>
         </div>

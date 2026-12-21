@@ -3,6 +3,7 @@ package info.loveyu.mfca.script
 import android.content.Context
 import info.loveyu.mfca.config.models.ScriptItemConfig
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.network.NetworkConditionChecker
 import info.loveyu.mfca.util.network.WifiEvent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,11 +92,7 @@ internal class ScriptRuntime private constructor(
             // 先按元数据过滤，仅对命中的脚本按需读取源码
             val matchedSummaries =
                 listEffectiveScriptSummaries().filter { summary ->
-                    if (!summary.enabled) return@filter false
-                    if (summary.events.isNotEmpty() && event.event !in summary.events) return@filter false
-                    if (summary.captivePortalOnly && !event.captivePortal) return@filter false
-                    if (summary.ssid != null && summary.ssid != event.ssid) return@filter false
-                    true
+                    matchesWifiEvent(summary, event)
                 }
             if (matchedSummaries.isEmpty()) return@submit
 
@@ -160,7 +157,8 @@ internal class ScriptRuntime private constructor(
             source = summary.source,
             enabled = summary.enabled,
             events = summary.events,
-            ssid = summary.ssid,
+            ssids = summary.ssids,
+            wifiGroups = summary.wifiGroups,
             captivePortalOnly = summary.captivePortalOnly,
             timeoutMs = summary.timeoutMs,
             configJson = configJson,
@@ -179,8 +177,24 @@ internal class ScriptRuntime private constructor(
                 instance ?: ScriptRuntime(context).also { instance = it }
             }
 
+        /** 判断单条脚本摘要规则是否匹配给定 WiFi 事件（支持 wifiGroups 与多 SSID/正则）。 */
+        internal fun matchesWifiEvent(
+            summary: EffectiveScriptSummary,
+            event: WifiEvent,
+        ): Boolean {
+            if (!summary.enabled) return false
+            if (summary.events.isNotEmpty() && event.event !in summary.events) return false
+            if (summary.captivePortalOnly && !event.captivePortal) return false
+            return NetworkConditionChecker.matchesWifiFilter(
+                ssid = event.ssid,
+                bssid = event.bssid,
+                wifiGroups = summary.wifiGroups,
+                ssids = summary.ssids,
+            )
+        }
+
         /**
-         * 合并主配置与本地覆盖规则元数据；当存在 [localRule] 时显式采纳其 `ssid`（允许清空回退为不限）。
+         * 合并主配置与本地覆盖规则元数据；当存在 [localRule] 时显式采纳其 `ssids` / `wifiGroups`（允许清空回退为不限）。
          */
         internal fun resolveEffectiveSummary(
             name: String,
@@ -208,7 +222,8 @@ internal class ScriptRuntime private constructor(
                 source = source,
                 enabled = localRule?.enabled ?: cfg?.enabled ?: true,
                 events = localRule?.events ?: cfg?.events.orEmpty(),
-                ssid = if (localRule != null) localRule.ssid else cfg?.ssid,
+                ssids = if (localRule != null) localRule.ssids else cfg?.ssids.orEmpty(),
+                wifiGroups = if (localRule != null) localRule.wifiGroups else cfg?.wifiGroups.orEmpty(),
                 captivePortalOnly = localRule?.captivePortalOnly ?: cfg?.captivePortalOnly ?: false,
                 timeoutMs = timeoutMs,
                 hasConfig = cfg?.config?.isNotEmpty() == true,

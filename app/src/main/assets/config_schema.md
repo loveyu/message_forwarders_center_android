@@ -1168,7 +1168,9 @@ QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 confi
 | `name` | string | ✓ |  | 脚本唯一名称（仅允许字母、数字、下划线、短横线） |
 | `enabled` | boolean |  | `true` | 是否启用该脚本自动触发 |
 | `events` | list[string] |  |  | 触发事件列表（如 wifi_captive_portal、wifi_available、wifi_validated、wifi_bssid_changed、wifi_lost；留空匹配全部） |
-| `ssid` | string |  |  | 可选：限定触发 WiFi SSID（留空不限） |
+| `ssid` | string |  |  | 可选（兼容旧写法）：单个或逗号分隔的 WiFi SSID，推荐改用 ssids 或 wifiGroups |
+| `ssids` | list[string] |  |  | 可选：限定触发的 WiFi SSID 列表（支持精确匹配与 ~正则 前缀，留空不限） |
+| `wifiGroups` | list[string] |  |  | 可选：引用顶层 networkGroups 分组名列表（命中组内任一 ssid 或 bssid 即触发；与 ssids 同时配置时取并集） |
 | `captivePortalOnly` | boolean |  | `false` | 是否仅在 Captive Portal 状态触发 |
 | `timeout` | duration |  | `10s` | 单次脚本执行超时时间（默认 10s，最大 60s） |
 | `config` | object |  |  | 可选：注入为 JS 全局变量 config 的任意配置对象（如 portalHost、username、password） |
