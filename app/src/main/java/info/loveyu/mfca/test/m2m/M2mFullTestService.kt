@@ -171,14 +171,22 @@ class M2mFullTestService : VpnService() {
 
     private fun stopVpn() {
         isRunning = false
-        M2mPluginCore.socketProtector = null
-        M2mBridgeProcessManager.stop()
-        closeTun()
-        M2mProcessManager.stop()
+        val tunToClose = tunInterface
+        tunInterface = null
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {}
         stopSelf()
+        // 移出主线程执行 bridge/core 停机及本地连接清理，避免 ANR 与 NetworkOnMainThreadException
+        Thread({
+            M2mBridgeProcessManager.stop()
+            runCatching { tunToClose?.close() }
+            M2mProcessManager.stop()
+            M2mPluginCore.socketProtector = null
+        }, "m2m-full-test-stop").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun establishTun(includeSelf: Boolean): ParcelFileDescriptor? {

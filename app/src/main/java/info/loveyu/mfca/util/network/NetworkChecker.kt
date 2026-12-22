@@ -80,8 +80,7 @@ object NetworkChecker {
 
     private fun querySnapshot(context: Context): NetworkSnapshot {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork
-        val capabilities = network?.let { connectivityManager.getNetworkCapabilities(it) }
+        val (network, capabilities) = resolveEffectivePhysicalNetwork(connectivityManager)
 
         val networkType: String? = if (capabilities != null) {
             when {
@@ -128,6 +127,55 @@ object NetworkChecker {
         }
 
         return NetworkSnapshot(networkType, ssid, bssid, ipAddress)
+    }
+
+    /**
+     * 解析当前生效的物理网络：VPN 运行时某些机型 activeNetwork 仅暴露 TRANSPORT_VPN，
+     * 此时回落按 VALIDATED 优先从非 VPN 物理网络中选取，避免将正常上网状态误判为 unknown。
+     */
+    private fun resolveEffectivePhysicalNetwork(
+        cm: ConnectivityManager,
+    ): Pair<android.net.Network?, NetworkCapabilities?> {
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        if (
+            activeCaps != null &&
+                (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        ) {
+            return active to activeCaps
+        }
+        if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            return active to activeCaps
+        }
+        @Suppress("DEPRECATION")
+        val fallback =
+            cm.allNetworks
+                .mapNotNull { net ->
+                    val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                    if (
+                        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val rank =
+                        when {
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                            else -> 0
+                        }
+                    val validated = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
+                    Triple(net, caps, validated + rank * 2)
+                }
+                .maxByOrNull { it.third }
+        return if (fallback != null) {
+            fallback.first to fallback.second
+        } else {
+            active to activeCaps
+        }
     }
 
     fun getAllLocalIpv4Addresses(): List<String> {

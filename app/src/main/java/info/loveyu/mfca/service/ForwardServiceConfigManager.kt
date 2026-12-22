@@ -1,10 +1,13 @@
 package info.loveyu.mfca.service
 
+import android.content.Intent
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.ConfigLoader
 import info.loveyu.mfca.deadletter.DeadLetterHandler
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.link.LinkManager
+import info.loveyu.mfca.m2m.core.M2mManager
+import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.pipeline.core.RuleEngine
 import info.loveyu.mfca.queue.QueueManager
@@ -12,7 +15,6 @@ import info.loveyu.mfca.server.HttpServer
 import info.loveyu.mfca.server.MessageForwarder
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
-import info.loveyu.mfca.m2m.core.M2mManager
 import java.util.concurrent.ScheduledExecutorService
 
 internal class ForwardServiceConfigManager(
@@ -104,7 +106,7 @@ internal class ForwardServiceConfigManager(
             return "服务已停止"
         }
 
-        val applyGen = service.stopAll()
+        val applyGen = service.stopAll(preserveM2mRuntime = true)
         if (isSuperseded(applyGen)) {
             LogManager.logWarn("CONFIG", "Service superseded before initializing components, aborting config apply")
             return "服务已停止"
@@ -117,13 +119,27 @@ internal class ForwardServiceConfigManager(
             config.scripts,
             config.plugin.downloadProxy,
         )
-        M2mManager.initialize(
-            service,
-            config.inputs.m2m,
-            config.plugin.m2mCore,
-            config.plugin.downloadProxy,
-            config.appMatchProfiles,
-        )
+        val m2mSyncAction =
+            M2mManager.initialize(
+                service,
+                config.inputs.m2m,
+                config.plugin.m2mCore,
+                config.plugin.downloadProxy,
+                config.appMatchProfiles,
+            )
+        when (m2mSyncAction) {
+            M2mManager.ConfigSyncAction.STOP -> {
+                LogManager.logInfo("CONFIG", "New config removed all m2m candidates, stopping MfcaM2mService")
+                runCatching { service.stopService(Intent(service, MfcaM2mService::class.java)) }
+            }
+            M2mManager.ConfigSyncAction.RESTART -> {
+                if (M2mManager.state.value.isEnabled) {
+                    LogManager.logInfo("CONFIG", "Active m2m config changed in main config reload, restarting MfcaM2mService")
+                    runCatching { MfcaM2mService.sync(service, forceRestart = true) }
+                }
+            }
+            M2mManager.ConfigSyncAction.NONE -> Unit
+        }
 
         try {
             LogManager.logDebug("CONFIG", "Initializing links...")

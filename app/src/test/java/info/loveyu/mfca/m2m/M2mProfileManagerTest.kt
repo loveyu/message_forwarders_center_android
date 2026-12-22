@@ -64,7 +64,7 @@ class M2mProfileManagerTest {
     }
 
     @Test
-    fun buildRuntimeProfileContent_usesConfigSecretWhenPresent() {
+    fun buildRuntimeProfileContent_overridesConfigSecretWithLocalApiSecret() {
         val source =
             """
             port: 7890
@@ -75,8 +75,8 @@ class M2mProfileManagerTest {
 
         val content = M2mProfileManager.buildRuntimeProfileContent(source, 17890, 9093, "autosecret")
 
-        assertTrue("should keep config secret", content.contains("secret: myconfigsecret"))
-        assertEquals("auto secret should not appear", -1, content.indexOf("autosecret"))
+        assertTrue("should override with local apiSecret", content.contains("secret: autosecret"))
+        assertEquals("source config secret should not remain", -1, content.indexOf("myconfigsecret"))
     }
 
     @Test

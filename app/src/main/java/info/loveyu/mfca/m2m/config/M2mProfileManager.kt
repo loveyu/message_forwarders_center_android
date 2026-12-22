@@ -72,11 +72,8 @@ object M2mProfileManager {
         // External controller: localhost-only with auto-detected port
         normalized["external-controller"] = "127.0.0.1:$apiPort"
         normalized.remove("external-ui")
-        // Use config secret if present, otherwise use the generated one
-        val existingSecret = normalized["secret"]?.toString()?.ifBlank { null }
-        if (existingSecret == null) {
-            normalized["secret"] = apiSecret
-        }
+        // 强制覆盖本机控制器 secret，确保与 PreparedM2mArtifacts.apiSecret 始终一致（避免源配置自带 secret 导致控制 API 401）
+        normalized["secret"] = apiSecret
         // mixed-port handles both HTTP and SOCKS5, making these redundant
         normalized.remove("port")
         normalized.remove("socks-port")

@@ -16,6 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
 import info.loveyu.mfca.m2m.models.M2mTrafficStats
+import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -91,6 +92,20 @@ internal class M2mTrafficStatsCollector {
     fun refreshTrafficStats() {
         val now = System.currentTimeMillis()
 
+        // 优先走 JNI 无锁原子读取（统一覆盖 VPN 与 proxyOnly 模式，微秒级且零 Socket/JSON 开销）
+        val nativeStats = M2mProcessManager.queryTrafficStats()
+        if (nativeStats != null && nativeStats.size >= 4) {
+            applyNativeTrafficStats(
+                upRate = nativeStats[0],
+                downRate = nativeStats[1],
+                upTotal = nativeStats[2],
+                downTotal = nativeStats[3],
+                now = now,
+            )
+            return
+        }
+
+        // 兼容旧版 .so：回退到 vpnbridge 32 字节本地 Socket 统计或本地 REST API
         val bridgeStats = M2mBridgeProcessManager.queryStats()
         if (bridgeStats != null) {
             computeTrafficStats(bridgeStats.rxBytes, bridgeStats.txBytes, now)
@@ -108,7 +123,46 @@ internal class M2mTrafficStatsCollector {
         computeTrafficStats(pair.first, pair.second, now)
     }
 
-    private fun computeTrafficStats(rx: Long, tx: Long, now: Long) = synchronized(stateLock) {
+    internal fun applyNativeTrafficStats(
+        upRate: Long,
+        downRate: Long,
+        upTotal: Long,
+        downTotal: Long,
+        now: Long = System.currentTimeMillis(),
+    ): Unit = synchronized(stateLock) {
+        if (prevTimestampMs == 0L) {
+            baselineRxBytes = downTotal.coerceAtLeast(0L)
+            baselineTxBytes = upTotal.coerceAtLeast(0L)
+            prevRxBytes = baselineRxBytes
+            prevTxBytes = baselineTxBytes
+            prevTimestampMs = now
+            trafficStatsFlow.value =
+                M2mTrafficStats(
+                    totalRxBytes = 0L,
+                    totalTxBytes = 0L,
+                    rxSpeed = downRate.coerceAtLeast(0L),
+                    txSpeed = upRate.coerceAtLeast(0L),
+                )
+            return
+        }
+        val safeDown = downTotal.coerceAtLeast(0L)
+        val safeUp = upTotal.coerceAtLeast(0L)
+        // 若核心重启导致累计值回零，自动重设基线避免总计归零后一直为 0
+        if (safeDown < baselineRxBytes) baselineRxBytes = 0L
+        if (safeUp < baselineTxBytes) baselineTxBytes = 0L
+        trafficStatsFlow.value =
+            M2mTrafficStats(
+                totalRxBytes = (safeDown - baselineRxBytes).coerceAtLeast(0L),
+                totalTxBytes = (safeUp - baselineTxBytes).coerceAtLeast(0L),
+                rxSpeed = downRate.coerceAtLeast(0L),
+                txSpeed = upRate.coerceAtLeast(0L),
+            )
+        prevRxBytes = safeDown
+        prevTxBytes = safeUp
+        prevTimestampMs = now
+    }
+
+    private fun computeTrafficStats(rx: Long, tx: Long, now: Long): Unit = synchronized(stateLock) {
         if (prevTimestampMs == 0L) {
             baselineRxBytes = rx
             baselineTxBytes = tx
@@ -150,6 +204,8 @@ internal class M2mTrafficStatsCollector {
     private fun fetchTrafficFromApi(): Pair<Long, Long>? {
         val port = apiPort
         if (port == 0) return null
+        // 优先从轻量 /traffic 流式接口读取首行汇总字段，避免 proxyOnly 模式下每秒全量序列化 /connections
+        fetchTrafficFromStreamEndpoint(port)?.let { return it }
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("http://127.0.0.1:$port/connections")
@@ -173,7 +229,36 @@ internal class M2mTrafficStatsCollector {
         }
     }
 
+    private fun fetchTrafficFromStreamEndpoint(port: Int): Pair<Long, Long>? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("http://127.0.0.1:$port/traffic")
+            conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 1500
+            conn.readTimeout = 2500
+            if (apiSecret.isNotBlank()) {
+                conn.setRequestProperty("Authorization", "Bearer $apiSecret")
+            }
+            val line = conn.inputStream.bufferedReader().use { it.readLine() } ?: return null
+            parseTrafficStreamLine(line)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     companion object {
+        internal fun parseTrafficStreamLine(line: String): Pair<Long, Long>? {
+            return runCatching {
+                val json = JSONObject(line)
+                val down = json.optLong("downTotal", -1L)
+                val up = json.optLong("upTotal", -1L)
+                if (down >= 0L && up >= 0L) Pair(down, up) else null
+            }.getOrNull()
+        }
+
         internal fun parseProcNetDevLine(line: String, iface: String): Pair<Long, Long>? {
             val trimmed = line.trim()
             val prefix = "$iface:"

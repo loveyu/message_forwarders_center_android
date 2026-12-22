@@ -1,0 +1,276 @@
+package info.loveyu.mfca.m2m.util
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.ParcelFileDescriptor
+import info.loveyu.mfca.m2m.core.M2mManager
+import info.loveyu.mfca.util.LogManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 追踪当前最优物理网络（排除 VPN 自身），并在物理网络实质切换或同 Wi-Fi IP/网关变更时，
+ * 防抖清理 mihomo 绑定在旧网卡上的历史活跃连接与 DNS 缓存，避免切网后假死卡顿。
+ */
+internal class MfcaM2mPhysicalNetworkTracker(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val onUnderlyingNetworkChanged: (Network?) -> Unit,
+) {
+    @Volatile var currentNetwork: Network? = null
+        private set
+
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private val losingUntilMs = ConcurrentHashMap<Network, Long>()
+    private val linkSignatures = ConcurrentHashMap<Network, String>()
+    private val cleanupLock = Any()
+    private var cleanupJob: Job? = null
+    @Volatile private var hasObservedNetwork: Boolean = false
+
+    fun register() {
+        if (callback != null) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val request =
+            NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+
+        val initial = selectBestPhysicalNetwork(cm)
+        currentNetwork = initial
+        if (initial != null) {
+            hasObservedNetwork = true
+            runCatching { cm.getLinkProperties(initial) }.getOrNull()?.let { lp ->
+                linkSignatures[initial] = formatLinkSignature(lp)
+            }
+        }
+
+        val cb =
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    losingUntilMs.remove(network)
+                    refreshSelection(cm, reason = "available")
+                }
+
+                override fun onLosing(network: Network, maxMsToLive: Int) {
+                    val ttlMs = maxMsToLive.toLong().coerceAtLeast(1_000L)
+                    losingUntilMs[network] = System.currentTimeMillis() + ttlMs
+                    refreshSelection(cm, reason = "losing")
+                }
+
+                override fun onLost(network: Network) {
+                    losingUntilMs.remove(network)
+                    linkSignatures.remove(network)
+                    refreshSelection(cm, reason = "lost")
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    refreshSelection(cm, reason = "capabilities")
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    val newSig = formatLinkSignature(linkProperties)
+                    val prevSig = linkSignatures.put(network, newSig)
+                    if (prevSig != null && prevSig != newSig && network == currentNetwork) {
+                        LogManager.logInfo(
+                            "VPN",
+                            "Physical network link changed on $network, scheduling connection/DNS cleanup",
+                        )
+                        scheduleConnectionCleanup("link_properties_changed")
+                    }
+                }
+            }
+
+        runCatching {
+            cm.registerNetworkCallback(request, cb)
+            callback = cb
+        }.onFailure { e ->
+            LogManager.logWarn("VPN", "Failed to register physical network callback: ${e.message}")
+        }
+    }
+
+    /** 优先将出站 socket 绑定到当前最优物理网络，失败时回退 VpnService.protect(fd)。 */
+    fun bindSocketOrFallback(fd: Int, fallbackProtect: (Int) -> Boolean): Boolean {
+        val net = currentNetwork
+        if (net != null) {
+            try {
+                ParcelFileDescriptor.fromFd(fd).use { pfd ->
+                    net.bindSocket(pfd.fileDescriptor)
+                }
+                return true
+            } catch (e: Exception) {
+                LogManager.logWarn("VPN", "Network.bindSocket failed: ${e.message}, falling back to VpnService.protect()")
+            }
+        }
+        return fallbackProtect(fd)
+    }
+
+    fun unregister() {
+        cancelPendingCleanup()
+        val cb = callback
+        callback = null
+        currentNetwork = null
+        hasObservedNetwork = false
+        losingUntilMs.clear()
+        linkSignatures.clear()
+        if (cb != null) {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+    }
+
+    private fun refreshSelection(cm: ConnectivityManager, reason: String) {
+        val prev = currentNetwork
+        val next = selectBestPhysicalNetwork(cm)
+        if (next == prev) return
+
+        currentNetwork = next
+        onUnderlyingNetworkChanged(next)
+
+        if (next != null) {
+            val shouldCleanup = hasObservedNetwork
+            hasObservedNetwork = true
+            if (shouldCleanup) {
+                LogManager.logInfo(
+                    "VPN",
+                    "Physical network switched ($reason): $prev -> $next, scheduling connection/DNS cleanup",
+                )
+                scheduleConnectionCleanup("network_switched:$reason")
+            }
+        } else {
+            LogManager.logWarn("VPN", "Physical network unavailable ($reason), previous=$prev")
+        }
+    }
+
+    private fun scheduleConnectionCleanup(reason: String) {
+        synchronized(cleanupLock) {
+            cleanupJob?.cancel()
+            cleanupJob =
+                scope.launch {
+                    delay(CLEANUP_DEBOUNCE_MS)
+                    if (!M2mManager.isApiReady()) return@launch
+                    val closed = M2mManager.closeAllConnections()
+                    val flushed = M2mManager.flushDnsCache()
+                    LogManager.logInfo(
+                        "VPN",
+                        "Network change cleanup ($reason): closeConnections=${closed.isSuccess}, flushDns=${flushed.isSuccess}",
+                    )
+                }
+        }
+    }
+
+    private fun cancelPendingCleanup() {
+        synchronized(cleanupLock) {
+            cleanupJob?.cancel()
+            cleanupJob = null
+        }
+    }
+
+    private fun selectBestPhysicalNetwork(cm: ConnectivityManager): Network? {
+        val nowMs = System.currentTimeMillis()
+        @Suppress("DEPRECATION")
+        val allNetworks = cm.allNetworks
+        if (allNetworks.isEmpty()) return null
+
+        val active = cm.activeNetwork
+        var bestNetwork: Network? = null
+        var bestScore = Int.MIN_VALUE
+
+        for (net in allNetworks) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                continue
+            }
+            val transportRank = resolveTransportRank(caps)
+            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val losing = (losingUntilMs[net] ?: 0L) > nowMs
+            val isDefaultBonus = if (net == active) 1 else 0
+            val score = scorePhysicalNetwork(transportRank, validated, losing) + isDefaultBonus
+            if (score > bestScore) {
+                bestScore = score
+                bestNetwork = net
+            }
+        }
+        return bestNetwork
+    }
+
+    companion object {
+        private const val CLEANUP_DEBOUNCE_MS = 500L
+
+        internal const val TRANSPORT_RANK_ETHERNET = 3
+        internal const val TRANSPORT_RANK_WIFI = 2
+        internal const val TRANSPORT_RANK_CELLULAR = 1
+        internal const val TRANSPORT_RANK_OTHER = 0
+
+        /**
+         * 物理网络综合评分：
+         * - NET_CAPABILITY_VALIDATED 权重最高（+100），杜绝无外网/门户/地铁假信号 Wi-Fi 压过可用 4G/5G；
+         * - 正在掉线（onLosing）施加重罚（-50），提前切离弱信号网卡；
+         * - 同等验证状态下按 以太网 > Wi-Fi > 蜂窝 排序。
+         */
+        internal fun scorePhysicalNetwork(
+            transportRank: Int,
+            validated: Boolean,
+            losing: Boolean,
+        ): Int {
+            val validatedBonus = if (validated) 100 else 0
+            val losingPenalty = if (losing) 50 else 0
+            return validatedBonus - losingPenalty + transportRank * 2
+        }
+
+        internal fun resolveTransportRank(caps: NetworkCapabilities): Int =
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> TRANSPORT_RANK_ETHERNET
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> TRANSPORT_RANK_WIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> TRANSPORT_RANK_CELLULAR
+                else -> TRANSPORT_RANK_OTHER
+            }
+
+        internal fun formatLinkSignature(linkProperties: LinkProperties): String {
+            val ipv4Addrs =
+                linkProperties.linkAddresses
+                    .mapNotNull { it.address as? Inet4Address }
+                    .filterNot { it.isLoopbackAddress }
+                    .mapNotNull { it.hostAddress }
+            val ipv4Gateways =
+                linkProperties.routes
+                    .mapNotNull { it.gateway as? Inet4Address }
+                    .filterNot { it.isLoopbackAddress }
+                    .mapNotNull { it.hostAddress }
+            val ipv6Gateways =
+                linkProperties.routes
+                    .mapNotNull { it.gateway as? Inet6Address }
+                    .filterNot { it.isLoopbackAddress || it.isLinkLocalAddress }
+                    .mapNotNull { it.hostAddress?.substringBefore('%') }
+            return buildLinkSignature(linkProperties.interfaceName, ipv4Addrs, ipv4Gateways, ipv6Gateways)
+        }
+
+        /**
+         * 生成稳定链路签名：优先仅追踪 IPv4 地址与网关，避免 Android IPv6 临时隐私地址
+         * （RFC 4941）日常轮换触发误清理；仅在纯 IPv6 无 IPv4 网络下回退追踪非链路本地 IPv6 网关。
+         */
+        internal fun buildLinkSignature(
+            interfaceName: String?,
+            ipv4Addrs: List<String>,
+            ipv4Gateways: List<String>,
+            ipv6Gateways: List<String>,
+        ): String {
+            val v4a = ipv4Addrs.distinct().sorted().joinToString(",")
+            val v4g = ipv4Gateways.distinct().sorted().joinToString(",")
+            val v6g = if (v4a.isEmpty() && v4g.isEmpty()) ipv6Gateways.distinct().sorted().joinToString(",") else ""
+            return "${interfaceName.orEmpty()}|$v4a|$v4g|$v6g"
+        }
+    }
+}

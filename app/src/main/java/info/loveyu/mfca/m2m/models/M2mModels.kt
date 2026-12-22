@@ -146,6 +146,7 @@ data class M2mUiState(
     val pendingSwitchCandidateName: String? = null,
     val lastSwitchReason: String? = null,
     val lastSwitchAtMs: Long? = null,
+    val hasActiveNetwork: Boolean = true,
     val currentNetworkSummary: String = "",
     val switchHistory: List<M2mSwitchRecord> = emptyList(),
     val coreState: M2mCoreState = M2mCoreState(),

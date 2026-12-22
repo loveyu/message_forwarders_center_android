@@ -1,0 +1,167 @@
+package info.loveyu.mfca.m2m.core
+
+import android.content.Context
+import info.loveyu.mfca.config.models.AppMatchProfileConfig
+import info.loveyu.mfca.config.models.M2mInputConfig
+import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
+import info.loveyu.mfca.m2m.models.M2mSwitchMode
+import info.loveyu.mfca.m2m.models.M2mSwitchRecord
+import info.loveyu.mfca.m2m.models.M2mUiState
+import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.network.NetworkChecker
+
+/**
+ * 负责候选手动/自动切换控制、5 秒自动切换防抖窗口管理以及主配置重载时的差量联动判定。
+ */
+internal class M2mSwitchCoordinator(
+    private val debounceMs: Long,
+) {
+    @Volatile var pendingTargetKey: String? = null
+        private set
+    @Volatile private var pendingSinceMs: Long = 0L
+
+    fun clearPending() {
+        pendingTargetKey = null
+        pendingSinceMs = 0L
+    }
+
+    fun selectManualCandidate(
+        context: Context?,
+        stateStore: M2mStateStore?,
+        configs: List<M2mInputConfig>,
+        currentState: M2mUiState,
+        name: String,
+    ): Result<Unit> {
+        val ctx = context ?: return Result.failure(IllegalStateException("M2mManager 未初始化"))
+        val store = stateStore ?: return Result.failure(IllegalStateException("M2mManager 未初始化"))
+        val config =
+            configs.firstOrNull { it.name == name }
+                ?: return Result.failure(IllegalArgumentException("未找到候选配置: $name"))
+        if (!config.enabled) {
+            return Result.failure(IllegalStateException("候选 $name 已在配置中禁用"))
+        }
+        val networkResult = NetworkChecker.getEnableReason(ctx, config.whenCondition, config.deny)
+        if (!networkResult.enabled) {
+            return Result.failure(
+                IllegalStateException(
+                    "候选 $name 在当前网络环境不可用: ${networkResult.reason ?: "未满足条件"}",
+                ),
+            )
+        }
+        if (!M2mConfigCacheManager.inspect(ctx, config).isCached) {
+            return Result.failure(IllegalStateException("候选 $name 配置尚未缓存，请先下载"))
+        }
+        val snapshot = NetworkChecker.getCurrentSnapshot(ctx)
+        val fp = M2mSwitchResolver.formatNetworkFingerprint(snapshot.networkType, snapshot.ssid, snapshot.bssid)
+        val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
+        val from = currentState.runningCandidateName ?: currentState.activeCandidateName
+        store.setManualSelection(name, fp)
+        clearPending()
+        store.appendSwitchRecord(
+            M2mSwitchRecord(
+                timestampMs = System.currentTimeMillis(),
+                fromCandidate = from,
+                toCandidate = name,
+                mode = M2mSwitchMode.manual,
+                reason = "手动临时切换（下次切网自动恢复规则）",
+                networkSummary = summary,
+            ),
+        )
+        LogManager.logInfo("VPN", "Manual candidate selected for current network: $name ($summary)")
+        return Result.success(Unit)
+    }
+
+    fun switchToAutoMode(context: Context?, stateStore: M2mStateStore?) {
+        val ctx = context ?: return
+        val store = stateStore ?: return
+        val wasManual = store.getSwitchMode() == M2mSwitchMode.manual
+        store.clearManualSelection()
+        clearPending()
+        if (wasManual) {
+            val snapshot = NetworkChecker.getCurrentSnapshot(ctx)
+            val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
+            LogManager.logInfo("VPN", "Switch mode reset to auto manually ($summary)")
+        }
+    }
+
+    /**
+     * 评估自动切换防抖窗口，返回 `(remainingMs, shouldRebuild)`。
+     * - 无网络且运行中时保持原运行态不动，取消待切换倒计时；
+     * - 有网络但无匹配候选（target == null）时纳入防抖，避免切网瞬态误停。
+     */
+    fun checkDebounceLocked(
+        currentState: M2mUiState,
+        targetCandidateName: String?,
+        nowMs: Long,
+    ): Pair<Long, Boolean> {
+        if (targetCandidateName == currentState.runningCandidateName) {
+            val changed = pendingTargetKey != null
+            if (changed) clearPending()
+            return 0L to changed
+        }
+        if (targetCandidateName == null && !currentState.hasActiveNetwork) {
+            val changed = pendingTargetKey != null
+            if (changed) clearPending()
+            return 0L to changed
+        }
+        if (currentState.runningCandidateName == null || currentState.isBusy) {
+            clearPending()
+            return 0L to false
+        }
+        if (currentState.switchMode == M2mSwitchMode.manual) {
+            clearPending()
+            return 0L to false
+        }
+        val targetKey = targetCandidateName ?: PENDING_STOP_SENTINEL
+        if (pendingTargetKey != targetKey) {
+            pendingTargetKey = targetKey
+            pendingSinceMs = nowMs
+            val targetDesc = targetCandidateName ?: "<pause:no-match>"
+            LogManager.logInfo("VPN", "Auto-switch debouncing: waiting ${debounceMs}ms before switching to $targetDesc")
+            return debounceMs to true
+        }
+        val elapsed = nowMs - pendingSinceMs
+        if (elapsed >= debounceMs) {
+            clearPending()
+            return 0L to false
+        }
+        return (debounceMs - elapsed) to false
+    }
+
+    fun computeConfigSyncAction(
+        hasLiveRuntime: Boolean,
+        runningName: String?,
+        prevConfigs: List<M2mInputConfig>,
+        newConfigs: List<M2mInputConfig>,
+        prevProfiles: Map<String, AppMatchProfileConfig>,
+        newProfiles: Map<String, AppMatchProfileConfig>,
+        prevCoreUrl: String?,
+        newCoreUrl: String?,
+        rebuiltState: M2mUiState,
+    ): M2mManager.ConfigSyncAction {
+        if (!hasLiveRuntime) return M2mManager.ConfigSyncAction.NONE
+        if (newConfigs.isEmpty()) return M2mManager.ConfigSyncAction.STOP
+
+        val coreChanged = prevCoreUrl != newCoreUrl
+        val oldCandidate = runningName?.let { name -> prevConfigs.firstOrNull { it.name == name } }
+        val newCandidate = runningName?.let { name -> newConfigs.firstOrNull { it.name == name } }
+        val candidateChanged = oldCandidate != newCandidate
+        val runningProfileName =
+            runningName?.let { name ->
+                rebuiltState.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
+            }
+        val profileChanged =
+            runningProfileName != null && prevProfiles[runningProfileName] != newProfiles[runningProfileName]
+        val activeChanged =
+            rebuiltState.activeCandidateName != null && rebuiltState.activeCandidateName != runningName
+        return if (coreChanged || candidateChanged || profileChanged || activeChanged) {
+            M2mManager.ConfigSyncAction.RESTART
+        } else {
+            M2mManager.ConfigSyncAction.NONE
+        }
+    }
+
+    companion object {
+        private const val PENDING_STOP_SENTINEL = ""
+    }
+}

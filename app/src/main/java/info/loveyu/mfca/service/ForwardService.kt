@@ -416,7 +416,7 @@ class ForwardService : Service() {
     }
 
     @androidx.annotation.WorkerThread
-    internal fun stopAll(expectedGen: Long? = null): Long {
+    internal fun stopAll(expectedGen: Long? = null, preserveM2mRuntime: Boolean = false): Long {
         synchronized(stopLock) {
             if (expectedGen != null && lifecycleGeneration.get() != expectedGen) {
                 LogManager.logDebug(
@@ -430,7 +430,9 @@ class ForwardService : Service() {
             QueueManager.stopAll()
             LinkManager.disconnectAll()
             OutputManager.clear()
-            M2mManager.clear()
+            if (!preserveM2mRuntime) {
+                M2mManager.clear()
+            }
             releaseLocks()
             tickController.cancelEarlyTick()
             isRunning = false

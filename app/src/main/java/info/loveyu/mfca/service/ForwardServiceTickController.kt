@@ -43,7 +43,9 @@ internal class ForwardServiceTickController(
         onError = { e -> LogManager.logError("SERVICE", "Tick execution error: ${e.message}") }
     )
     private var earlyTickFuture: ScheduledFuture<*>? = null
+    private var deferredTriggerTickFuture: ScheduledFuture<*>? = null
     private var m2mDebounceFuture: ScheduledFuture<*>? = null
+    private val triggerTickGuard = Any()
     private var wakeLockReleaseFuture: ScheduledFuture<*>? = null
     private var wakeupReceiver: BroadcastReceiver? = null
     private var wakeupPendingIntent: PendingIntent? = null
@@ -81,29 +83,51 @@ internal class ForwardServiceTickController(
     fun stop() {
         tickScheduler.stop()
         cancelEarlyTick()
+        cancelDeferredTriggerTick()
         cancelM2mDebounceRecheck()
         unregisterWakeupReceiver()
         releaseWakeupWakeLock()
     }
 
+    private fun cancelDeferredTriggerTick() {
+        synchronized(triggerTickGuard) {
+            deferredTriggerTickFuture?.cancel(false)
+            deferredTriggerTickFuture = null
+        }
+    }
+
     private fun cancelM2mDebounceRecheck() {
-        m2mDebounceFuture?.cancel(false)
-        m2mDebounceFuture = null
+        synchronized(triggerTickGuard) {
+            m2mDebounceFuture?.cancel(false)
+            m2mDebounceFuture = null
+        }
     }
 
     private fun scheduleM2mDebounceRecheck(appCtx: Context, delayMs: Long) {
-        cancelM2mDebounceRecheck()
-        if (!ForwardService.isRunning) return
-        try {
-            m2mDebounceFuture = appScheduler.schedule({
-                if (ForwardService.isRunning && M2mManager.state.value.isEnabled) {
-                    val recheckTarget = M2mManager.state.value.activeCandidateName
-                    if (M2mManager.checkSwitchDebounceRemainingMs(recheckTarget) <= 0L) {
-                        MfcaM2mService.sync(appCtx)
-                    }
-                }
-            }, delayMs, TimeUnit.MILLISECONDS)
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        synchronized(triggerTickGuard) {
+            m2mDebounceFuture?.cancel(false)
+            m2mDebounceFuture = null
+            if (!ForwardService.isRunning) return
+            try {
+                m2mDebounceFuture =
+                    appScheduler.schedule(
+                        {
+                            val state = M2mManager.state.value
+                            if (ForwardService.isRunning && state.isEnabled) {
+                                val recheckTarget = state.activeCandidateName
+                                if (recheckTarget == null && !state.hasActiveNetwork && state.runningCandidateName != null) {
+                                    return@schedule
+                                }
+                                if (M2mManager.checkSwitchDebounceRemainingMs(recheckTarget) <= 0L) {
+                                    MfcaM2mService.sync(appCtx)
+                                }
+                            }
+                        },
+                        delayMs,
+                        TimeUnit.MILLISECONDS,
+                    )
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+            }
         }
     }
 
@@ -242,10 +266,12 @@ internal class ForwardServiceTickController(
         }
     }
 
-    private val vpnTickRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val vpnSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val vpnConfigRefreshRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun onTick() {
         cancelEarlyTick()
+        cancelDeferredTriggerTick()
         if (!ForwardService.isRunning) {
             releaseWakeupWakeLock()
             return
@@ -257,23 +283,20 @@ internal class ForwardServiceTickController(
             LogManager.logDebug("SERVICE", "Tick #$tickCount start")
 
             val nextLinkTickDelayMs = LinkManager.onTick()
-            // VPN 订阅配置刷新可能发生慢网络下载，移至后台单飞线程，避免阻塞单线程 Tick 与 WakeLock
-            if (vpnTickRunning.compareAndSet(false, true)) {
-                val appCtx = service.applicationContext
+            val appCtx = service.applicationContext
+            // 通道 1（快路径）：独立执行网络条件刷新与候选切换同步，绝不被慢订阅 HTTP 下载阻塞
+            if (vpnSyncRunning.compareAndSet(false, true)) {
                 try {
                     Thread({
                         try {
-                            val vpnConfigChanged = M2mManager.onTick(appCtx)
                             M2mManager.refresh()
-                            if (M2mManager.state.value.isEnabled) {
-                                if (vpnConfigChanged) {
+                            val state = M2mManager.state.value
+                            if (state.isEnabled) {
+                                val target = state.activeCandidateName
+                                if (target == null && !state.hasActiveNetwork && state.runningCandidateName != null) {
+                                    // 地铁等短暂无网期间保持原运行态不拆 TUN，取消待切换定时
                                     cancelM2mDebounceRecheck()
-                                    ContextCompat.startForegroundService(
-                                        appCtx,
-                                        MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
-                                    )
                                 } else {
-                                    val target = M2mManager.state.value.activeCandidateName
                                     val remainingMs = M2mManager.checkSwitchDebounceRemainingMs(target)
                                     if (remainingMs <= 0L) {
                                         cancelM2mDebounceRecheck()
@@ -288,17 +311,45 @@ internal class ForwardServiceTickController(
                                 cancelM2mDebounceRecheck()
                             }
                         } catch (e: Exception) {
-                            LogManager.logWarn("SERVICE", "Async M2M tick error: ${e.message}")
+                            LogManager.logWarn("SERVICE", "Async M2M sync tick error: ${e.message}")
                         } finally {
-                            vpnTickRunning.set(false)
+                            vpnSyncRunning.set(false)
                         }
                     }, "m2m-tick-sync").apply {
                         isDaemon = true
                         start()
                     }
                 } catch (t: Throwable) {
-                    vpnTickRunning.set(false)
-                    LogManager.logWarn("SERVICE", "Failed to start M2M tick thread: ${t.message}")
+                    vpnSyncRunning.set(false)
+                    LogManager.logWarn("SERVICE", "Failed to start M2M sync thread: ${t.message}")
+                }
+            }
+
+            // 通道 2（慢路径）：独立后台执行订阅定时刷新与未缓存候选预下载（弱网超时不影响切网）
+            if (vpnConfigRefreshRunning.compareAndSet(false, true)) {
+                try {
+                    Thread({
+                        try {
+                            val vpnConfigChanged = M2mManager.onTick(appCtx)
+                            if (vpnConfigChanged && M2mManager.state.value.isEnabled) {
+                                cancelM2mDebounceRecheck()
+                                ContextCompat.startForegroundService(
+                                    appCtx,
+                                    MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
+                                )
+                            }
+                        } catch (e: Exception) {
+                            LogManager.logWarn("SERVICE", "Async M2M config refresh error: ${e.message}")
+                        } finally {
+                            vpnConfigRefreshRunning.set(false)
+                        }
+                    }, "m2m-tick-refresh").apply {
+                        isDaemon = true
+                        start()
+                    }
+                } catch (t: Throwable) {
+                    vpnConfigRefreshRunning.set(false)
+                    LogManager.logWarn("SERVICE", "Failed to start M2M config refresh thread: ${t.message}")
                 }
             }
             if (LogManager.isDebugEnabled() && M2mManager.state.value.runtimeStatus == M2mRuntimeStatus.running) {
@@ -337,9 +388,31 @@ internal class ForwardServiceTickController(
         val now = System.currentTimeMillis()
         val elapsed = now - lastTickTime
         if (elapsed < MIN_TICK_INTERVAL_MS) {
-            LogManager.logDebug("SERVICE", "TriggerTick debounced: ${elapsed}ms < ${MIN_TICK_INTERVAL_MS}ms")
+            val remainingMs = (MIN_TICK_INTERVAL_MS - elapsed).coerceAtLeast(100L)
+            // 节流窗口内合并预约延迟 tick 而非直接丢弃，避免 WiFi onLost → 1s 后 4G onAvailable 被吞掉
+            synchronized(triggerTickGuard) {
+                val existing = deferredTriggerTickFuture
+                if (existing == null || existing.isDone) {
+                    LogManager.logDebug("SERVICE", "TriggerTick throttled (${elapsed}ms < ${MIN_TICK_INTERVAL_MS}ms), coalescing in ${remainingMs}ms")
+                    try {
+                        deferredTriggerTickFuture =
+                            appScheduler.schedule(
+                                {
+                                    synchronized(triggerTickGuard) { deferredTriggerTickFuture = null }
+                                    if (ForwardService.isRunning) {
+                                        tickScheduler.request()
+                                    }
+                                },
+                                remainingMs,
+                                TimeUnit.MILLISECONDS,
+                            )
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    }
+                }
+            }
             return
         }
+        cancelDeferredTriggerTick()
         LogManager.logDebug("SERVICE", "TriggerTick: event-driven early tick (last was ${elapsed}ms ago)")
         tickScheduler.request()
     }

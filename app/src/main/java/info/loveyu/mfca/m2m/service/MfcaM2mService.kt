@@ -2,8 +2,7 @@ package info.loveyu.mfca.m2m.service
 
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.Network
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.net.VpnService
 import androidx.core.content.ContextCompat
@@ -16,7 +15,9 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.process.M2mProcessManager
+import info.loveyu.mfca.m2m.util.MfcaM2mLogLevelApplier
 import info.loveyu.mfca.m2m.util.MfcaM2mNotificationHelper
+import info.loveyu.mfca.m2m.util.MfcaM2mPhysicalNetworkTracker
 import info.loveyu.mfca.m2m.util.MfcaM2mRetryHandler
 import info.loveyu.mfca.m2m.util.MfcaM2mTunHelper
 import info.loveyu.mfca.m2m.util.autoDownloadFirstMatch
@@ -26,20 +27,30 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MfcaM2mService : VpnService() {
     internal val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runtimeMutex = Mutex()
+    private val destroyCleanupDispatched = AtomicBoolean(false)
     @Volatile private var tunInterface: ParcelFileDescriptor? = null
     @Volatile internal var runtimeSessionId: Long = 0L
-    @Volatile private var physicalNetwork: Network? = null
-    private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var activeCoreGeneration: Long? = null
+    @Volatile private var activeBridgeGeneration: Long? = null
+    private val physicalNetworkTracker by lazy {
+        MfcaM2mPhysicalNetworkTracker(
+            context = this,
+            scope = serviceScope,
+            onUnderlyingNetworkChanged = { net ->
+                if (tunInterface != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                    runCatching { setUnderlyingNetworks(net?.let { arrayOf(it) }) }
+                }
+            },
+        )
+    }
     internal val retryHandler = MfcaM2mRetryHandler(this)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -52,20 +63,11 @@ class MfcaM2mService : VpnService() {
             LogManager.logInfo("VPN", entryMsg)
         }
         when (action) {
-            ACTION_ENABLE -> {
+            ACTION_ENABLE, ACTION_REFRESH -> {
                 MfcaM2mNotificationHelper.startVpnForeground(this)
                 serviceScope.launch {
                     runtimeMutex.withLock {
-                        M2mManager.setEnabled(true)
-                        syncRuntimeLocked(forceRestart = forceRestart, isRetry = false)
-                    }
-                }
-            }
-
-            ACTION_REFRESH -> {
-                MfcaM2mNotificationHelper.startVpnForeground(this)
-                serviceScope.launch {
-                    runtimeMutex.withLock {
+                        if (action == ACTION_ENABLE) M2mManager.setEnabled(true)
                         syncRuntimeLocked(forceRestart = forceRestart, isRetry = false)
                     }
                 }
@@ -73,8 +75,10 @@ class MfcaM2mService : VpnService() {
 
             ACTION_DISABLE -> {
                 MfcaM2mNotificationHelper.startVpnForeground(this)
-                // 立即失效当前会话，让任何在途启动快速感知并退出
+                // 立即失效当前会话并打断任何在途慢下载，防止弱网下载持锁阻塞停机响应
                 runtimeSessionId = 0L
+                M2mConfigCacheManager.cancelDownload()
+                M2mCoreManager.cancelDownload()
                 serviceScope.launch {
                     runtimeMutex.withLock {
                         stopRuntimeLocked(disableVpn = true, stopService = true)
@@ -101,9 +105,6 @@ class MfcaM2mService : VpnService() {
         LogManager.logInfo("VPN", "MfcaM2mService onDestroy, running candidate: $runningName")
         runtimeSessionId = 0L
         retryHandler.cancelPendingRetry("service destroyed")
-        unregisterPhysicalNetworkCallback()
-        M2mPluginCore.socketProtector = null
-        M2mManager.onTunDestroyed()
         clearPendingLogLevel()
         M2mConfigCacheManager.cancelDownload()
         M2mCoreManager.cancelDownload()
@@ -113,95 +114,35 @@ class MfcaM2mService : VpnService() {
     }
 
     private fun stopResourcesAsync(clearState: Boolean) {
+        // 避免 onRevoke() 后系统紧接着回调 onDestroy() 重复派发清理线程或传入 null 误杀新实例
+        if (!destroyCleanupDispatched.compareAndSet(false, true)) return
         val tunToClose = tunInterface
         tunInterface = null
+        val coreGen = activeCoreGeneration
+        val bridgeGen = activeBridgeGeneration
+        activeCoreGeneration = null
+        activeBridgeGeneration = null
         Thread({
-            // 按严格逆序停止：先 bridge 再 TUN 再 core，避免在主线程阻塞 waitFor/sleep 导致 ANR
-            M2mBridgeProcessManager.stop()
+            // 按严格逆序停止：仅停本实例预分配/持有的 generation，绝不以 null 盲杀并发新会话
+            if (bridgeGen != null) {
+                M2mBridgeProcessManager.stop(expectedGeneration = bridgeGen)
+            }
             MfcaM2mTunHelper.close(tunToClose)
-            M2mProcessManager.stop()
-            if (clearState) {
-                M2mManager.clearRunningCandidate(M2mRuntimeStatus.idle, "m2m 已停止")
+            if (coreGen != null) {
+                M2mProcessManager.stop(expectedGeneration = coreGen)
+            }
+            physicalNetworkTracker.unregister()
+            if (M2mProcessManager.current() == null) {
+                M2mPluginCore.socketProtector = null
+                M2mManager.onTunDestroyed()
+                if (clearState) {
+                    M2mManager.clearRunningCandidate(M2mRuntimeStatus.idle, "m2m 已停止")
+                }
             }
         }, "m2m-destroy-cleanup").apply {
             isDaemon = true
             start()
         }
-    }
-
-    private fun registerPhysicalNetworkCallback() {
-        if (physicalNetworkCallback != null) return
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val request =
-            android.net.NetworkRequest.Builder()
-                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-        val cb =
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    physicalNetwork = findCurrentPhysicalNetwork(cm)
-                }
-
-                override fun onLost(network: Network) {
-                    if (physicalNetwork == network) {
-                        physicalNetwork = findCurrentPhysicalNetwork(cm)
-                    }
-                }
-            }
-        physicalNetwork = findCurrentPhysicalNetwork(cm)
-        runCatching {
-            cm.registerNetworkCallback(request, cb)
-            physicalNetworkCallback = cb
-        }.onFailure { e ->
-            LogManager.logWarn("VPN", "Failed to register physical network callback: ${e.message}")
-        }
-    }
-
-    private fun unregisterPhysicalNetworkCallback() {
-        val cb = physicalNetworkCallback ?: return
-        physicalNetworkCallback = null
-        physicalNetwork = null
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        runCatching { cm.unregisterNetworkCallback(cb) }
-    }
-
-    private fun findCurrentPhysicalNetwork(cm: ConnectivityManager): Network? {
-        val active = cm.activeNetwork
-        if (active != null) {
-            val caps = cm.getNetworkCapabilities(active)
-            if (
-                caps != null &&
-                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            ) {
-                return active
-            }
-        }
-        // VPN 启动后 activeNetwork 会指向 VPN 自身，按物理传输优先级重选避免被蜂窝网络覆盖
-        @Suppress("DEPRECATION")
-        return cm.allNetworks
-            .mapNotNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
-                if (
-                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                        !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                ) {
-                    return@mapNotNull null
-                }
-                val transportScore =
-                    when {
-                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
-                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 2
-                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
-                        else -> 0
-                    }
-                val validatedScore =
-                    if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 1 else 0
-                net to (transportScore * 2 + validatedScore)
-            }
-            .maxByOrNull { it.second }
-            ?.first
     }
 
     internal suspend fun syncRuntime(forceRestart: Boolean, isRetry: Boolean) {
@@ -225,38 +166,57 @@ class MfcaM2mService : VpnService() {
             LogManager.logDebug("VPN", "Skipping sync, preparation already in progress")
             return
         }
-        if (prepare(this) != null) {
-            LogManager.logWarn("VPN", "VPN permission required, launching prepare intent")
-            runtimeSessionId = 0L
-            M2mManager.clearRunningCandidate(M2mRuntimeStatus.error, getString(R.string.vpn_permission_required))
-            MfcaM2mNotificationHelper.updateNotification(this)
-            return
-        }
 
+        val current = M2mProcessManager.current()
+        val currentBridge = M2mBridgeProcessManager.current()
         var selected = M2mManager.getSelectedCandidate()
         if (selected == null) {
+            // 地铁隧道等短暂无网络场景下，保留当前运行态不拆 TUN、不关闭全局开关，等待网络恢复
+            if (!M2mManager.state.value.hasActiveNetwork && (current != null || currentBridge != null)) {
+                LogManager.logInfo("VPN", "No active network while runtime is alive (${current?.candidateName}), keeping TUN alive until network returns")
+                return
+            }
             LogManager.logWarn("VPN", "No available candidate selected, attempting auto-download")
             autoDownloadFirstMatch()
             selected = M2mManager.getSelectedCandidate()
         }
 
         if (selected == null) {
-            LogManager.logWarn("VPN", "No available candidate after auto-download, disabling VPN")
-            runtimeSessionId = 0L
-            M2mManager.onTunDestroyed()
-            M2mBridgeProcessManager.stop()
-            closeTunInterface()
-            M2mProcessManager.stop()
-            M2mManager.setEnabled(false)
-            M2mManager.clearRunningCandidate(M2mRuntimeStatus.error, "当前没有可用候选")
-            MfcaM2mNotificationHelper.updateNotification(this)
+            if (!M2mManager.state.value.hasVpnConfig) {
+                LogManager.logWarn("VPN", "No m2m config present, stopping and disabling VPN")
+                stopRuntimeLocked(disableVpn = true, stopService = false)
+                return
+            }
+            if (!M2mManager.state.value.hasActiveNetwork && (current != null || currentBridge != null)) {
+                LogManager.logInfo("VPN", "No active network after check, keeping runtime alive")
+                return
+            }
+            // 有网络但所有候选均不命中规则：仅暂停运行时（保留全局开关 isEnabled=true），待切回匹配网络自动恢复
+            LogManager.logInfo("VPN", "No matching candidate for current network, pausing runtime (keeping enabled=true)")
+            stopRuntimeLocked(disableVpn = false, stopService = false, idleMessage = "当前网络无匹配候选，等待网络恢复")
             return
         }
 
-        val current = M2mProcessManager.current()
-        val currentBridge = M2mBridgeProcessManager.current()
-        if (!forceRestart && current?.candidateName == selected.config.name && currentBridge?.candidateName == selected.config.name) {
-            val message = "m2m 运行中: ${selected.config.name}"
+        val isProxyOnlySelected = selected.effectiveAccessControlMode == M2mAccessControlMode.proxyOnly
+        // 仅非纯代理模式需要系统 VPN 授权；纯代理模式不建 TUN，未授权 VPN 也应允许启动
+        if (!isProxyOnlySelected && prepare(this) != null) {
+            LogManager.logWarn("VPN", "VPN permission required, launching prepare intent")
+            runtimeSessionId = 0L
+            teardownRuntimeResources()
+            M2mManager.clearRunningCandidate(M2mRuntimeStatus.error, getString(R.string.vpn_permission_required))
+            MfcaM2mNotificationHelper.updateNotification(this)
+            return
+        }
+        val runtimeMatches =
+            current?.candidateName == selected.config.name &&
+                (if (isProxyOnlySelected) currentBridge == null && tunInterface == null else currentBridge?.candidateName == selected.config.name)
+        if (!forceRestart && runtimeMatches) {
+            val message =
+                if (isProxyOnlySelected) {
+                    "m2m 纯代理运行中: ${selected.config.name}"
+                } else {
+                    "m2m 运行中: ${selected.config.name}"
+                }
             LogManager.logDebug("VPN", "Candidate ${selected.config.name} already running, skipping sync")
             M2mManager.markRunning(selected.config.name, message)
             MfcaM2mNotificationHelper.updateNotification(this)
@@ -313,47 +273,18 @@ class MfcaM2mService : VpnService() {
         MfcaM2mNotificationHelper.updateNotification(this)
         LogManager.logDebug("VPN", "Artifacts: port=${artifacts.localProxyPort}, apiPort=${artifacts.apiPort}, udpRelay=${artifacts.udpRelay}, dnsHijack=${artifacts.dnsHijack}, core=${artifacts.coreFilePath}, profile=${artifacts.profileFilePath}")
 
-        registerPhysicalNetworkCallback()
-        M2mPluginCore.socketProtector = M2mPluginCore.SocketProtector { fd ->
-            val net = physicalNetwork
-            if (net != null) {
-                try {
-                    ParcelFileDescriptor.fromFd(fd).use { pfd ->
-                        net.bindSocket(pfd.fileDescriptor)
-                    }
-                    return@SocketProtector true
-                } catch (e: Exception) {
-                    LogManager.logWarn("VPN", "Network.bindSocket failed: ${e.message}, falling back to VpnService.protect()")
-                }
-            }
-            protect(fd)
-        }
+        physicalNetworkTracker.register()
+        M2mPluginCore.socketProtector =
+            M2mPluginCore.SocketProtector { fd -> physicalNetworkTracker.bindSocketOrFallback(fd, ::protect) }
         LogManager.logDebug("VPN", "Socket protector registered")
 
-        val runningCore = M2mProcessManager.start(
-            context = this,
-            artifacts = artifacts,
-            onUnexpectedExit = { exitCode, tail ->
-                serviceScope.launch {
-                    handleUnexpectedRuntimeExit(
-                        candidateName = artifacts.candidate.name,
-                        sessionId = sessionId,
-                        message = "m2m exited ($exitCode): $tail",
-                    )
-                }
-            },
-        ).getOrElse { error ->
-            handleRuntimeFailureLocked(
-                candidateName = artifacts.candidate.name,
-                sessionId = sessionId,
-                message = error.message ?: "Failed to start m2m",
-            )
-            return
-        }
+        val runningCore = startCoreLocked(artifacts, sessionId) ?: return
+        activeCoreGeneration = runningCore.generation
         LogManager.logDebug("VPN", "m2m core started: ${runningCore.candidateName}")
 
         if (runtimeSessionId != sessionId || !M2mManager.state.value.isEnabled) {
-            M2mProcessManager.stop()
+            M2mProcessManager.stop(expectedGeneration = runningCore.generation)
+            activeCoreGeneration = null
             return
         }
 
@@ -374,87 +305,113 @@ class MfcaM2mService : VpnService() {
 
         val ifacesBefore = MfcaM2mTunHelper.snapshotInterfaceNames()
         val tun = MfcaM2mTunHelper.establish(this, selected, artifacts) ?: run {
-            M2mProcessManager.stop()
-            handleRuntimeFailureLocked(
-                candidateName = artifacts.candidate.name,
-                sessionId = sessionId,
-                message = getString(R.string.vpn_establish_failed),
-            )
+            handleRuntimeFailureLocked(artifacts.candidate.name, sessionId, getString(R.string.vpn_establish_failed))
             return
         }
         tunInterface = tun
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            physicalNetworkTracker.currentNetwork?.let { net ->
+                runCatching { setUnderlyingNetworks(arrayOf(net)) }
+            }
+        }
         val ifaceName = MfcaM2mTunHelper.findInterfaceName(ifacesBefore)
         LogManager.logInfo("VPN", "Established TUN for ${artifacts.candidate.name}, interface=$ifaceName")
         M2mManager.onTunEstablished(ifaceName)
-        LogManager.logDebug("VPN", "TUN fd=${tun.fd}, mtu=$TUN_MTU, gateway=$TUN_GATEWAY/$TUN_SUBNET_PREFIX, dns=$TUN_DNS_PRIMARY/$TUN_DNS_SECONDARY, apiPort=${artifacts.apiPort}")
 
-        val runningBridge = M2mBridgeProcessManager.start(
-            context = this,
-            artifacts = artifacts,
-            tunInterface = tun,
-            onUnexpectedExit = { exitCode, tail ->
-                serviceScope.launch {
-                    handleUnexpectedRuntimeExit(
-                        candidateName = artifacts.candidate.name,
-                        sessionId = sessionId,
-                        message = "m2m bridge exited ($exitCode): $tail",
-                    )
-                }
-            },
-        ).getOrElse { error ->
-            LogManager.logError("VPN", "Failed to start bridge: ${error.message}")
-            M2mManager.onTunDestroyed()
-            closeTunInterface()
-            M2mProcessManager.stop()
-            handleRuntimeFailureLocked(
-                candidateName = artifacts.candidate.name,
-                sessionId = sessionId,
-                message = error.message ?: "Failed to start m2m bridge",
-            )
-            return
-        }
+        val runningBridge = startBridgeLocked(artifacts, tun, runningCore.generation, sessionId) ?: return
+        activeBridgeGeneration = runningBridge.generation
 
         if (runtimeSessionId != sessionId || !M2mManager.state.value.isEnabled) {
-            M2mManager.onTunDestroyed()
-            M2mBridgeProcessManager.stop()
+            M2mBridgeProcessManager.stop(expectedGeneration = runningBridge.generation)
+            activeBridgeGeneration = null
             closeTunInterface()
-            M2mProcessManager.stop()
+            M2mProcessManager.stop(expectedGeneration = runningCore.generation)
+            activeCoreGeneration = null
+            M2mManager.onTunDestroyed()
             return
         }
 
         // bridge 启动就绪后再启动按需流量统计采集，避免未就绪前降级拉全量 /connections
         M2mManager.onApiReady(artifacts.apiPort, artifacts.apiSecret, serviceScope, artifacts.localProxyPort)
-        LogManager.logDebug("VPN", "VPN bridge started: ${runningBridge.candidateName}")
-
         retryHandler.cancelPendingRetry("runtime started")
         retryHandler.retryAttempts = 0
-        val message = "m2m 运行中: ${runningBridge.candidateName}"
-        M2mManager.markRunning(runningCore.candidateName, message)
+        M2mManager.markRunning(runningCore.candidateName, "m2m 运行中: ${runningBridge.candidateName}")
         MfcaM2mNotificationHelper.updateNotification(this)
         LogManager.logInfo("VPN", "VPN runtime started for ${runningCore.candidateName}")
     }
 
-    private fun stopRuntimeLocked(disableVpn: Boolean, stopService: Boolean) {
+    private suspend fun startCoreLocked(
+        artifacts: info.loveyu.mfca.m2m.models.PreparedM2mArtifacts,
+        sessionId: Long,
+    ): M2mProcessManager.RunningCore? {
+        val coreGen = M2mProcessManager.reserveGeneration()
+        activeCoreGeneration = coreGen
+        return M2mProcessManager.start(
+            context = this,
+            artifacts = artifacts,
+            generation = coreGen,
+            onUnexpectedExit = { exitCode, tail ->
+                serviceScope.launch {
+                    handleUnexpectedRuntimeExit(artifacts.candidate.name, sessionId, "m2m exited ($exitCode): $tail")
+                }
+            },
+        ).getOrElse { error ->
+            if (activeCoreGeneration == coreGen) activeCoreGeneration = null
+            handleRuntimeFailureLocked(artifacts.candidate.name, sessionId, error.message ?: "Failed to start m2m")
+            null
+        }
+    }
+
+    private suspend fun startBridgeLocked(
+        artifacts: info.loveyu.mfca.m2m.models.PreparedM2mArtifacts,
+        tun: ParcelFileDescriptor,
+        coreGeneration: Long,
+        sessionId: Long,
+    ): M2mBridgeProcessManager.RunningProcess? {
+        val bridgeGen = M2mBridgeProcessManager.reserveGeneration()
+        activeBridgeGeneration = bridgeGen
+        return M2mBridgeProcessManager.start(
+            context = this,
+            artifacts = artifacts,
+            tunInterface = tun,
+            generation = bridgeGen,
+            onUnexpectedExit = { exitCode, tail ->
+                serviceScope.launch {
+                    handleUnexpectedRuntimeExit(artifacts.candidate.name, sessionId, "m2m bridge exited ($exitCode): $tail")
+                }
+            },
+        ).getOrElse { error ->
+            if (activeBridgeGeneration == bridgeGen) activeBridgeGeneration = null
+            LogManager.logError("VPN", "Failed to start bridge: ${error.message}")
+            closeTunInterface()
+            M2mProcessManager.stop(expectedGeneration = coreGeneration)
+            activeCoreGeneration = null
+            M2mManager.onTunDestroyed()
+            handleRuntimeFailureLocked(artifacts.candidate.name, sessionId, error.message ?: "Failed to start m2m bridge")
+            null
+        }
+    }
+
+    private fun stopRuntimeLocked(
+        disableVpn: Boolean,
+        stopService: Boolean,
+        idleMessage: String? = null,
+    ) {
         val runningName = M2mManager.state.value.runningCandidateName
         LogManager.logInfo("VPN", "Stopping runtime: candidate=$runningName, disableVpn=$disableVpn, stopService=$stopService")
         retryHandler.cancelPendingRetry("runtime stopping")
         runtimeSessionId = 0L
-        M2mManager.onTunDestroyed()
         clearPendingLogLevel()
         M2mConfigCacheManager.cancelDownload()
         M2mCoreManager.cancelDownload()
-        unregisterPhysicalNetworkCallback()
-        M2mPluginCore.socketProtector = null
-        val bridgeStopped = M2mBridgeProcessManager.stop()
-        closeTunInterface()
-        val stopped = M2mProcessManager.stop() ?: bridgeStopped
+        val stopped = teardownRuntimeResources()
         if (disableVpn) {
             retryHandler.retryAttempts = 0
             M2mManager.setEnabled(false)
         } else {
             M2mManager.clearRunningCandidate(
                 status = M2mRuntimeStatus.idle,
-                message = if (stopped == null) "m2m 已停止" else "Stopped $stopped",
+                message = idleMessage ?: if (stopped == null) "m2m 已停止" else "Stopped $stopped",
             )
         }
         if (stopService) {
@@ -464,6 +421,19 @@ class MfcaM2mService : VpnService() {
         } else {
             MfcaM2mNotificationHelper.updateNotification(this)
         }
+    }
+
+    /** 严格逆序回收底层运行资源：先 bridge → TUN → core（内部先关连接），最后释放保护钩子与状态。 */
+    private fun teardownRuntimeResources(): String? {
+        val bridgeStopped = M2mBridgeProcessManager.stop()
+        activeBridgeGeneration = null
+        closeTunInterface()
+        val coreStopped = M2mProcessManager.stop()
+        activeCoreGeneration = null
+        physicalNetworkTracker.unregister()
+        M2mPluginCore.socketProtector = null
+        M2mManager.onTunDestroyed()
+        return coreStopped ?: bridgeStopped
     }
 
     private suspend fun handleUnexpectedRuntimeExit(candidateName: String, sessionId: Long, message: String) {
@@ -481,11 +451,7 @@ class MfcaM2mService : VpnService() {
         val retryReason = retryHandler.nextRetryReason(candidateName, sessionId)
         LogManager.logError("VPN", "Runtime failure for $candidateName: $message (retryReason=$retryReason)")
         runtimeSessionId = 0L
-        M2mManager.onTunDestroyed()
-        M2mPluginCore.socketProtector = null
-        M2mBridgeProcessManager.stop()
-        closeTunInterface()
-        M2mProcessManager.stop()
+        teardownRuntimeResources()
 
         if (retryReason == null) {
             LogManager.logWarn("VPN", "Scheduling retry #${retryHandler.retryAttempts + 1} for $candidateName")
@@ -506,74 +472,12 @@ class MfcaM2mService : VpnService() {
     }
 
     companion object {
-        @Volatile private var pendingApiPort: Int = 0
-        @Volatile private var pendingApiSecret: String? = null
-        @Volatile private var pendingLogLevel: M2mLogLevel? = null
+        fun setPendingLogLevel(apiPort: Int, apiSecret: String?, logLevel: M2mLogLevel?) =
+            MfcaM2mLogLevelApplier.setPending(apiPort, apiSecret, logLevel)
 
-        fun setPendingLogLevel(apiPort: Int, apiSecret: String?, logLevel: M2mLogLevel?) {
-            pendingApiPort = apiPort
-            pendingApiSecret = apiSecret
-            pendingLogLevel = logLevel
-        }
+        fun clearPendingLogLevel() = MfcaM2mLogLevelApplier.clearPending()
 
-        fun clearPendingLogLevel() {
-            pendingApiPort = 0
-            pendingApiSecret = null
-            pendingLogLevel = null
-        }
-
-        fun tryApplyPendingLogLevel() {
-            val port = pendingApiPort
-            val secret = pendingApiSecret
-            val level = pendingLogLevel ?: return
-            if (port == 0) return
-            clearPendingLogLevel()
-            CoroutineScope(Dispatchers.IO).launch {
-                val maxAttempts = 5
-                val delayMs = 1000L
-                var lastError: String? = null
-                for (attempt in 1..maxAttempts) {
-                    var conn: HttpURLConnection? = null
-                    try {
-                        val url = URL("http://127.0.0.1:$port/configs")
-                        conn = url.openConnection() as HttpURLConnection
-                        conn.requestMethod = "PATCH"
-                        conn.doOutput = true
-                        conn.connectTimeout = 2000
-                        conn.readTimeout = 2000
-                        conn.setRequestProperty("Content-Type", "application/json")
-                        if (!secret.isNullOrBlank()) {
-                            conn.setRequestProperty("Authorization", "Bearer $secret")
-                        }
-                        val body = """{"log-level": "${level.name}"}"""
-                        conn.outputStream.use { it.write(body.toByteArray()) }
-                        val code = conn.responseCode
-                        if (code in 200..299) {
-                            LogManager.logDebug("VPN", "Applied log-level via API: ${level.name}")
-                            return@launch
-                        }
-                        lastError = "HTTP $code"
-                        if (code != 502) {
-                            val error = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
-                            LogManager.logWarn("VPN", "Failed to apply log-level via API: $lastError $error")
-                            return@launch
-                        }
-                    } catch (e: Exception) {
-                        lastError = e.message
-                        if (attempt < maxAttempts) {
-                            delay(delayMs)
-                            continue
-                        }
-                    } finally {
-                        conn?.disconnect()
-                    }
-                    if (attempt < maxAttempts) {
-                        delay(delayMs)
-                    }
-                }
-                LogManager.logWarn("VPN", "Failed to apply log-level after $maxAttempts attempts: $lastError")
-            }
-        }
+        fun tryApplyPendingLogLevel() = MfcaM2mLogLevelApplier.tryApplyPending()
 
         const val TUN_MTU = 1500
         const val TUN_SUBNET_PREFIX = 30

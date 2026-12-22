@@ -4,11 +4,8 @@ import android.content.Context
 import info.loveyu.mfca.config.models.AppMatchProfileConfig
 import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.M2mInputConfig
-import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
-import info.loveyu.mfca.m2m.config.M2mProfileManager
 import info.loveyu.mfca.m2m.config.M2mProviderClient
 import info.loveyu.mfca.m2m.config.M2mRuntimeApiClient
-import info.loveyu.mfca.m2m.models.M2mAppMatchProfileState
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
 import info.loveyu.mfca.m2m.models.M2mConnectionsSnapshot
@@ -25,25 +22,29 @@ import info.loveyu.mfca.m2m.models.M2mSwitchRecord
 import info.loveyu.mfca.m2m.models.M2mTrafficStats
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
+import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.m2m.traffic.M2mTrafficStatsCollector
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import java.net.ServerSocket
-import java.util.concurrent.Callable
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 
 object M2mManager {
-    private const val LOCAL_PROXY_PORT = 17890
     const val AUTO_SWITCH_DEBOUNCE_MS = 5_000L
     internal const val PREFETCH_RETRY_BACKOFF_MS = 5 * 60_000L
-    private const val BATCH_MAX_CONCURRENCY = 4
+
+    /** 主配置重载后建议对正在运行的 M2M 执行的联动动作。 */
+    enum class ConfigSyncAction {
+        NONE,
+        STOP,
+        RESTART,
+    }
 
     private val trafficCollector = M2mTrafficStatsCollector()
+    private val switchCoordinator = M2mSwitchCoordinator(AUTO_SWITCH_DEBOUNCE_MS)
 
     val trafficStats: StateFlow<M2mTrafficStats?> get() = trafficCollector.trafficStats
 
@@ -63,8 +64,6 @@ object M2mManager {
     @Volatile private var apiSecret: String = ""
     @Volatile private var localProxyPort: Int = 0
 
-    @Volatile private var pendingSwitchCandidateName: String? = null
-    @Volatile private var pendingSwitchSinceMs: Long = 0L
     @Volatile private var lastPrefetchCandidateName: String? = null
     @Volatile private var lastDecisionReason: String? = null
     @Volatile private var pendingRestartReason: String? = null
@@ -89,19 +88,38 @@ object M2mManager {
         pluginUrl: String? = null,
         downloadProxy: String? = null,
         globalAppMatchProfiles: Map<String, AppMatchProfileConfig> = emptyMap(),
-    ) {
-        appContext = context.applicationContext
-        store = M2mStateStore(context.applicationContext)
-        configs = vpnConfigs
-        appMatchProfiles = globalAppMatchProfiles
-        m2mCoreUrl = pluginUrl
-        configDownloadProxy = downloadProxy
-        LogManager.logInfo(
-            "VPN",
-            "M2mManager initialized: ${vpnConfigs.size} configs, ${globalAppMatchProfiles.size} appMatchProfiles, pluginUrl=${pluginUrl?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}, downloadProxy=${downloadProxy?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}"
-        )
-        rebuildState()
-    }
+    ): ConfigSyncAction =
+        synchronized(stateLock) {
+            val prevConfigs = configs
+            val prevProfiles = appMatchProfiles
+            val prevCoreUrl = m2mCoreUrl
+            val runningName = stateFlow.value.runningCandidateName ?: M2mProcessManager.current()?.candidateName
+            val hasLiveRuntime =
+                runningName != null || M2mProcessManager.isRunning() || M2mBridgeProcessManager.isRunning()
+
+            appContext = context.applicationContext
+            store = M2mStateStore(context.applicationContext)
+            configs = vpnConfigs
+            appMatchProfiles = globalAppMatchProfiles
+            m2mCoreUrl = pluginUrl
+            configDownloadProxy = downloadProxy
+            LogManager.logInfo(
+                "VPN",
+                "M2mManager initialized: ${vpnConfigs.size} configs, ${globalAppMatchProfiles.size} appMatchProfiles, pluginUrl=${pluginUrl?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}, downloadProxy=${downloadProxy?.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }}",
+            )
+            rebuildState(runningCandidateName = runningName)
+            switchCoordinator.computeConfigSyncAction(
+                hasLiveRuntime = hasLiveRuntime,
+                runningName = runningName,
+                prevConfigs = prevConfigs,
+                newConfigs = vpnConfigs,
+                prevProfiles = prevProfiles,
+                newProfiles = globalAppMatchProfiles,
+                prevCoreUrl = prevCoreUrl,
+                newCoreUrl = pluginUrl,
+                rebuiltState = stateFlow.value,
+            )
+        }
 
     fun clear() {
         val prevCount = configs.size
@@ -185,343 +203,143 @@ object M2mManager {
         }
     }
 
-    /**
-     * 在当前网络环境下临时手动选中指定候选。
-     * 硬性约束：仅允许选择 enabled=true 且满足 when/deny（未被 deny）且已缓存的候选。
-     */
-    fun selectManualCandidate(name: String): Result<Unit> {
-        val context = appContext ?: return Result.failure(IllegalStateException("M2mManager 未初始化"))
-        val stateStore = store ?: return Result.failure(IllegalStateException("M2mManager 未初始化"))
-        val config =
-            configs.firstOrNull { it.name == name }
-                ?: return Result.failure(IllegalArgumentException("未找到候选配置: $name"))
-        if (!config.enabled) {
-            return Result.failure(IllegalStateException("候选 $name 已在配置中禁用"))
+    /** 在当前网络环境下临时手动选中指定候选（仅允许 enabled && 网络命中 && 已缓存）。 */
+    fun selectManualCandidate(name: String): Result<Unit> =
+        switchCoordinator.selectManualCandidate(appContext, store, configs, stateFlow.value, name).onSuccess {
+            rebuildState()
         }
-        val networkResult = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
-        if (!networkResult.enabled) {
-            return Result.failure(
-                IllegalStateException(
-                    "候选 $name 在当前网络环境不可用: ${networkResult.reason ?: "未满足条件"}",
-                ),
-            )
-        }
-        if (!M2mConfigCacheManager.inspect(context, config).isCached) {
-            return Result.failure(IllegalStateException("候选 $name 配置尚未缓存，请先下载"))
-        }
-        val snapshot = NetworkChecker.getCurrentSnapshot(context)
-        val fp = M2mSwitchResolver.formatNetworkFingerprint(snapshot.networkType, snapshot.ssid, snapshot.bssid)
-        val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
-        val from = stateFlow.value.runningCandidateName ?: stateFlow.value.activeCandidateName
-        stateStore.setManualSelection(name, fp)
-        clearPendingSwitch()
-        stateStore.appendSwitchRecord(
-            M2mSwitchRecord(
-                timestampMs = System.currentTimeMillis(),
-                fromCandidate = from,
-                toCandidate = name,
-                mode = M2mSwitchMode.manual,
-                reason = "手动临时切换（下次切网自动恢复规则）",
-                networkSummary = summary,
-            ),
-        )
-        LogManager.logInfo("VPN", "Manual candidate selected for current network: $name ($summary)")
-        rebuildState()
-        return Result.success(Unit)
-    }
 
     /** 恢复自动规则切换模式，清除当前网络的手动临时选择。 */
     fun switchToAutoMode() {
-        val context = appContext ?: return
-        val stateStore = store ?: return
-        val wasManual = stateStore.getSwitchMode() == M2mSwitchMode.manual
-        stateStore.clearManualSelection()
-        clearPendingSwitch()
-        if (wasManual) {
-            val snapshot = NetworkChecker.getCurrentSnapshot(context)
-            val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
-            LogManager.logInfo("VPN", "Switch mode reset to auto manually ($summary)")
-        }
+        switchCoordinator.switchToAutoMode(appContext, store)
         rebuildState()
     }
 
     private fun clearPendingSwitch() {
-        pendingSwitchCandidateName = null
-        pendingSwitchSinceMs = 0L
+        switchCoordinator.clearPending()
     }
 
-    /**
-     * 评估自动切换防抖窗口（5 秒）。
-     * - 手动模式跳过防抖，立即允许切换；
-     * - 自动模式目标变化后等待 [AUTO_SWITCH_DEBOUNCE_MS] 毫秒再返回 0L（可执行）。
-     * @return 0L 表示可以立即切换；大于 0 表示还需等待的毫秒数。
-     */
+    /** 评估自动切换防抖窗口（5 秒），返回 0L 表示可立即执行，否则返回剩余等待毫秒数。 */
     fun checkSwitchDebounceRemainingMs(targetCandidateName: String?, nowMs: Long = System.currentTimeMillis()): Long {
-        var shouldRebuild = false
-        val remaining = synchronized(stateLock) {
-            val currentState = stateFlow.value
-            if (targetCandidateName == null || targetCandidateName == currentState.runningCandidateName) {
-                if (pendingSwitchCandidateName != null) {
-                    clearPendingSwitch()
-                    shouldRebuild = true
-                }
-                return@synchronized 0L
+        val (remaining, shouldRebuild) =
+            synchronized(stateLock) {
+                switchCoordinator.checkDebounceLocked(stateFlow.value, targetCandidateName, nowMs)
             }
-            // 冷启动或正在切换中时不进入防抖，避免首启延迟和重复打印防抖日志
-            if (currentState.runningCandidateName == null || currentState.isBusy) {
-                clearPendingSwitch()
-                return@synchronized 0L
-            }
-            if (currentState.switchMode == M2mSwitchMode.manual) {
-                clearPendingSwitch()
-                return@synchronized 0L
-            }
-            if (pendingSwitchCandidateName != targetCandidateName) {
-                pendingSwitchCandidateName = targetCandidateName
-                pendingSwitchSinceMs = nowMs
-                LogManager.logInfo("VPN", "Auto-switch debouncing: waiting ${AUTO_SWITCH_DEBOUNCE_MS}ms before switching to $targetCandidateName")
-                shouldRebuild = true
-                return@synchronized AUTO_SWITCH_DEBOUNCE_MS
-            }
-            val elapsed = nowMs - pendingSwitchSinceMs
-            if (elapsed >= AUTO_SWITCH_DEBOUNCE_MS) {
-                clearPendingSwitch()
-                return@synchronized 0L
-            }
-            AUTO_SWITCH_DEBOUNCE_MS - elapsed
-        }
         if (shouldRebuild) rebuildState()
         return remaining
     }
 
-    private val builtInLockedProfiles = setOf("global", "proxyOnly")
-
-    private val defaultAppMatchProfiles: Map<String, AppMatchProfileConfig> =
-        linkedMapOf(
-            "global" to AppMatchProfileConfig(mode = M2mAccessControlMode.acceptAll, packages = emptyList()),
-            "proxyOnly" to AppMatchProfileConfig(mode = M2mAccessControlMode.proxyOnly, packages = emptyList()),
-        )
-
-    private fun effectiveAppMatchProfileDefs(): Map<String, AppMatchProfileConfig> {
-        val base = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
-        val customNames = store?.getCustomAppMatchProfileNames().orEmpty()
-        if (customNames.isEmpty()) return base
-        val merged = LinkedHashMap(base)
-        customNames.forEach { name ->
-            if (name !in builtInLockedProfiles && !merged.containsKey(name)) {
-                merged[name] = AppMatchProfileConfig(mode = M2mAccessControlMode.include, packages = emptyList())
-            }
-        }
-        return merged
-    }
+    // ── 分应用匹配方案与偏好覆盖 ──
 
     fun createAppMatchProfile(
         profileName: String,
         mode: M2mAccessControlMode = M2mAccessControlMode.include,
         packages: List<String> = emptyList(),
-    ): Result<Unit> {
-        val trimmed = profileName.trim()
-        if (trimmed.isEmpty()) {
-            return Result.failure(IllegalArgumentException("方案名称不能为空"))
-        }
-        if (!trimmed.matches(Regex("^[a-zA-Z0-9._-]+$"))) {
-            return Result.failure(IllegalArgumentException("方案名称仅支持字母、数字、点、下划线和短横线"))
-        }
-        if (trimmed in builtInLockedProfiles) {
-            return Result.failure(IllegalArgumentException("不能覆盖内置方案 $trimmed"))
-        }
+    ): Result<Unit> =
         synchronized(stateLock) {
-            val stateStore = store ?: return Result.failure(IllegalStateException("M2mManager 尚未初始化"))
-            val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
-            if (!baseDefs.containsKey(trimmed)) {
-                stateStore.addCustomAppMatchProfileName(trimmed)
-            }
-            stateStore.setAppMatchProfileOverride(trimmed, mode, packages)
-            val running = stateFlow.value.runningCandidateName
-            val runningProfile =
-                running?.let { name ->
-                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
-                }
-            if (running != null && runningProfile == trimmed) {
-                markNeedsRestartIfRunning("分应用方案 $trimmed 已更新，需重启生效")
-            }
-            rebuildState()
+            M2mAppMatchProfileOps.create(profileName, mode, packages, appMatchProfiles, store, stateFlow.value) {
+                markNeedsRestartIfRunning(it)
+            }.onSuccess { rebuildState() }
         }
-        return Result.success(Unit)
-    }
 
-    fun deleteCustomAppMatchProfile(profileName: String) {
+    fun deleteCustomAppMatchProfile(profileName: String) =
         synchronized(stateLock) {
-            val stateStore = store ?: return
-            if (profileName in builtInLockedProfiles) return
-            val baseDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
-            if (baseDefs.containsKey(profileName)) {
-                // YAML 中已定义的方案只允许恢复默认，不删除
-                resetAppMatchProfile(profileName)
-                return
-            }
-            val running = stateFlow.value.runningCandidateName
-            val runningProfile =
-                running?.let { name ->
-                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
-                }
-            stateStore.removeCustomAppMatchProfileName(profileName)
-            stateStore.clearAppMatchProfileOverride(profileName)
-            if (stateStore.getSelectedAppMatchProfile() == profileName) {
-                stateStore.setSelectedAppMatchProfile(null)
-            }
-            if (running != null && runningProfile == profileName) {
-                markNeedsRestartIfRunning("分应用方案 $profileName 已删除，需重启生效")
-            }
-            rebuildState()
-        }
-    }
-
-    fun selectGlobalAppMatchProfile(profileName: String) {
-        synchronized(stateLock) {
-            if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
-                LogManager.logWarn("VPN", "Attempted to select unknown appMatchProfile: $profileName")
-                return
-            }
-            val stateStore = store ?: return
-            val prev = stateStore.getSelectedAppMatchProfile()
-            stateStore.setSelectedAppMatchProfile(profileName)
-            if (prev != profileName) {
-                val running = stateFlow.value.runningCandidateName
-                val runningBound =
-                    running?.let { name ->
-                        stateFlow.value.candidates.firstOrNull { it.config.name == name }?.boundAppMatchProfileName
-                    }
-                if (running != null && runningBound == null) {
-                    markNeedsRestartIfRunning("全局分应用方案已切换至 $profileName，需重启生效")
-                }
+            if (M2mAppMatchProfileOps.deleteCustom(profileName, appMatchProfiles, store, stateFlow.value) { markNeedsRestartIfRunning(it) }) {
                 rebuildState()
             }
         }
-    }
 
-    fun updateAppMatchProfile(profileName: String, mode: M2mAccessControlMode, packages: List<String>) {
-        if (profileName in builtInLockedProfiles) {
-            LogManager.logWarn("VPN", "Attempted to modify built-in read-only appMatchProfile: $profileName")
-            return
-        }
+    fun selectGlobalAppMatchProfile(profileName: String) =
         synchronized(stateLock) {
-            if (!effectiveAppMatchProfileDefs().containsKey(profileName)) {
-                LogManager.logWarn("VPN", "Attempted to update unknown appMatchProfile: $profileName")
-                return
+            if (M2mAppMatchProfileOps.selectGlobal(profileName, appMatchProfiles, store, stateFlow.value) { markNeedsRestartIfRunning(it) }) {
+                rebuildState()
             }
-            store?.setAppMatchProfileOverride(profileName, mode, packages)
-            val running = stateFlow.value.runningCandidateName
-            val runningProfile =
-                running?.let { name ->
-                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
-                }
-            if (running != null && runningProfile == profileName) {
-                markNeedsRestartIfRunning("分应用方案 $profileName 已修改，需重启生效")
+        }
+
+    fun updateAppMatchProfile(profileName: String, mode: M2mAccessControlMode, packages: List<String>) =
+        synchronized(stateLock) {
+            if (M2mAppMatchProfileOps.update(profileName, mode, packages, appMatchProfiles, store, stateFlow.value) { markNeedsRestartIfRunning(it) }) {
+                rebuildState()
             }
+        }
+
+    fun resetAppMatchProfile(profileName: String) =
+        synchronized(stateLock) {
+            M2mAppMatchProfileOps.reset(profileName, store, stateFlow.value) { markNeedsRestartIfRunning(it) }
             rebuildState()
         }
-    }
 
-    fun resetAppMatchProfile(profileName: String) {
-        synchronized(stateLock) {
-            store?.clearAppMatchProfileOverride(profileName)
-            val running = stateFlow.value.runningCandidateName
-            val runningProfile =
-                running?.let { name ->
-                    stateFlow.value.candidates.firstOrNull { it.config.name == name }?.effectiveAppMatchProfileName
-                }
-            if (running != null && runningProfile == profileName) {
-                markNeedsRestartIfRunning("分应用方案 $profileName 已恢复 YAML 默认，需重启生效")
-            }
-            rebuildState()
-        }
-    }
-
-    fun setCandidateAppMatchProfileOverride(candidateName: String, profileName: String?) {
+    private inline fun <T> updateSetting(
+        prev: T,
+        next: T,
+        restartReason: String,
+        targetCandidateName: String? = null,
+        applyValue: (M2mStateStore) -> Unit,
+    ) {
         val stateStore = store ?: return
-        val prev = stateStore.getCandidateAppMatchProfileOverride(candidateName)
-        stateStore.setCandidateAppMatchProfileOverride(candidateName, profileName)
-        if (prev != profileName) {
-            markNeedsRestartIfRunning("分应用匹配绑定已修改，需重启生效", targetCandidateName = candidateName)
+        applyValue(stateStore)
+        if (prev != next) {
+            markNeedsRestartIfRunning(restartReason, targetCandidateName = targetCandidateName)
             rebuildState()
         }
     }
+
+    fun setCandidateAppMatchProfileOverride(candidateName: String, profileName: String?) =
+        updateSetting(
+            prev = store?.getCandidateAppMatchProfileOverride(candidateName),
+            next = profileName,
+            restartReason = "分应用匹配绑定已修改，需重启生效",
+            targetCandidateName = candidateName,
+        ) { it.setCandidateAppMatchProfileOverride(candidateName, profileName) }
 
     fun getCandidateAppMatchProfileOverride(candidateName: String): String? =
         store?.getCandidateAppMatchProfileOverride(candidateName)
 
     fun getGlobalLocalPort(): Int? = store?.getGlobalLocalPort()
 
-    fun setGlobalLocalPort(port: Int?) {
-        val prev = store?.getGlobalLocalPort()
-        store?.setGlobalLocalPort(port)
-        if (prev != port) {
-            markNeedsRestartIfRunning("全局本地端口已修改，需重启生效")
-            rebuildState()
+    fun setGlobalLocalPort(port: Int?) =
+        updateSetting(store?.getGlobalLocalPort(), port, "全局本地端口已修改，需重启生效") {
+            it.setGlobalLocalPort(port)
         }
-    }
 
     fun getOverridePort(candidateName: String): Int? = store?.getGlobalLocalPort()
 
-    fun setOverridePort(candidateName: String, port: Int?) {
-        setGlobalLocalPort(port)
-    }
+    fun setOverridePort(candidateName: String, port: Int?) = setGlobalLocalPort(port)
 
     fun getOverrideRuleMode(candidateName: String): M2mRuleMode? = store?.getRuleMode(candidateName)
 
-    fun setOverrideRuleMode(candidateName: String, mode: M2mRuleMode?) {
-        val prev = store?.getRuleMode(candidateName)
-        store?.setRuleMode(candidateName, mode)
-        if (prev != mode) {
-            markNeedsRestartIfRunning("规则模式已修改，需重启生效", targetCandidateName = candidateName)
-            rebuildState()
+    fun setOverrideRuleMode(candidateName: String, mode: M2mRuleMode?) =
+        updateSetting(store?.getRuleMode(candidateName), mode, "规则模式已修改，需重启生效", candidateName) {
+            it.setRuleMode(candidateName, mode)
         }
-    }
 
     fun getOverrideLogLevel(candidateName: String): M2mLogLevel? = store?.getLogLevel(candidateName)
 
-    fun setOverrideLogLevel(candidateName: String, level: M2mLogLevel?) {
-        val prev = store?.getLogLevel(candidateName)
-        store?.setLogLevel(candidateName, level)
-        if (prev != level) {
-            markNeedsRestartIfRunning("日志级别已修改，需重启生效", targetCandidateName = candidateName)
-            rebuildState()
+    fun setOverrideLogLevel(candidateName: String, level: M2mLogLevel?) =
+        updateSetting(store?.getLogLevel(candidateName), level, "日志级别已修改，需重启生效", candidateName) {
+            it.setLogLevel(candidateName, level)
         }
-    }
 
     fun getUdpRelay(candidateName: String): Boolean = store?.getUdpRelay(candidateName) ?: false
 
-    fun setUdpRelay(candidateName: String, enabled: Boolean?) {
-        val prev = store?.getUdpRelay(candidateName)
-        store?.setUdpRelay(candidateName, enabled)
-        if (prev != enabled) {
-            markNeedsRestartIfRunning("UDP 转发设置已修改，需重启生效", targetCandidateName = candidateName)
-            rebuildState()
+    fun setUdpRelay(candidateName: String, enabled: Boolean?) =
+        updateSetting(store?.getUdpRelay(candidateName), enabled, "UDP 转发设置已修改，需重启生效", candidateName) {
+            it.setUdpRelay(candidateName, enabled)
         }
-    }
 
     fun getIpv6(candidateName: String): Boolean = store?.getIpv6(candidateName) ?: false
 
-    fun setIpv6(candidateName: String, enabled: Boolean?) {
-        val prev = store?.getIpv6(candidateName)
-        store?.setIpv6(candidateName, enabled)
-        if (prev != enabled) {
-            markNeedsRestartIfRunning("IPv6 设置已修改，需重启生效", targetCandidateName = candidateName)
-            rebuildState()
+    fun setIpv6(candidateName: String, enabled: Boolean?) =
+        updateSetting(store?.getIpv6(candidateName), enabled, "IPv6 设置已修改，需重启生效", candidateName) {
+            it.setIpv6(candidateName, enabled)
         }
-    }
 
     fun getDnsHijack(candidateName: String): Boolean = store?.getDnsHijack(candidateName) ?: true
 
-    fun setDnsHijack(candidateName: String, enabled: Boolean?) {
-        val prev = store?.getDnsHijack(candidateName)
-        store?.setDnsHijack(candidateName, enabled)
-        if (prev != enabled) {
-            markNeedsRestartIfRunning("DNS 劫持设置已修改，需重启生效", targetCandidateName = candidateName)
-            rebuildState()
+    fun setDnsHijack(candidateName: String, enabled: Boolean?) =
+        updateSetting(store?.getDnsHijack(candidateName), enabled, "DNS 劫持设置已修改，需重启生效", candidateName) {
+            it.setDnsHijack(candidateName, enabled)
         }
-    }
 
     fun getDownloadProxyOverride(): String? = store?.getDownloadProxy()
 
@@ -532,50 +350,33 @@ object M2mManager {
 
     fun getGlobalExcludePackages(): List<String> = store?.getGlobalExcludePackages() ?: emptyList()
 
-    fun setGlobalExcludePackages(packages: List<String>) {
-        val prev = store?.getGlobalExcludePackages() ?: emptyList()
-        store?.setGlobalExcludePackages(packages)
-        if (prev.toSet() != packages.toSet()) {
-            markNeedsRestartIfRunning("全局排除应用已修改，需重启生效")
-            rebuildState()
-        }
-    }
+    fun setGlobalExcludePackages(packages: List<String>) =
+        updateSetting(
+            prev = (store?.getGlobalExcludePackages() ?: emptyList()).toSet(),
+            next = packages.toSet(),
+            restartReason = "全局排除应用已修改，需重启生效",
+        ) { it.setGlobalExcludePackages(packages) }
 
     fun getSelectedCandidate(): M2mCandidateState? {
         return stateFlow.value.candidates.firstOrNull { it.isSelected && it.isAvailable }
     }
 
-    fun downloadConfig(context: Context, candidateName: String): Result<M2mConfigCacheState> {
-        val config =
-            configs.firstOrNull { it.name == candidateName }
-                ?: return Result.failure(IllegalArgumentException("Unknown m2m candidate: $candidateName"))
-        LogManager.logInfo("VPN", "Downloading config for $candidateName: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.configUrl)}")
-        val result = M2mConfigCacheManager.downloadConfig(context, config)
-        result.onSuccess { changed ->
-            LogManager.logInfo("VPN", "Config download succeeded for $candidateName (changed=$changed)")
-            if (changed) {
-                markNeedsRestartIfRunning("当前配置内容已更新，需重启生效", targetCandidateName = candidateName)
-            }
-        }
-            .onFailure { LogManager.logError("VPN", "Config download failed for $candidateName: ${it.message}") }
-        return result.map {
-            rebuildState()
-            M2mConfigCacheManager.inspect(context, config)
-        }
-    }
+    // ── 配置下载、核心插件与产物准备 ──
 
-    fun deleteCorePlugin(context: Context): Result<Unit> = runCatching {
-        LogManager.logInfo("VPN", "Deleting m2m core plugin")
-        M2mCoreManager.deleteCore(context)
-        rebuildState()
-    }.onFailure { LogManager.logError("VPN", "Failed to delete m2m core plugin: ${it.message}") }
+    fun downloadConfig(context: Context, candidateName: String): Result<M2mConfigCacheState> =
+        M2mPreparationOps.downloadConfig(
+            context = context,
+            configs = configs,
+            candidateName = candidateName,
+            onChanged = { markNeedsRestartIfRunning("当前配置内容已更新，需重启生效", targetCandidateName = candidateName) },
+            onRebuild = { rebuildState() },
+        )
 
-    fun downloadCorePlugin(context: Context): Result<Unit> = runCatching {
-        val url = m2mCoreUrl ?: throw IllegalStateException("未配置 plugin.m2mCore 下载地址")
-        LogManager.logInfo("VPN", "Downloading m2m core plugin from ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url)}")
-        M2mCoreManager.downloadCore(context, url, effectiveDownloadProxy()).getOrThrow()
-        rebuildState()
-    }.onFailure { LogManager.logError("VPN", "Failed to download m2m core plugin: ${it.message}") }
+    fun deleteCorePlugin(context: Context): Result<Unit> =
+        M2mPreparationOps.deleteCorePlugin(context) { rebuildState() }
+
+    fun downloadCorePlugin(context: Context): Result<Unit> =
+        M2mPreparationOps.downloadCorePlugin(context, m2mCoreUrl, effectiveDownloadProxy()) { rebuildState() }
 
     data class M2mBatchResult(
         val name: String,
@@ -606,138 +407,33 @@ object M2mManager {
     fun testAllConfigUrls(context: Context): List<M2mBatchResult> =
         M2mBatchOps.testAllConfigUrls(context, configs)
 
-    fun deleteConfigCache(context: Context, candidateName: String): Result<M2mConfigCacheState> {
-        val config =
-            configs.firstOrNull { it.name == candidateName }
-                ?: return Result.failure(IllegalArgumentException("Unknown m2m candidate: $candidateName"))
-        return M2mConfigCacheManager.deleteCache(context, candidateName).map {
-            rebuildState()
-            M2mConfigCacheManager.inspect(context, config)
-        }
-    }
+    fun deleteConfigCache(context: Context, candidateName: String): Result<M2mConfigCacheState> =
+        M2mPreparationOps.deleteConfigCache(context, configs, candidateName) { rebuildState() }
 
     /**
      * Called on every tick. Checks each candidate's auto-refresh schedule and downloads
      * if due. Returns true if a running candidate's config changed (caller should restart VPN).
      */
-    fun onTick(context: Context): Boolean {
-        val now = System.currentTimeMillis()
-        var runningConfigChanged = false
-        configs.forEach { config ->
-            if (config.refreshIntervalMs <= 0) return@forEach
-            val cacheState = M2mConfigCacheManager.inspect(context, config)
-            val nextRefreshMs = cacheState.nextRefreshMs ?: return@forEach
-            if (now < nextRefreshMs) return@forEach
-            LogManager.logInfo("VPN", "Auto-refreshing config for ${config.name}")
-            M2mConfigCacheManager.downloadConfig(context, config)
-                .onSuccess { changed ->
-                    rebuildState()
-                    if (changed && stateFlow.value.runningCandidateName == config.name) {
-                        LogManager.logInfo(
-                            "VPN",
-                            "Config changed for running candidate ${config.name}, signalling restart",
-                        )
-                        runningConfigChanged = true
-                    }
-                }
-                .onFailure { error ->
-                    LogManager.logWarn(
-                        "VPN",
-                        "Auto-refresh failed for ${config.name}: ${error.message}",
-                    )
-                }
-        }
-        // 高优命中但未缓存的候选，在后台单飞线程中自动预下载（失败后冷却避免每个 tick 重复请求）
-        val prefetchName = lastPrefetchCandidateName
-        if (prefetchName != null && now >= (prefetchRetryAfterMs[prefetchName] ?: 0L)) {
-            val prefetchConfig = configs.firstOrNull { it.name == prefetchName }
-            if (prefetchConfig != null && !M2mConfigCacheManager.inspect(context, prefetchConfig).isCached) {
-                LogManager.logInfo("VPN", "Prefetching matched uncached candidate: $prefetchName")
-                M2mConfigCacheManager.downloadConfig(context, prefetchConfig)
-                    .onSuccess {
-                        prefetchRetryAfterMs.remove(prefetchName)
-                        rebuildState()
-                        LogManager.logInfo("VPN", "Prefetch succeeded for $prefetchName")
-                    }
-                    .onFailure { error ->
-                        prefetchRetryAfterMs[prefetchName] = System.currentTimeMillis() + PREFETCH_RETRY_BACKOFF_MS
-                        LogManager.logWarn(
-                            "VPN",
-                            "Prefetch failed for $prefetchName (backoff ${PREFETCH_RETRY_BACKOFF_MS / 1000}s): ${error.message}",
-                        )
-                    }
-            }
-        }
-        return runningConfigChanged
-    }
+    fun onTick(context: Context): Boolean =
+        M2mPreparationOps.runPeriodicRefresh(
+            context = context,
+            configs = configs,
+            runningCandidateName = { stateFlow.value.runningCandidateName },
+            lastPrefetchCandidateName = lastPrefetchCandidateName,
+            prefetchRetryAfterMs = prefetchRetryAfterMs,
+            prefetchBackoffMs = PREFETCH_RETRY_BACKOFF_MS,
+            onRebuild = { rebuildState() },
+        )
 
-    fun prepareSelectedCandidate(context: Context): Result<PreparedM2mArtifacts> {
-        val selected = getSelectedCandidate()
-            ?: return Result.failure(IllegalStateException("No available m2m candidate selected"))
-        LogManager.logInfo("VPN", "Preparing VPN candidate ${selected.config.name}")
-        updateRuntimeStatus(M2mRuntimeStatus.preparing, "Preparing ${selected.config.name}")
-
-        // Step 1: Ensure config is cached (auto-download if needed)
-        val cachedSource =
-            M2mConfigCacheManager.getCachedSourceFile(context, selected.config.name)
-                ?: run {
-                    updateRuntimeStatus(M2mRuntimeStatus.preparing, "Downloading config for ${selected.config.name}")
-                    LogManager.logInfo("VPN", "Config not cached, auto-downloading for ${selected.config.name}")
-                    val dlResult = M2mConfigCacheManager.downloadConfig(context, selected.config)
-                    dlResult.onFailure { e ->
-                        LogManager.logError("VPN", "Config download failed for ${selected.config.name}: ${e.message}")
-                    }
-                    dlResult.getOrNull()
-                        ?.let { M2mConfigCacheManager.getCachedSourceFile(context, selected.config.name) }
-                }
-        if (cachedSource == null) {
-            LogManager.logError("VPN", "Failed to download config for ${selected.config.name}")
-            updateRuntimeStatus(M2mRuntimeStatus.error, "Failed to download config for ${selected.config.name}")
-            return Result.failure(IllegalStateException("Failed to download config for ${selected.config.name}"))
-        }
-
-        // Step 2: Ensure core is available (auto-download if needed)
-        return M2mCoreManager.ensureCore(context, m2mCoreUrl, effectiveDownloadProxy()).map { coreFile ->
-            LogManager.logInfo("VPN", "Prepared m2m core for ${selected.config.name}: ${coreFile.absolutePath}")
-            val effectivePort = store?.getGlobalLocalPort() ?: LOCAL_PROXY_PORT
-            val effectiveRuleMode = store?.getRuleMode(selected.config.name)
-            val effectiveLogLevel = store?.getLogLevel(selected.config.name)
-            val effectiveUdpRelay = store?.getUdpRelay(selected.config.name) ?: false
-            val effectiveIpv6 = store?.getIpv6(selected.config.name) ?: false
-            val effectiveDnsHijack = store?.getDnsHijack(selected.config.name) ?: true
-            val apiPort = ServerSocket(0).use { it.localPort }
-            val apiSecret = store?.getOrCreateApiSecret() ?: ""
-            LogManager.logDebug("VPN", "Effective settings for ${selected.config.name}: port=$effectivePort, apiPort=$apiPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack")
-            val profileFile = M2mProfileManager.buildRuntimeProfile(
-                context,
-                selected.config.name,
-                cachedSource.readText(),
-                effectivePort,
-                apiPort,
-                apiSecret,
-                effectiveRuleMode,
-                effectiveLogLevel,
-            ).getOrThrow()
-            LogManager.logInfo("VPN", "Prepared VPN profile for ${selected.config.name}: ${profileFile.absolutePath}")
-            PreparedM2mArtifacts(
-                candidate = selected.config,
-                coreFilePath = coreFile.absolutePath,
-                profileFilePath = profileFile.absolutePath,
-                localProxyPort = effectivePort,
-                apiPort = apiPort,
-                apiSecret = apiSecret,
-                udpRelay = effectiveUdpRelay,
-                dnsHijack = effectiveDnsHijack,
-                logLevel = effectiveLogLevel,
-                ipv6 = effectiveIpv6,
-            )
-        }.onSuccess {
-            updateRuntimeStatus(M2mRuntimeStatus.prepared, "Prepared ${it.candidate.name}")
-        }.onFailure { error ->
-            LogManager.logError("VPN", "Failed to prepare VPN artifacts: ${error.message}")
-            updateRuntimeStatus(M2mRuntimeStatus.error, error.message ?: "Failed to prepare m2m")
-        }
-    }
+    fun prepareSelectedCandidate(context: Context): Result<PreparedM2mArtifacts> =
+        M2mPreparationOps.prepareSelectedCandidate(
+            context = context,
+            selected = getSelectedCandidate(),
+            store = store,
+            m2mCoreUrl = m2mCoreUrl,
+            downloadProxy = effectiveDownloadProxy(),
+            onStatusChange = { status, msg -> updateRuntimeStatus(status, msg) },
+        )
 
     fun markRunning(candidateName: String, message: String) {
         synchronized(stateLock) {
@@ -809,189 +505,32 @@ object M2mManager {
         runtimeStatus: M2mRuntimeStatus? = null,
         statusMessage: String? = null,
         runningCandidateName: String? = stateFlow.value.runningCandidateName,
-    ) = synchronized(stateLock) {
-        val current = stateFlow.value
-        val effectiveRuntimeStatus = runtimeStatus ?: current.runtimeStatus
-        val effectiveStatusMessage = statusMessage ?: current.statusMessage
-        val context = appContext ?: return
-        val stateStore = store ?: return
-        val enabled = stateStore.isGlobalEnabled(defaultValue = false)
-        val snapshot = NetworkChecker.getCurrentSnapshot(context)
-        val networkFp = M2mSwitchResolver.formatNetworkFingerprint(snapshot.networkType, snapshot.ssid, snapshot.bssid)
-        val networkSummary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
-        val globalCoreState = M2mCoreManager.inspectCore(context)
-
-        val baseProfileDefs = appMatchProfiles.ifEmpty { defaultAppMatchProfiles }
-        val profileDefs = effectiveAppMatchProfileDefs()
-        val savedGlobalProfile = stateStore.getSelectedAppMatchProfile()
-        val selectedGlobalProfileName =
-            when {
-                savedGlobalProfile != null && profileDefs.containsKey(savedGlobalProfile) -> savedGlobalProfile
-                profileDefs.isNotEmpty() -> profileDefs.keys.first()
-                else -> null
-            }
-        val profileStates =
-            profileDefs.entries.map { (name, cfg) ->
-                val isEditable = name !in builtInLockedProfiles
-                val isCustomOnly = !baseProfileDefs.containsKey(name)
-                val effectiveProfileMode =
-                    if (isEditable) stateStore.getAppMatchProfileMode(name, cfg.mode) else cfg.mode
-                val effectiveProfilePackages =
-                    if (isEditable) stateStore.getAppMatchProfilePackages(name, cfg.packages) else cfg.packages
-                M2mAppMatchProfileState(
-                    name = name,
-                    mode = effectiveProfileMode,
-                    packages = effectiveProfilePackages,
-                    isOverridden = isEditable && !isCustomOnly && stateStore.hasAppMatchProfileOverride(name),
-                    isSelected = name == selectedGlobalProfileName,
-                    isEditable = isEditable,
-                    isCustomOnly = isCustomOnly,
+    ) {
+        synchronized(stateLock) {
+            val context = appContext ?: return
+            val stateStore = store ?: return
+            val built =
+                M2mStateBuilder.build(
+                    context = context,
+                    stateStore = stateStore,
+                    configs = configs,
+                    appMatchProfiles = appMatchProfiles,
+                    m2mCoreUrl = m2mCoreUrl,
+                    downloadProxy = effectiveDownloadProxy(),
+                    current = stateFlow.value,
+                    runtimeStatus = runtimeStatus,
+                    statusMessage = statusMessage,
+                    runningCandidateName = runningCandidateName,
+                    pendingSwitchCandidateName = switchCoordinator.pendingTargetKey,
+                    pendingRestartReason = pendingRestartReason,
                 )
+            if (built.resetManualToAuto) {
+                clearPendingSwitch()
             }
-        val profileStateByName = profileStates.associateBy { it.name }
-
-        val unsortedCandidates = configs.map { config ->
-            val overrideBinding = stateStore.getCandidateAppMatchProfileOverride(config.name)
-            val boundProfileName =
-                when {
-                    overrideBinding == null -> config.appMatchProfile?.takeIf { it.isNotBlank() }
-                    overrideBinding.isBlank() -> null
-                    else -> overrideBinding
-                }
-            val targetProfileName = boundProfileName ?: selectedGlobalProfileName
-            val matchedProfile =
-                targetProfileName?.let { name ->
-                    profileStateByName[name]
-                        ?: run {
-                            LogManager.logWarn(
-                                "VPN",
-                                "Candidate ${config.name} references unknown appMatchProfile '$name', fallback to acceptAll",
-                            )
-                            null
-                        }
-                }
-            val effectiveMode = matchedProfile?.mode ?: M2mAccessControlMode.acceptAll
-            val effectivePackages = matchedProfile?.packages ?: emptyList()
-            val networkAvailability = if (!config.enabled) {
-                NetworkChecker.EnableResult(enabled = false, reason = "已在配置中禁用")
-            } else {
-                NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
-            }
-            val configCacheState = M2mConfigCacheManager.inspect(context, config)
-            M2mCandidateState(
-                config = config,
-                effectiveAccessControlMode = effectiveMode,
-                effectivePackages = effectivePackages,
-                boundAppMatchProfileName = boundProfileName,
-                effectiveAppMatchProfileName = matchedProfile?.name,
-                coreState = globalCoreState,
-                configCacheState = configCacheState,
-                isAvailable = networkAvailability.enabled && configCacheState.isCached,
-                availabilityReason = when {
-                    !networkAvailability.enabled -> networkAvailability.reason
-                    !configCacheState.isCached -> "配置未缓存，请先下载配置"
-                    else -> null
-                },
-                networkMatched = networkAvailability.enabled,
-                matchReason = if (networkAvailability.enabled) {
-                    config.whenCondition?.takeIf { it.isNotBlank() }?.let { "命中 when: $it" } ?: "无限制条件（默认命中）"
-                } else {
-                    networkAvailability.reason ?: "未满足当前网络条件"
-                },
-                effectivePriority = config.priority,
-            )
+            lastPrefetchCandidateName = built.prefetchCandidateName
+            lastDecisionReason = built.decisionReason
+            updateState(built.uiState)
         }
-        val sortedCandidates = M2mSwitchResolver.sortByPriority(unsortedCandidates)
-        val decision = M2mSwitchResolver.resolve(
-            sortedCandidates = sortedCandidates,
-            switchMode = stateStore.getSwitchMode(),
-            manualCandidateName = stateStore.getManualCandidateName(),
-            manualNetworkFingerprint = stateStore.getManualNetworkFingerprint(),
-            currentNetworkFingerprint = networkFp,
-            runningCandidateName = runningCandidateName,
-        )
-        if (decision.resetManualToAuto) {
-            stateStore.clearManualSelection()
-            clearPendingSwitch()
-            stateStore.appendSwitchRecord(
-                M2mSwitchRecord(
-                    timestampMs = System.currentTimeMillis(),
-                    fromCandidate = runningCandidateName,
-                    toCandidate = decision.activeCandidateName,
-                    mode = M2mSwitchMode.auto,
-                    reason = decision.reason,
-                    networkSummary = networkSummary,
-                ),
-            )
-            LogManager.logInfo("VPN", "Manual mode auto-reset to auto: ${decision.reason}")
-        }
-        lastPrefetchCandidateName = decision.prefetchCandidateName
-        lastDecisionReason = decision.reason
-
-        val activeName = decision.activeCandidateName
-        val focusName = runningCandidateName ?: activeName
-        val focusCandidate = focusName?.let { name -> sortedCandidates.firstOrNull { it.config.name == name } }
-        val activeRuleMode = focusName?.let { stateStore.getRuleMode(it) }
-        val activeLogLevel = focusName?.let { stateStore.getLogLevel(it) }
-        if (activeName == null && enabled) {
-            LogManager.logWarn(
-                "VPN",
-                "No available candidate to resolve (candidates=${sortedCandidates.size}, reason=${decision.reason})",
-            )
-        }
-        val switchHistory = stateStore.getSwitchHistory()
-        val lastRecord = switchHistory.firstOrNull()
-        val normalizedRuntimeStatus = when {
-            !enabled -> M2mRuntimeStatus.disabled
-            effectiveRuntimeStatus == M2mRuntimeStatus.disabled -> M2mRuntimeStatus.idle
-            else -> effectiveRuntimeStatus
-        }
-        val normalizedMessage = when {
-            !enabled -> "m2m is disabled"
-            effectiveStatusMessage.isBlank() && normalizedRuntimeStatus == M2mRuntimeStatus.idle -> "m2m 已启用，等待启动核心"
-            else -> effectiveStatusMessage
-        }
-        val outOfSync =
-            enabled && runningCandidateName != null && runningCandidateName != activeName
-        val effectiveRestartReason =
-            when {
-                !enabled || runningCandidateName == null -> null
-                pendingRestartReason != null -> pendingRestartReason
-                outOfSync -> "当前运行候选与最新规则不一致，建议重启切换"
-                else -> null
-            }
-        updateState(
-            M2mUiState(
-                hasVpnConfig = configs.isNotEmpty(),
-                isEnabled = enabled,
-                runtimeStatus = normalizedRuntimeStatus,
-                statusMessage = normalizedMessage,
-                activeCandidateName = activeName,
-                runningCandidateName = runningCandidateName,
-                activeRuleMode = activeRuleMode,
-                activeLogLevel = activeLogLevel,
-                activeAccessControlMode = focusCandidate?.effectiveAccessControlMode,
-                activeAccessControlPackageCount = focusCandidate?.effectivePackages?.size ?: 0,
-                activeAppMatchProfileName = focusCandidate?.effectiveAppMatchProfileName,
-                activeAppMatchProfileBound = focusCandidate?.boundAppMatchProfileName != null,
-                selectedAppMatchProfileName = selectedGlobalProfileName,
-                appMatchProfiles = profileStates,
-                isRuntimeOutOfSync = outOfSync,
-                needsRestart = effectiveRestartReason != null,
-                restartReason = effectiveRestartReason,
-                switchMode = decision.effectiveMode,
-                manualCandidateName = decision.effectiveManualCandidateName,
-                pendingSwitchCandidateName = pendingSwitchCandidateName?.takeIf { it != runningCandidateName },
-                lastSwitchReason = lastRecord?.reason ?: decision.reason,
-                lastSwitchAtMs = lastRecord?.timestampMs,
-                currentNetworkSummary = networkSummary,
-                switchHistory = switchHistory,
-                coreState = globalCoreState,
-                m2mCoreUrl = m2mCoreUrl ?: "",
-                downloadProxy = effectiveDownloadProxy() ?: "",
-                candidates = sortedCandidates.map { it.copy(isSelected = it.config.name == activeName) },
-            ),
-        )
     }
 
     private fun updateState(next: M2mUiState) {
@@ -1043,6 +582,9 @@ object M2mManager {
 
     fun closeAllConnections(): Result<Unit> =
         M2mRuntimeApiClient.closeAllConnections(apiPort, apiSecret)
+
+    fun flushDnsCache(): Result<Unit> =
+        M2mRuntimeApiClient.flushDnsCache(apiPort, apiSecret)
 
     fun queryDns(name: String, type: String = "A"): Result<M2mDnsQueryResult> =
         M2mRuntimeApiClient.queryDns(apiPort, apiSecret, name, type)

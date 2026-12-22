@@ -243,13 +243,48 @@ internal object M2mRuntimeApiClient {
         }
     }
 
-    fun closeAllConnections(apiPort: Int, apiSecret: String): Result<Unit> {
+    fun closeAllConnections(
+        apiPort: Int,
+        apiSecret: String,
+        connectTimeoutMs: Int = 1500,
+        readTimeoutMs: Int = 2000,
+    ): Result<Unit> {
         if (apiPort == 0) return Result.failure(IllegalStateException("API not ready"))
         return runCatching {
-            request(apiPort, apiSecret, "DELETE", "/connections")
+            request(
+                apiPort = apiPort,
+                apiSecret = apiSecret,
+                method = "DELETE",
+                path = "/connections",
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+            )
             Unit
         }.onFailure { e ->
             Log.w("VPN", "Failed to close all connections: ${e.message}")
+        }
+    }
+
+    /** 清空 mihomo 内存 DNS 缓存（切网或重启时防止复用旧网卡解析结果）。 */
+    fun flushDnsCache(
+        apiPort: Int,
+        apiSecret: String,
+        connectTimeoutMs: Int = 1500,
+        readTimeoutMs: Int = 2000,
+    ): Result<Unit> {
+        if (apiPort == 0) return Result.failure(IllegalStateException("API not ready"))
+        return runCatching {
+            request(
+                apiPort = apiPort,
+                apiSecret = apiSecret,
+                method = "POST",
+                path = "/cache/dns/flush",
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+            )
+            Unit
+        }.onFailure { e ->
+            Log.w("VPN", "Failed to flush DNS cache: ${e.message}")
         }
     }
 
@@ -360,6 +395,7 @@ internal object M2mRuntimeApiClient {
         method: String,
         path: String,
         body: String? = null,
+        connectTimeoutMs: Int = 2500,
         readTimeoutMs: Int = 5000,
     ): String {
         var conn: HttpURLConnection? = null
@@ -367,7 +403,7 @@ internal object M2mRuntimeApiClient {
             val url = URL("http://127.0.0.1:$apiPort$path")
             conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = method
-            conn.connectTimeout = 2500
+            conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = readTimeoutMs
             if (apiSecret.isNotBlank()) {
                 conn.setRequestProperty("Authorization", "Bearer $apiSecret")

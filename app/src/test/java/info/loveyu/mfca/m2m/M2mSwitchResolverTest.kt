@@ -2,11 +2,14 @@ package info.loveyu.mfca.m2m
 
 import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.M2mInputConfig
+import info.loveyu.mfca.m2m.core.M2mSwitchCoordinator
 import info.loveyu.mfca.m2m.core.M2mSwitchResolver
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
 import info.loveyu.mfca.m2m.models.M2mCoreState
+import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.M2mSwitchMode
+import info.loveyu.mfca.m2m.models.M2mUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -164,5 +167,35 @@ class M2mSwitchResolverTest {
                 runningCandidateName = "a",
             )
         assertNull(decision.activeCandidateName)
+    }
+
+    @Test
+    fun `debounce pauses only when network is active and skips debounce when offline`() {
+        val coordinator = M2mSwitchCoordinator(debounceMs = 5_000L)
+        val onlineRunning =
+            M2mUiState(
+                isEnabled = true,
+                runtimeStatus = M2mRuntimeStatus.running,
+                runningCandidateName = "wifi_cand",
+                hasActiveNetwork = true,
+                switchMode = M2mSwitchMode.auto,
+            )
+
+        // 有网但无命中规则时进入 5 秒防抖，不立即停服
+        val (rem1, rebuild1) = coordinator.checkDebounceLocked(onlineRunning, targetCandidateName = null, nowMs = 1_000L)
+        assertEquals(5_000L, rem1)
+        assertTrue(rebuild1)
+
+        val (rem2, _) = coordinator.checkDebounceLocked(onlineRunning, targetCandidateName = null, nowMs = 4_000L)
+        assertEquals(2_000L, rem2)
+
+        val (rem3, _) = coordinator.checkDebounceLocked(onlineRunning, targetCandidateName = null, nowMs = 6_000L)
+        assertEquals(0L, rem3)
+
+        // 地铁短暂无网络时不进入暂停防抖，取消待切换倒计时并保持原运行态
+        val offlineRunning = onlineRunning.copy(hasActiveNetwork = false)
+        val (offlineRem, _) = coordinator.checkDebounceLocked(offlineRunning, targetCandidateName = null, nowMs = 7_000L)
+        assertEquals(0L, offlineRem)
+        assertNull(coordinator.pendingTargetKey)
     }
 }

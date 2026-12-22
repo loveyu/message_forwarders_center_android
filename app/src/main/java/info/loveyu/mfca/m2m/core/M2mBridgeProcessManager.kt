@@ -19,6 +19,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class BridgeTrafficStats(
     val txPackets: Long,
@@ -30,6 +31,7 @@ data class BridgeTrafficStats(
 object M2mBridgeProcessManager {
     data class RunningProcess(
         val candidateName: String,
+        val generation: Long,
         val process: Process,
         val controlServer: LocalServerSocket,
         val controlSocket: LocalSocket,
@@ -41,6 +43,7 @@ object M2mBridgeProcessManager {
 
     @Volatile private var runningProcess: RunningProcess? = null
     @Volatile private var lastLogFiles: Pair<File, File>? = null
+    private val generationCounter = AtomicLong(0L)
 
     fun getLastLogFiles(): Pair<File, File>? = lastLogFiles
 
@@ -95,14 +98,28 @@ object M2mBridgeProcessManager {
         return null
     }
 
+    /** 预分配下一次启动的生命周期代次，供调用方在进入 [start] 前记录以精准绑定停机归属。 */
+    fun reserveGeneration(): Long = synchronized(lifecycleLock) {
+        stopLocked(expectedGeneration = null)
+        generationCounter.incrementAndGet()
+    }
+
     fun start(
         context: Context,
         artifacts: PreparedM2mArtifacts,
         tunInterface: ParcelFileDescriptor,
+        generation: Long? = null,
         onUnexpectedExit: (exitCode: Int, tail: String) -> Unit,
     ): Result<RunningProcess> {
         return runCatching {
-            stop()
+            val startGen =
+                generation ?: synchronized(lifecycleLock) {
+                    stopLocked(expectedGeneration = null)
+                    generationCounter.incrementAndGet()
+                }
+            if (generationCounter.get() != startGen) {
+                throw IllegalStateException("VPN bridge startup cancelled by concurrent stop")
+            }
 
             val bridgeBinary = ensureBridgeBinary(context)
             val workDir = File(context.filesDir, "vpn/runtime/${sanitize(artifacts.candidate.name)}/bridge").apply {
@@ -178,21 +195,41 @@ object M2mBridgeProcessManager {
                 throw e
             }
 
-            val running = RunningProcess(
-                candidateName = artifacts.candidate.name,
-                process = process,
-                controlServer = controlServer,
-                controlSocket = controlSocket!!,
-                workingDirectory = workDir,
-                stdoutLogFile = stdoutLog,
-                stderrLogFile = stderrLog,
-            )
-            runningProcess = running
+            val acceptedControlSocket = controlSocket
+            val running =
+                synchronized(lifecycleLock) {
+                    if (generationCounter.get() != startGen) {
+                        runCatching { acceptedControlSocket.close() }
+                        runCatching { controlServer.close() }
+                        runCatching {
+                            process.destroy()
+                            if (!process.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                                process.destroyForcibly()
+                                process.waitFor(1500, TimeUnit.MILLISECONDS)
+                            }
+                        }
+                        throw IllegalStateException("VPN bridge startup cancelled by concurrent stop")
+                    }
+                    RunningProcess(
+                        candidateName = artifacts.candidate.name,
+                        generation = startGen,
+                        process = process,
+                        controlServer = controlServer,
+                        controlSocket = acceptedControlSocket,
+                        workingDirectory = workDir,
+                        stdoutLogFile = stdoutLog,
+                        stderrLogFile = stderrLog,
+                    ).also { runningProcess = it }
+                }
             Thread {
                 val exitCode = process.waitFor()
                 val tail = readFailureOutput(stdoutLog, stderrLog)
                 if (!running.stopping) {
-                    runningProcess = null
+                    synchronized(lifecycleLock) {
+                        if (runningProcess === running) {
+                            runningProcess = null
+                        }
+                    }
                     onUnexpectedExit(exitCode, tail)
                 }
             }.apply {
@@ -233,8 +270,23 @@ object M2mBridgeProcessManager {
         return socket
     }
 
-    fun stop(): String? = synchronized(lifecycleLock) {
-        val current = runningProcess ?: return null
+    fun stop(expectedGeneration: Long? = null): String? = synchronized(lifecycleLock) {
+        stopLocked(expectedGeneration)
+    }
+
+    private fun stopLocked(expectedGeneration: Long?): String? {
+        val current = runningProcess
+        if (expectedGeneration != null) {
+            if (current != null && current.generation != expectedGeneration) {
+                return null
+            }
+            if (current == null && generationCounter.get() != expectedGeneration) {
+                return null
+            }
+        }
+        // 递增代次，令在途 start() 感知并回收子进程，避免并发停机遗留孤儿 bridge
+        generationCounter.incrementAndGet()
+        if (current == null) return null
         current.stopping = true
         runningProcess = null
         LogManager.logInfo("VPN", "Stopping VPN bridge for ${current.candidateName}")
