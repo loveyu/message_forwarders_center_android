@@ -189,10 +189,12 @@ private fun VpnCandidateSettingsScreen(
             )
 
             // Rule mode dropdown
+            val configuredRuleMode = candidateState?.configCacheState?.configuredRuleMode
             OverrideDropdown(
                 label = stringResource(R.string.vpn_rule_mode),
                 selected = ruleMode?.name,
                 options = M2mRuleMode.entries.map { it.name },
+                defaultLabelOverride = configuredRuleMode?.let { "跟随配置 (${it.name})" },
                 onSelect = { selected -> ruleMode = M2mRuleMode.entries.firstOrNull { it.name == selected } },
             )
 
@@ -388,10 +390,11 @@ private fun OverrideDropdown(
     label: String,
     selected: String?,
     options: List<String>,
+    defaultLabelOverride: String? = null,
     onSelect: (String?) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val defaultLabel = stringResource(R.string.vpn_override_default)
+    val defaultLabel = defaultLabelOverride ?: stringResource(R.string.vpn_override_default)
 
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(

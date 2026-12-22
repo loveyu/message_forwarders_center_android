@@ -43,7 +43,14 @@ internal fun M2mRuntimeMetricsGrid(
     onOpenLogLevelSheet: () -> Unit,
 ) {
     val context = LocalContext.current
-    val ruleModeText = formatRuleModeLabel(uiState.activeRuleMode)
+    val effectiveRuleMode = uiState.activeRuleMode ?: uiState.configuredRuleMode
+    val ruleModeText = formatRuleModeLabel(effectiveRuleMode)
+    val ruleModeSubValue =
+        when {
+            uiState.activeRuleMode != null -> "手动覆盖"
+            uiState.configuredRuleMode != null -> "跟随配置"
+            else -> "点击切换"
+        }
     val switchModeText = if (uiState.switchMode == M2mSwitchMode.manual) "手动临时" else "自动规则"
     val accessModeText =
         formatAccessControlLabel(
@@ -73,7 +80,7 @@ internal fun M2mRuntimeMetricsGrid(
             StatusMetricCell(
                 label = "规则模式",
                 value = ruleModeText,
-                subValue = "点击切换",
+                subValue = ruleModeSubValue,
                 onClick = onOpenRuleModeSheet,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )

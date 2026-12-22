@@ -169,6 +169,7 @@ internal object M2mStateBuilder {
         val focusName = runningCandidateName ?: activeName
         val focusCandidate = focusName?.let { name -> sortedCandidates.firstOrNull { it.config.name == name } }
         val activeRuleMode = focusName?.let { stateStore.getRuleMode(it) }
+        val configuredRuleMode = focusCandidate?.configCacheState?.configuredRuleMode
         val activeLogLevel = focusName?.let { stateStore.getLogLevel(it) }
         if (activeName == null && enabled) {
             LogManager.logWarn(
@@ -209,6 +210,7 @@ internal object M2mStateBuilder {
                 activeCandidateName = activeName,
                 runningCandidateName = runningCandidateName,
                 activeRuleMode = activeRuleMode,
+                configuredRuleMode = configuredRuleMode,
                 activeLogLevel = activeLogLevel,
                 activeAccessControlMode = focusCandidate?.effectiveAccessControlMode,
                 activeAccessControlPackageCount = focusCandidate?.effectivePackages?.size ?: 0,

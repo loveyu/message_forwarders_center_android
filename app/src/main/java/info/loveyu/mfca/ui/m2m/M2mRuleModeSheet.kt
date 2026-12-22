@@ -54,6 +54,8 @@ internal fun M2mRuleModeSheet(
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val followConfigLabel =
+                uiState.configuredRuleMode?.let { "跟随配置 · ${formatRuleModeLabel(it)}" } ?: "跟随配置"
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = uiState.activeRuleMode == null,
@@ -63,7 +65,7 @@ internal fun M2mRuleModeSheet(
                             M2mManager.setOverrideRuleMode(focusCandidateName, null)
                         }
                     },
-                    label = { Text("跟随配置") },
+                    label = { Text(followConfigLabel) },
                 )
                 listOf(
                     M2mRuleMode.rule to "规则 (rule)",

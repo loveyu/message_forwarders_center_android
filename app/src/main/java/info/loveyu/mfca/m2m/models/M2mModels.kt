@@ -58,6 +58,7 @@ data class M2mConfigCacheState(
     val filePath: String? = null,
     val hasLastGoodBackup: Boolean = false,
     val canRollback: Boolean = false,
+    val configuredRuleMode: M2mRuleMode? = null,
 )
 
 data class M2mAppMatchProfileState(
@@ -137,6 +138,7 @@ data class M2mUiState(
     val activeCandidateName: String? = null,
     val runningCandidateName: String? = null,
     val activeRuleMode: M2mRuleMode? = null,
+    val configuredRuleMode: M2mRuleMode? = null,
     val activeLogLevel: M2mLogLevel? = null,
     val activeAccessControlMode: M2mAccessControlMode? = null,
     val activeAccessControlPackageCount: Int = 0,

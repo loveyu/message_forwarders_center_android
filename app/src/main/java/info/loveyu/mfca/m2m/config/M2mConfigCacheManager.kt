@@ -1,6 +1,7 @@
 package info.loveyu.mfca.m2m.config
 
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
+import info.loveyu.mfca.m2m.models.M2mRuleMode
 
 import android.content.Context
 import info.loveyu.mfca.config.models.M2mInputConfig
@@ -9,8 +10,11 @@ import info.loveyu.mfca.util.LogManager
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 object M2mConfigCacheManager {
+
+    private val fallbackRuleModeCache = ConcurrentHashMap<String, Pair<String, M2mRuleMode>>()
 
     fun cancelDownload() {
         HttpDownloader.cancel("vpn_config")
@@ -19,6 +23,7 @@ object M2mConfigCacheManager {
     private data class CacheMeta(
         val lastUpdatedMs: Long,
         val contentHash: String,
+        val configuredRuleMode: M2mRuleMode? = null,
     )
 
     fun inspect(context: Context, config: M2mInputConfig): M2mConfigCacheState {
@@ -35,13 +40,21 @@ object M2mConfigCacheManager {
             } else {
                 null
             }
+        val isCached = source.exists() && meta != null
+        val configuredRuleMode =
+            if (meta != null && source.exists()) {
+                meta.configuredRuleMode ?: resolveRuleModeFromSourceCached(source, meta.contentHash)
+            } else {
+                null
+            }
         return M2mConfigCacheState(
-            isCached = source.exists() && meta != null,
+            isCached = isCached,
             lastUpdatedMs = meta?.lastUpdatedMs,
             nextRefreshMs = nextRefreshMs,
             filePath = source.absolutePath.takeIf { source.exists() },
             hasLastGoodBackup = hasLastGood,
             canRollback = canRollback,
+            configuredRuleMode = configuredRuleMode,
         )
     }
 
@@ -79,6 +92,7 @@ object M2mConfigCacheManager {
             require(parsedYaml is Map<*, *> && parsedYaml.isNotEmpty()) {
                 "下载的配置不是有效的 YAML 映射"
             }
+            val configuredRuleMode = resolveYamlRuleMode(parsedYaml)
             val newHash = sha256(content)
             val oldMeta = loadMeta(context, config.name)
             val changed = oldMeta?.contentHash != newHash
@@ -86,7 +100,11 @@ object M2mConfigCacheManager {
             saveMeta(
                 context,
                 config.name,
-                CacheMeta(lastUpdatedMs = System.currentTimeMillis(), contentHash = newHash),
+                CacheMeta(
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    contentHash = newHash,
+                    configuredRuleMode = configuredRuleMode,
+                ),
             )
             if (changed) {
                 LogManager.logInfo("VPN", "Config cache updated for ${config.name}: hash=$newHash")
@@ -103,7 +121,9 @@ object M2mConfigCacheManager {
         if (!source.exists() || source.length() == 0L) return false
         return runCatching {
             val content = source.readText()
-            val hash = loadMeta(context, candidateName)?.contentHash ?: sha256(content)
+            val currentMeta = loadMeta(context, candidateName)
+            val hash = currentMeta?.contentHash ?: sha256(content)
+            val configuredRuleMode = currentMeta?.configuredRuleMode ?: extractRuleModeFromYamlText(content)
             val prevLastGoodMeta = loadLastGoodMeta(context, candidateName)
             val lastGoodFile = lastGoodSourceFile(context, candidateName)
             if (lastGoodFile.exists() && prevLastGoodMeta?.contentHash == hash) {
@@ -112,7 +132,11 @@ object M2mConfigCacheManager {
             writeTextAtomically(lastGoodFile, content)
             saveMetaToFile(
                 lastGoodMetaFile(context, candidateName),
-                CacheMeta(lastUpdatedMs = System.currentTimeMillis(), contentHash = hash),
+                CacheMeta(
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    contentHash = hash,
+                    configuredRuleMode = configuredRuleMode,
+                ),
             )
             LogManager.logInfo("VPN", "Saved last-known-good config snapshot for $candidateName: hash=$hash")
             true
@@ -151,6 +175,7 @@ object M2mConfigCacheManager {
             require(parsedYaml is Map<*, *> && parsedYaml.isNotEmpty()) {
                 "备份配置内容不是有效的 YAML 映射"
             }
+            val configuredRuleMode = resolveYamlRuleMode(parsedYaml)
             val backupHash = loadLastGoodMeta(context, candidateName)?.contentHash ?: sha256(content)
             val currentHash = loadMeta(context, candidateName)?.contentHash
             if (sourceFile(context, candidateName).exists() && currentHash == backupHash) {
@@ -160,7 +185,11 @@ object M2mConfigCacheManager {
             saveMeta(
                 context,
                 candidateName,
-                CacheMeta(lastUpdatedMs = System.currentTimeMillis(), contentHash = backupHash),
+                CacheMeta(
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    contentHash = backupHash,
+                    configuredRuleMode = configuredRuleMode,
+                ),
             )
             LogManager.logWarn("VPN", "Rolled back m2m config for $candidateName to last-known-good (hash=$backupHash)")
             true
@@ -169,7 +198,9 @@ object M2mConfigCacheManager {
 
     fun deleteCache(context: Context, candidateName: String): Result<Unit> {
         return runCatching {
-            sourceFile(context, candidateName).delete()
+            val source = sourceFile(context, candidateName)
+            fallbackRuleModeCache.remove(source.absolutePath)
+            source.delete()
             metaFile(context, candidateName).delete()
             lastGoodSourceFile(context, candidateName).delete()
             lastGoodMetaFile(context, candidateName).delete()
@@ -206,6 +237,7 @@ object M2mConfigCacheManager {
             CacheMeta(
                 lastUpdatedMs = json.getLong("lastUpdatedMs"),
                 contentHash = json.getString("contentHash"),
+                configuredRuleMode = parseRuleMode(json.optString("configuredRuleMode", "")),
             )
         }.getOrNull()
     }
@@ -218,7 +250,70 @@ object M2mConfigCacheManager {
         val json = JSONObject()
         json.put("lastUpdatedMs", meta.lastUpdatedMs)
         json.put("contentHash", meta.contentHash)
+        meta.configuredRuleMode?.let { json.put("configuredRuleMode", it.name) }
         writeTextAtomically(file, json.toString())
+    }
+
+    private fun resolveRuleModeFromSourceCached(source: File, contentHash: String): M2mRuleMode {
+        val key = source.absolutePath
+        fallbackRuleModeCache[key]?.let { (cachedHash, cachedMode) ->
+            if (cachedHash == contentHash) return cachedMode
+        }
+        val mode =
+            runCatching {
+                source.bufferedReader().useLines { lines -> extractRuleModeFromYamlLines(lines) }
+            }.getOrDefault(M2mRuleMode.rule)
+        fallbackRuleModeCache[key] = contentHash to mode
+        return mode
+    }
+
+    internal fun resolveYamlRuleMode(yamlRoot: Map<*, *>): M2mRuleMode {
+        val raw = yamlRoot["mode"]?.toString()
+        return parseRuleMode(raw) ?: M2mRuleMode.rule
+    }
+
+    internal fun extractRuleModeFromYamlText(content: String): M2mRuleMode =
+        extractRuleModeFromYamlLines(content.lineSequence())
+
+    /**
+     * 轻量扫描顶层 `mode:` 标量值，避免在状态刷新时对大配置文件执行全量 YAML AST 解析。
+     * 未显式声明时按 mihomo 默认行为回落为 [M2mRuleMode.rule]。
+     */
+    private fun extractRuleModeFromYamlLines(lines: Sequence<String>): M2mRuleMode {
+        var matched: M2mRuleMode? = null
+        var isFirstLine = true
+        for (rawLine in lines) {
+            val line =
+                if (isFirstLine) {
+                    isFirstLine = false
+                    rawLine.removePrefix("\uFEFF")
+                } else {
+                    rawLine
+                }
+            if (!line.startsWith("mode")) continue
+            val rest = line.substring(4).trimStart(' ', '\t')
+            if (!rest.startsWith(':')) continue
+            val valuePart = rest.substring(1).trim()
+            val cleaned = stripYamlInlineScalar(valuePart)
+            parseRuleMode(cleaned)?.let { matched = it }
+        }
+        return matched ?: M2mRuleMode.rule
+    }
+
+    private fun stripYamlInlineScalar(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val first = raw[0]
+        if (first == '"' || first == '\'') {
+            val endIdx = raw.indexOf(first, startIndex = 1)
+            if (endIdx > 0) return raw.substring(1, endIdx)
+        }
+        val commentIdx = raw.indexOf('#')
+        return (if (commentIdx >= 0) raw.substring(0, commentIdx) else raw).trim()
+    }
+
+    private fun parseRuleMode(raw: String?): M2mRuleMode? {
+        val normalized = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        return M2mRuleMode.entries.firstOrNull { it.name == normalized }
     }
 
     private fun writeTextAtomically(dest: File, content: String) {

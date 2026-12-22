@@ -3,6 +3,7 @@ package info.loveyu.mfca.m2m
 import android.content.ContextWrapper
 import info.loveyu.mfca.config.models.M2mInputConfig
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
+import info.loveyu.mfca.m2m.models.M2mRuleMode
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.m2m.util.MfcaM2mRetryHandler
@@ -171,5 +172,28 @@ class M2mRecoveryTest {
             )
         assertTrue(internalPort in 20000..31999)
         assertFalse(internalPort in setOf(17890, 27890))
+    }
+
+    @Test
+    fun `config cache extracts top-level rule mode and falls back for legacy meta without rule mode`() {
+        assertEquals(M2mRuleMode.global, M2mConfigCacheManager.extractRuleModeFromYamlText("port: 7890\nmode: \"Global\" # note\n"))
+        assertEquals(M2mRuleMode.direct, M2mConfigCacheManager.extractRuleModeFromYamlText("\uFEFFmode: 'DIRECT'\ndns:\n  mode: fake-ip\n"))
+        assertEquals(M2mRuleMode.rule, M2mConfigCacheManager.extractRuleModeFromYamlText("dns:\n  mode: global\n# mode: direct\n"))
+
+        val dir = createTempDirectory("fg-m2m-rule-mode").toFile()
+        try {
+            val ctx = FakeFilesContext(File(dir, "files"), File(dir, "cache"))
+            val cfg = M2mInputConfig(name = "legacy", configUrl = "https://example.com/legacy.yaml")
+            val cacheDir = File(ctx.filesDir, "vpn/config_cache").apply { mkdirs() }
+            File(cacheDir, "legacy.yaml").writeText("port: 7890\nmode: global\n")
+            // 模拟旧版本未记录 configuredRuleMode 的 meta.json
+            File(cacheDir, "legacy.meta.json").writeText("""{"lastUpdatedMs":1000,"contentHash":"hash-v1"}""")
+
+            val state = M2mConfigCacheManager.inspect(ctx, cfg)
+            assertTrue(state.isCached)
+            assertEquals(M2mRuleMode.global, state.configuredRuleMode)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

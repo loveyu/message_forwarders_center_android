@@ -271,6 +271,7 @@ internal class DebugApiHandlers(private val context: Context) {
                 put("activeCandidateName", state.activeCandidateName ?: JSONObject.NULL)
                 put("runningCandidateName", state.runningCandidateName ?: JSONObject.NULL)
                 put("activeRuleMode", state.activeRuleMode?.name ?: JSONObject.NULL)
+                put("configuredRuleMode", state.configuredRuleMode?.name ?: JSONObject.NULL)
                 put("activeLogLevel", state.activeLogLevel?.name ?: JSONObject.NULL)
                 put("activeAccessControlMode", state.activeAccessControlMode?.name ?: JSONObject.NULL)
                 put("activeAccessControlPackageCount", state.activeAccessControlPackageCount)
