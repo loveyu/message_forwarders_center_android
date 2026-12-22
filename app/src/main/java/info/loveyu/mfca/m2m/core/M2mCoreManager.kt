@@ -17,8 +17,14 @@ object M2mCoreManager {
             isReady = plugin.exists() && plugin.length() > 0,
             path = plugin.absolutePath.takeIf { plugin.exists() && plugin.length() > 0 },
             pluginVersion = null,
+            hasBackup = PluginManager.hasBackup(context, PLUGIN_NAME),
         )
     }
+
+    fun hasBackupCore(context: Context): Boolean = PluginManager.hasBackup(context, PLUGIN_NAME)
+
+    fun rollbackCore(context: Context): Result<File> =
+        PluginManager.rollbackFromBackup(context, PLUGIN_NAME)
 
     fun ensureCore(context: Context, pluginUrl: String? = null, proxyAddress: String? = null): Result<File> = runCatching {
         val plugin = resolveCore(context, pluginUrl, proxyAddress)
@@ -37,14 +43,15 @@ object M2mCoreManager {
     }
 
     fun downloadCore(context: Context, pluginUrl: String, proxyAddress: String? = null): Result<File> = runCatching {
-        PluginManager.uninstall(context, PLUGIN_NAME)
+        // 禁止先删旧核心再下载：由 PluginManager 校验 ELF 并自动备份旧 .so 为 .bak 后再原子替换，
+        // 确保下载失败或新核心异常时旧版本始终可恢复。
         val plugin =
             if (isLocalUrl(pluginUrl)) {
                 LogManager.logInfo("VPN", "Installing m2m core from local path: $pluginUrl")
                 installFromLocalPath(context, pluginUrl)
             } else {
                 LogManager.logInfo("VPN", "Re-downloading m2m core from $pluginUrl")
-                PluginManager.installFromUrl(context, PLUGIN_NAME, pluginUrl, proxyAddress)
+                PluginManager.installFromUrl(context, PLUGIN_NAME, pluginUrl, proxyAddress, forceRedownload = true)
             }
         require(plugin.exists() && plugin.length() > 0) { "Downloaded plugin file is empty or missing" }
         LogManager.logInfo("VPN", "Installed m2m plugin: ${plugin.absolutePath}")

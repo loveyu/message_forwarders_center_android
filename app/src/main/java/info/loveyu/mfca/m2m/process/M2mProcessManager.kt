@@ -257,6 +257,9 @@ object M2mProcessManager {
                 )
             }
             if (!proxyReady) {
+                detectStartupFatalError(readFailureOutput(stdoutLog, stderrLog))?.let { fatal ->
+                    throw IllegalStateException("m2m local proxy listen failed: $fatal")
+                }
                 proxyReady = canConnect(proxyPort)
             }
             if (!apiReady) {
@@ -274,9 +277,28 @@ object M2mProcessManager {
         LogManager.logWarn("VPN", "Local proxy 127.0.0.1:$proxyPort ready, but API port $apiPort timed out")
     }
 
+    /** 检测 m2m 启动日志中的本地代理监听致命错误（如端口占用），避免端口不可用时白等 15 秒超时。 */
+    internal fun detectStartupFatalError(logText: String): String? {
+        if (logText.isBlank()) return null
+        val fatalLine =
+            logText
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { line ->
+                    val lower = line.lowercase()
+                    (lower.contains("start mixed") || lower.contains("start http") || lower.contains("start socks")) &&
+                        lower.contains("error:") ||
+                        lower.contains("bind: address already in use")
+                }
+        return fatalLine?.take(240)
+    }
+
     private fun canConnect(port: Int): Boolean {
         return try {
             Socket().use { socket ->
+                // 先绑定随机本地口并避开目标端口，物理杜绝端口落在系统临时端口区间时触发 TCP Self-Connect
+                socket.bind(InetSocketAddress("127.0.0.1", 0))
+                if (socket.localPort == port) return false
                 socket.connect(InetSocketAddress("127.0.0.1", port), 300)
             }
             true

@@ -95,6 +95,8 @@ internal fun GlobalPortSheet(
                 text = "全局本地代理端口",
                 style = MaterialTheme.typography.titleMedium,
             )
+            val parsedPort = portText.trim().toIntOrNull()
+            val inEphemeralRange = !portError && parsedPort != null && parsedPort in 32768..60999
             OutlinedTextField(
                 value = portText,
                 onValueChange = onPortTextChange,
@@ -102,15 +104,26 @@ internal fun GlobalPortSheet(
                 placeholder = { Text(stringResource(R.string.vpn_port_hint)) },
                 isError = portError,
                 supportingText =
-                    if (portError) {
-                        {
-                            Text(
-                                stringResource(R.string.vpn_port_invalid),
-                                color = MaterialTheme.colorScheme.error,
-                            )
+                    when {
+                        portError -> {
+                            {
+                                Text(
+                                    stringResource(R.string.vpn_port_invalid),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
-                    } else {
-                        { Text("留空使用默认端口 17890（全局生效，重启 m2m 后应用）") }
+                        inEphemeralRange -> {
+                            {
+                                Text(
+                                    "该端口位于系统临时端口范围（32768–60999），重连时易触发自连占口（TIME-WAIT），建议改用 1024–32767（如 17890）",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        else -> {
+                            { Text("留空使用默认端口 17890（推荐 1024–32767，重启 m2m 后应用）") }
+                        }
                     },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

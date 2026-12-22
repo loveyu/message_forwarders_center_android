@@ -268,6 +268,13 @@ internal class DebugApiFileHandlers(
             if (written != contentLength) {
                 throw IOException("上传数据不完整: expected=$contentLength, received=$written")
             }
+            if (target.name.endsWith(".so", ignoreCase = true)) {
+                if (!info.loveyu.mfca.plugin.PluginManager.isValidElfFile(staged)) {
+                    throw IllegalArgumentException("上传的 .so 文件无效（非 ELF 格式）: ${target.name}")
+                }
+                // 替换 .so 前自动备份旧版为 .so.bak，确保新核心不兼容时可立即回滚
+                info.loveyu.mfca.plugin.PluginManager.backupExistingSharedLibrary(target)
+            }
             if (!staged.renameTo(target)) {
                 if (target.name.endsWith(".so", ignoreCase = true)) {
                     throw IOException("无法原子替换共享库: ${target.name}")
@@ -275,6 +282,13 @@ internal class DebugApiFileHandlers(
                 staged.copyTo(target, overwrite = true)
                 staged.delete()
             }
+        } catch (e: IllegalArgumentException) {
+            runCatching { staged.delete() }
+            LogManager.logWarn(TAG, "文件上传校验失败 ${root.key}:$rawPath: ${e.message}")
+            return errorResponse(
+                NanoHTTPD.Response.Status.BAD_REQUEST,
+                e.message ?: "上传文件校验失败",
+            )
         } catch (e: Exception) {
             runCatching { staged.delete() }
             LogManager.logError(TAG, "文件上传失败 ${root.key}:$rawPath: ${e.message}")

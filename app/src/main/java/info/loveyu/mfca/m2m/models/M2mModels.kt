@@ -48,6 +48,7 @@ data class M2mCoreState(
     val isReady: Boolean = false,
     val path: String? = null,
     val pluginVersion: String? = null,
+    val hasBackup: Boolean = false,
 )
 
 data class M2mConfigCacheState(
@@ -55,6 +56,8 @@ data class M2mConfigCacheState(
     val lastUpdatedMs: Long? = null,
     val nextRefreshMs: Long? = null,
     val filePath: String? = null,
+    val hasLastGoodBackup: Boolean = false,
+    val canRollback: Boolean = false,
 )
 
 data class M2mAppMatchProfileState(
@@ -141,6 +144,8 @@ data class M2mUiState(
     val isRuntimeOutOfSync: Boolean = false,
     val needsRestart: Boolean = false,
     val restartReason: String? = null,
+    val canRollbackActiveConfig: Boolean = false,
+    val cooldownCandidates: Set<String> = emptySet(),
     val switchMode: M2mSwitchMode = M2mSwitchMode.auto,
     val manualCandidateName: String? = null,
     val pendingSwitchCandidateName: String? = null,

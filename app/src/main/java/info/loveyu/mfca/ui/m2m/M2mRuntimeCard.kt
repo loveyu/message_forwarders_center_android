@@ -23,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +44,6 @@ import info.loveyu.mfca.R
 import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
-import info.loveyu.mfca.m2m.models.M2mSwitchMode
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import java.text.SimpleDateFormat
@@ -165,119 +163,23 @@ fun M2mRuntimeCard(
             }
 
             // ── 核心状态概览：规则模式 / 切换模式 / 分应用匹配 / m2m 日志等级 ──
-            val ruleModeText = formatRuleModeLabel(uiState.activeRuleMode)
-            val switchModeText =
-                if (uiState.switchMode == M2mSwitchMode.manual) "手动临时" else "自动规则"
-            val accessModeText =
-                formatAccessControlLabel(
-                    uiState.activeAccessControlMode,
-                    uiState.activeAccessControlPackageCount,
-                )
-            val m2mLogLevelText = formatM2mLogLevelLabel(uiState.activeLogLevel)
+            M2mRuntimeMetricsGrid(
+                uiState = uiState,
+                onOpenAppMatchProfileSheet = onOpenAppMatchProfileSheet,
+                onOpenRuleModeSheet = { showRuleModeSheet = true },
+                onOpenLogLevelSheet = { showLogLevelSheet = true },
+            )
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    StatusMetricCell(
-                        label = "分应用匹配",
-                        value = uiState.activeAppMatchProfileName ?: accessModeText,
-                        subValue =
-                            buildString {
-                                append(accessModeText)
-                                if (uiState.activeAppMatchProfileBound) {
-                                    append(" · 绑定")
-                                }
-                            },
-                        onClick = onOpenAppMatchProfileSheet,
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatusMetricCell(
-                        label = "规则模式",
-                        value = ruleModeText,
-                        subValue = "点击切换",
-                        onClick = { showRuleModeSheet = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    StatusMetricCell(
-                        label = "切换模式",
-                        value = switchModeText,
-                        subValue =
-                            if (uiState.switchMode == M2mSwitchMode.manual) "点击恢复自动" else "按优先级自动匹配",
-                        highlight = uiState.switchMode == M2mSwitchMode.manual,
-                        onClick =
-                            if (uiState.switchMode == M2mSwitchMode.manual) {
-                                {
-                                    M2mManager.switchToAutoMode()
-                                    if (uiState.isEnabled) {
-                                        MfcaM2mService.sync(context)
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatusMetricCell(
-                        label = "日志等级",
-                        value = m2mLogLevelText,
-                        subValue = "点击切换",
-                        onClick = { showLogLevelSheet = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // ── 提示条：核心缺失 / 防抖等待 / 不同步 ──
-            if (uiState.hasVpnConfig && !uiState.coreState.isReady) {
-                NoticeBanner(text = stringResource(R.string.vpn_core_unavailable), isError = true)
-            }
-            uiState.pendingSwitchCandidateName?.let { pendingName ->
-                NoticeBanner(text = "网络稳定中（5s 防抖），即将切换至 $pendingName", isError = false)
-            }
-            if (uiState.needsRestart && uiState.pendingSwitchCandidateName == null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    ) {
-                        Text(
-                            text = uiState.restartReason ?: stringResource(R.string.vpn_runtime_out_of_sync),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            enabled = !uiState.isBusy && uiState.activeCandidateName != null,
-                            onClick = { startOrRestartM2m(forceRestart = true) },
-                        ) {
-                            Text(
-                                text = "立即重启",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-            }
-            if (coreActionError != null) {
-                Text(
-                    text = coreActionError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            // ── 提示条：核心缺失 / 防抖等待 / 异常回滚 / 不同步 ──
+            M2mRuntimeBanners(
+                uiState = uiState,
+                coreActionWorking = coreActionWorking,
+                coreActionError = coreActionError,
+                scope = scope,
+                onCoreActionWorkingChange = onCoreActionWorkingChange,
+                onCoreActionErrorChange = onCoreActionErrorChange,
+                onForceRestart = { startOrRestartM2m(forceRestart = true) },
+            )
 
             // ── 最近一次决策/切换原因（可点开历史） ──
             if (!uiState.lastSwitchReason.isNullOrBlank()) {

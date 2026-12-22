@@ -198,4 +198,60 @@ class M2mSwitchResolverTest {
         assertEquals(0L, offlineRem)
         assertNull(coordinator.pendingTargetKey)
     }
+
+    @Test
+    fun `auto mode fails over to next healthy candidate when top candidate is in cooldown`() {
+        val sorted =
+            M2mSwitchResolver.sortByPriority(
+                listOf(
+                    candidate("primary", priority = 100),
+                    candidate("backup", priority = 50),
+                ),
+            )
+        val degraded =
+            M2mSwitchResolver.resolve(
+                sortedCandidates = sorted,
+                switchMode = M2mSwitchMode.auto,
+                manualCandidateName = null,
+                manualNetworkFingerprint = null,
+                currentNetworkFingerprint = "wifi|office|aa:bb",
+                runningCandidateName = null,
+                cooldownCandidates = setOf("primary"),
+            )
+        assertEquals("backup", degraded.activeCandidateName)
+        assertTrue(degraded.reason.contains("降级"))
+
+        // 当全部匹配候选均在冷却中时，仍回退到最高优候选而不是返回 null
+        val allCooled =
+            M2mSwitchResolver.resolve(
+                sortedCandidates = sorted,
+                switchMode = M2mSwitchMode.auto,
+                manualCandidateName = null,
+                manualNetworkFingerprint = null,
+                currentNetworkFingerprint = "wifi|office|aa:bb",
+                runningCandidateName = null,
+                cooldownCandidates = setOf("primary", "backup"),
+            )
+        assertEquals("primary", allCooled.activeCandidateName)
+    }
+
+    @Test
+    fun `coordinator cooldown expires by time and clears automatically on network change`() {
+        val coordinator = M2mSwitchCoordinator(debounceMs = 5_000L)
+        coordinator.markCandidateCooldown("bad_node", nowMs = 1_000L, durationMs = 10_000L)
+        assertEquals(
+            setOf("bad_node"),
+            coordinator.activeCooldownNamesForNetwork("wifi|home|11", nowMs = 5_000L),
+        )
+        // 切网时自动清除旧网络下的故障冷却
+        assertEquals(
+            emptySet<String>(),
+            coordinator.activeCooldownNamesForNetwork("mobile||", nowMs = 6_000L),
+        )
+
+        // 到期后自动失效
+        coordinator.markCandidateCooldown("bad_node_2", nowMs = 10_000L, durationMs = 5_000L)
+        assertEquals(setOf("bad_node_2"), coordinator.activeCooldownNames(nowMs = 14_999L))
+        assertEquals(emptySet<String>(), coordinator.activeCooldownNames(nowMs = 15_000L))
+    }
 }

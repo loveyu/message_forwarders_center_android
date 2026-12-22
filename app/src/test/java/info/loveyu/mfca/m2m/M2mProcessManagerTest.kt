@@ -47,4 +47,25 @@ class M2mProcessManagerTest {
         assertNull(M2mProcessManager.stop(expectedGeneration = gen1))
         assertNull(M2mProcessManager.stop(expectedGeneration = gen2))
     }
+
+    @Test
+    fun detectStartupFatalError_identifiesBindConflictAndIgnoresNormalLogs() {
+        val normalLog =
+            """
+            2026-12-22T18:12:11+08:00 [info] Start initial configuration in progress
+            2026-12-22T18:12:11+08:00 [warning] PrivateProxy provider is Classical
+            """.trimIndent()
+        assertNull(M2mProcessManager.detectStartupFatalError(normalLog))
+
+        val bindErrorLog =
+            """
+            2026-12-22T18:12:11+08:00 [info] Start initial configuration in progress
+            2026-12-22T18:12:11+08:00 [error] Start Mixed(http+socks) server error: listen tcp 127.0.0.1:47890: bind: address already in use
+            """.trimIndent()
+        val detected = M2mProcessManager.detectStartupFatalError(bindErrorLog)
+        assertEquals(
+            "2026-12-22T18:12:11+08:00 [error] Start Mixed(http+socks) server error: listen tcp 127.0.0.1:47890: bind: address already in use",
+            detected,
+        )
+    }
 }

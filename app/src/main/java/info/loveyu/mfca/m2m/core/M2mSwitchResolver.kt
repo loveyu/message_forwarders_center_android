@@ -55,6 +55,8 @@ internal object M2mSwitchResolver {
 
     /**
      * 计算当前应激活的候选与是否需要自动恢复 auto / 预下载未缓存候选。
+     * 自动模式下若最高优候选处于 [cooldownCandidates] 故障冷却中，将优先降级到下一个健康匹配候选；
+     * 若所有匹配候选均在冷却中，仍按原优先级兜底，避免无候选可用。
      */
     fun resolve(
         sortedCandidates: List<M2mCandidateState>,
@@ -63,6 +65,7 @@ internal object M2mSwitchResolver {
         manualNetworkFingerprint: String?,
         currentNetworkFingerprint: String,
         runningCandidateName: String?,
+        cooldownCandidates: Set<String> = emptySet(),
     ): M2mSwitchDecision {
         var effectiveMode = switchMode
         var effectiveManualName = manualCandidateName
@@ -99,7 +102,7 @@ internal object M2mSwitchResolver {
                     )
                 }
                 else -> {
-                    val fallback = resolveMatchedFallback(sortedCandidates, runningCandidateName)
+                    val fallback = resolveMatchedFallback(sortedCandidates, runningCandidateName, cooldownCandidates)
                     return M2mSwitchDecision(
                         effectiveMode = M2mSwitchMode.manual,
                         effectiveManualCandidateName = manualCandidate.config.name,
@@ -112,7 +115,7 @@ internal object M2mSwitchResolver {
         }
 
         val matchedCandidates = sortedCandidates.filter { it.config.enabled && it.networkMatched }
-        val bestMatched = matchedCandidates.firstOrNull()
+        val topMatched = matchedCandidates.firstOrNull()
             ?: return M2mSwitchDecision(
                 effectiveMode = M2mSwitchMode.auto,
                 effectiveManualCandidateName = null,
@@ -121,8 +124,17 @@ internal object M2mSwitchResolver {
                 reason = resetReason ?: "当前网络无匹配规则",
             )
 
+        val healthyMatched = matchedCandidates.firstOrNull { it.config.name !in cooldownCandidates }
+        val bestMatched = healthyMatched ?: topMatched
+        val degradedFromTop = healthyMatched != null && healthyMatched.config.name != topMatched.config.name
+
         if (bestMatched.configCacheState.isCached) {
-            val baseReason = "自动规则命中 ${bestMatched.config.name} (P${bestMatched.effectivePriority})"
+            val baseReason =
+                if (degradedFromTop) {
+                    "主候选 ${topMatched.config.name} 故障冷却中，自动降级至 ${bestMatched.config.name} (P${bestMatched.effectivePriority})"
+                } else {
+                    "自动规则命中 ${bestMatched.config.name} (P${bestMatched.effectivePriority})"
+                }
             return M2mSwitchDecision(
                 effectiveMode = M2mSwitchMode.auto,
                 effectiveManualCandidateName = null,
@@ -132,7 +144,7 @@ internal object M2mSwitchResolver {
             )
         }
 
-        val fallback = resolveMatchedFallback(sortedCandidates, runningCandidateName)
+        val fallback = resolveMatchedFallback(sortedCandidates, runningCandidateName, cooldownCandidates)
         val baseReason =
             if (fallback != null) {
                 "高优候选 ${bestMatched.config.name} 未缓存，先保持 ${fallback.config.name} 并后台下载"
@@ -152,11 +164,14 @@ internal object M2mSwitchResolver {
     private fun resolveMatchedFallback(
         sortedCandidates: List<M2mCandidateState>,
         runningCandidateName: String?,
+        cooldownCandidates: Set<String> = emptySet(),
     ): M2mCandidateState? {
         val availableMatched = sortedCandidates.filter {
             it.config.enabled && it.networkMatched && it.configCacheState.isCached
         }
-        return availableMatched.firstOrNull { it.config.name == runningCandidateName }
-            ?: availableMatched.firstOrNull()
+        val healthyAvailable = availableMatched.filter { it.config.name !in cooldownCandidates }
+        val pool = healthyAvailable.ifEmpty { availableMatched }
+        return pool.firstOrNull { it.config.name == runningCandidateName }
+            ?: pool.firstOrNull()
     }
 }

@@ -1,0 +1,120 @@
+package info.loveyu.mfca.m2m
+
+import android.content.ContextWrapper
+import info.loveyu.mfca.config.models.M2mInputConfig
+import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
+import info.loveyu.mfca.m2m.service.MfcaM2mService
+import info.loveyu.mfca.m2m.util.MfcaM2mRetryHandler
+import info.loveyu.mfca.plugin.PluginManager
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
+
+class M2mRecoveryTest {
+
+    private class FakeFilesContext(
+        private val rootFilesDir: File,
+        private val rootCacheDir: File,
+    ) : ContextWrapper(null) {
+        override fun getFilesDir(): File = rootFilesDir
+
+        override fun getCacheDir(): File = rootCacheDir
+    }
+
+    private fun fakeElfBytes(tag: String): ByteArray =
+        byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()) +
+            tag.toByteArray(Charsets.UTF_8)
+
+    @Test
+    fun `config last-known-good snapshot supports one-shot rollback without loop`() {
+        val dir = createTempDirectory("fg-m2m-config-recovery").toFile()
+        try {
+            val ctx = FakeFilesContext(File(dir, "files"), File(dir, "cache"))
+            val cfg = M2mInputConfig(name = "home", configUrl = "https://example.com/home.yaml")
+            val cacheDir = File(ctx.filesDir, "vpn/config_cache").apply { mkdirs() }
+            val sourceFile = File(cacheDir, "home.yaml")
+            val goodYaml = "port: 7890\nmode: rule\n"
+            val brokenYaml = "port: 7890\nmode: broken\n"
+
+            sourceFile.writeText(goodYaml)
+            assertTrue(M2mConfigCacheManager.markLastGood(ctx, "home"))
+            assertFalse(M2mConfigCacheManager.hasDifferentLastGood(ctx, "home"))
+
+            // 模拟订阅刷新写入了能解析但启动失败的新配置
+            sourceFile.writeText(brokenYaml)
+            assertTrue(M2mConfigCacheManager.hasDifferentLastGood(ctx, "home"))
+            assertTrue(M2mConfigCacheManager.inspect(ctx, cfg).canRollback)
+
+            // 第一次回滚恢复旧版好配置
+            val restored = M2mConfigCacheManager.rollbackToLastGood(ctx, "home").getOrThrow()
+            assertTrue(restored)
+            assertEquals(goodYaml, sourceFile.readText())
+            assertFalse(M2mConfigCacheManager.hasDifferentLastGood(ctx, "home"))
+            assertFalse(M2mConfigCacheManager.inspect(ctx, cfg).canRollback)
+
+            // 二次回滚返回 false，避免死循环
+            val second = M2mConfigCacheManager.rollbackToLastGood(ctx, "home").getOrThrow()
+            assertFalse(second)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `plugin so install validates ELF, preserves backup, and rolls back once`() {
+        val dir = createTempDirectory("fg-m2m-so-recovery").toFile()
+        try {
+            val ctx = FakeFilesContext(File(dir, "files"), File(dir, "cache"))
+            val v1File = File(dir, "v1.so").apply { writeBytes(fakeElfBytes("v1-good")) }
+            val v2File = File(dir, "v2.so").apply { writeBytes(fakeElfBytes("v2-bad")) }
+            val htmlFile = File(dir, "bad.so").apply { writeText("<html>502 Bad Gateway</html>") }
+
+            // 首次安装合法 ELF
+            val installed = PluginManager.installFromFile(ctx, "m2m", v1File)
+            assertArrayEquals(fakeElfBytes("v1-good"), installed.readBytes())
+            assertFalse(PluginManager.hasBackup(ctx, "m2m"))
+
+            // 非 ELF 拦截且保留原 v1 不变
+            val invalidError = runCatching { PluginManager.installFromFile(ctx, "m2m", htmlFile) }.exceptionOrNull()
+            assertTrue(invalidError is IllegalArgumentException)
+            assertArrayEquals(fakeElfBytes("v1-good"), installed.readBytes())
+            assertFalse(PluginManager.hasBackup(ctx, "m2m"))
+
+            // 升级为 v2 时自动保留 v1 到 .so.bak
+            PluginManager.installFromFile(ctx, "m2m", v2File)
+            assertArrayEquals(fakeElfBytes("v2-bad"), installed.readBytes())
+            assertTrue(PluginManager.hasBackup(ctx, "m2m"))
+
+            // 回滚后恢复 v1 并消费 .so.bak（防止重复回滚循环）
+            PluginManager.rollbackFromBackup(ctx, "m2m").getOrThrow()
+            assertArrayEquals(fakeElfBytes("v1-good"), installed.readBytes())
+            assertFalse(PluginManager.hasBackup(ctx, "m2m"))
+            assertTrue(PluginManager.rollbackFromBackup(ctx, "m2m").isFailure)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `retry handler skips passive tick during exhausted backoff and excludes port conflicts from core rollback`() {
+        assertFalse(
+            MfcaM2mRetryHandler.isCoreRollbackCandidateError(
+                "m2m local proxy listen failed: listen tcp 127.0.0.1:47890: bind: address already in use",
+            ),
+        )
+        assertFalse(MfcaM2mRetryHandler.isCoreRollbackCandidateError("Failed to download config for home"))
+        assertTrue(MfcaM2mRetryHandler.isCoreRollbackCandidateError("m2m exited (-1): fatal error"))
+
+        val handler = MfcaM2mRetryHandler(MfcaM2mService(), exhaustedBackoffMs = 60_000L)
+        handler.markExhausted("home-us01", "Wi-Fi · Home", nowMs = 1_000L)
+        assertTrue(handler.shouldSkipPassiveSync("home-us01", "Wi-Fi · Home", nowMs = 30_000L))
+        // 切网或切换候选或冷却到期后立即放行
+        assertFalse(handler.shouldSkipPassiveSync("home-us01", "蜂窝网络", nowMs = 30_000L))
+        assertFalse(handler.shouldSkipPassiveSync("backup-hk", "Wi-Fi · Home", nowMs = 30_000L))
+        assertFalse(handler.shouldSkipPassiveSync("home-us01", "Wi-Fi · Home", nowMs = 61_000L))
+    }
+}

@@ -2,20 +2,15 @@ package info.loveyu.mfca.debug
 
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
-import androidx.core.content.ContextCompat
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import info.loveyu.mfca.config.ConfigLoadException
 import info.loveyu.mfca.config.ConfigLoader
-import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.schema.AppConfigSchema
 import info.loveyu.mfca.config.schema.SchemaError
 import info.loveyu.mfca.config.schema.SchemaProcessor
 import info.loveyu.mfca.config.schema.SchemaValidationException
 import info.loveyu.mfca.input.InputMessage
-import info.loveyu.mfca.m2m.core.M2mManager
-import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.pipeline.core.RuleEngine
 import info.loveyu.mfca.pipeline.core.traceMessage
 import info.loveyu.mfca.service.ForwardService
@@ -38,6 +33,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
 
     private val preferences = Preferences(context)
     private val loadSettings = LoadSettings.builder().build()
+    private val m2mHandlers = DebugApiM2mControlHandlers(context)
 
     // ── 配置校验与热加载 ──
 
@@ -191,42 +187,11 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 DebugApiManager.disableAsync(reason = "api_request")
                 extra.put("closing", true)
             }
-            "m2mStart" -> {
-                handleM2mStartOrRestart(query, json, restart = false, extra = extra)?.let {
-                    return it
-                }
+            else -> {
+                val m2mDispatched = m2mHandlers.handleAction(action, query, json, extra)
+                    ?: return ApiResult.error(Status.BAD_REQUEST, "未知 action: $action")
+                m2mDispatched.errorResult?.let { return it }
             }
-            "m2mRestart" -> {
-                handleM2mStartOrRestart(query, json, restart = true, extra = extra)?.let {
-                    return it
-                }
-            }
-            "m2mStop" -> {
-                M2mManager.setEnabled(false)
-                // 使用 stopService 避免 Android 8+ 后台/未启动时 startService 抛 IllegalStateException
-                context.stopService(Intent(context, MfcaM2mService::class.java))
-                putM2mSnapshot(extra)
-            }
-            "m2mSetAuto" -> {
-                M2mManager.switchToAutoMode()
-                if (M2mManager.state.value.isEnabled) {
-                    MfcaM2mService.sync(context)
-                }
-                putM2mSnapshot(extra)
-            }
-            "m2mBatchDownload" -> {
-                putBatchResults(extra, M2mManager.downloadAllConfigs(context))
-                putM2mSnapshot(extra)
-            }
-            "m2mBatchValidate" -> {
-                putBatchResults(extra, M2mManager.validateAllCachedConfigs(context))
-                putM2mSnapshot(extra)
-            }
-            "m2mBatchTest" -> {
-                putBatchResults(extra, M2mManager.testAllConfigUrls(context))
-                putM2mSnapshot(extra)
-            }
-            else -> return ApiResult.error(Status.BAD_REQUEST, "未知 action: $action")
         }
 
         val data =
@@ -347,91 +312,6 @@ internal class DebugApiControlHandlers(private val context: Context) {
     }
 
     // ── 辅助方法 ──
-
-    private fun handleM2mStartOrRestart(
-        query: Map<String, String>,
-        json: JSONObject?,
-        restart: Boolean,
-        extra: JSONObject,
-    ): ApiResult? {
-        val state = M2mManager.state.value
-        if (!state.hasVpnConfig) {
-            return ApiResult.error(Status.BAD_REQUEST, "当前配置未包含 M2M / VPN 配置，无法启动")
-        }
-        val candidate =
-            query["candidate"]?.trim()?.takeIf { it.isNotEmpty() }
-                ?: json?.optString("candidate")?.trim()?.takeIf { it.isNotEmpty() }
-        if (candidate != null) {
-            if (state.candidates.none { it.config.name == candidate }) {
-                return ApiResult.error(Status.BAD_REQUEST, "未找到 M2M 候选配置: $candidate")
-            }
-            val selectResult = M2mManager.selectManualCandidate(candidate)
-            if (selectResult.isFailure) {
-                return ApiResult.error(
-                    Status.CONFLICT,
-                    selectResult.exceptionOrNull()?.message ?: "候选在当前环境不可用",
-                )
-            }
-        }
-        // 非纯代理模式下未授予系统 VPN 权限时直接返回 409，避免前台服务静默失败
-        val isProxyOnly = M2mManager.state.value.activeAccessControlMode == M2mAccessControlMode.proxyOnly
-        if (!isProxyOnly && VpnService.prepare(context) != null) {
-            return ApiResult.error(
-                Status.CONFLICT,
-                "尚未授予系统 VPN 权限，请先在手机 App 内手动开启一次并允许授权",
-            )
-        }
-        if (restart && M2mManager.state.value.isEnabled) {
-            MfcaM2mService.sync(context, forceRestart = true)
-        } else {
-            ContextCompat.startForegroundService(context, MfcaM2mService.enableIntent(context))
-        }
-        extra.put("dispatched", true)
-        putM2mSnapshot(extra)
-        return null
-    }
-
-    private fun putBatchResults(target: JSONObject, results: List<M2mManager.M2mBatchResult>) {
-        val arr = JSONArray()
-        results.forEach { item ->
-            arr.put(
-                JSONObject().apply {
-                    put("name", item.name)
-                    put("success", item.success)
-                    put("message", item.message)
-                },
-            )
-        }
-        val okCount = results.count { it.success }
-        target.put("results", arr)
-        target.put(
-            "summary",
-            JSONObject().apply {
-                put("total", results.size)
-                put("succeeded", okCount)
-                put("failed", results.size - okCount)
-            },
-        )
-    }
-
-    private fun putM2mSnapshot(target: JSONObject) {
-        val state = M2mManager.state.value
-        target.put(
-            "m2m",
-            JSONObject().apply {
-                put("hasVpnConfig", state.hasVpnConfig)
-                put("enabled", state.isEnabled)
-                put("runtimeStatus", state.runtimeStatus.name)
-                put("statusMessage", state.statusMessage)
-                put("activeCandidateName", state.activeCandidateName ?: JSONObject.NULL)
-                put("runningCandidateName", state.runningCandidateName ?: JSONObject.NULL)
-                put("switchMode", state.switchMode.name)
-                put("manualCandidateName", state.manualCandidateName ?: JSONObject.NULL)
-                put("pendingSwitchCandidateName", state.pendingSwitchCandidateName ?: JSONObject.NULL)
-                put("lastSwitchReason", state.lastSwitchReason ?: JSONObject.NULL)
-            },
-        )
-    }
 
     internal fun sendServiceAction(serviceAction: String) {
         val intent = Intent(context, ForwardService::class.java).apply { action = serviceAction }

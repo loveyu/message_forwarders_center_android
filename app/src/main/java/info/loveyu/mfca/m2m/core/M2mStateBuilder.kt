@@ -38,6 +38,7 @@ internal object M2mStateBuilder {
         runningCandidateName: String?,
         pendingSwitchCandidateName: String?,
         pendingRestartReason: String?,
+        cooldownProvider: (String) -> Set<String> = { emptySet() },
     ): BuildResult {
         val effectiveRuntimeStatus = runtimeStatus ?: current.runtimeStatus
         val effectiveStatusMessage = statusMessage ?: current.statusMessage
@@ -133,6 +134,7 @@ internal object M2mStateBuilder {
                 )
             }
         val sortedCandidates = M2mSwitchResolver.sortByPriority(unsortedCandidates)
+        val cooldownCandidates = cooldownProvider(networkFp)
         val decision =
             M2mSwitchResolver.resolve(
                 sortedCandidates = sortedCandidates,
@@ -141,6 +143,7 @@ internal object M2mStateBuilder {
                 manualNetworkFingerprint = stateStore.getManualNetworkFingerprint(),
                 currentNetworkFingerprint = networkFp,
                 runningCandidateName = runningCandidateName,
+                cooldownCandidates = cooldownCandidates,
             )
         if (decision.resetManualToAuto) {
             stateStore.clearManualSelection()
@@ -211,6 +214,8 @@ internal object M2mStateBuilder {
                 isRuntimeOutOfSync = outOfSync,
                 needsRestart = effectiveRestartReason != null,
                 restartReason = effectiveRestartReason,
+                canRollbackActiveConfig = focusCandidate?.configCacheState?.canRollback == true,
+                cooldownCandidates = cooldownCandidates,
                 switchMode = decision.effectiveMode,
                 manualCandidateName = decision.effectiveManualCandidateName,
                 pendingSwitchCandidateName =

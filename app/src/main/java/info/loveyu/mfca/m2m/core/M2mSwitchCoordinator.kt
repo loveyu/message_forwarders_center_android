@@ -9,9 +9,10 @@ import info.loveyu.mfca.m2m.models.M2mSwitchRecord
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 负责候选手动/自动切换控制、5 秒自动切换防抖窗口管理以及主配置重载时的差量联动判定。
+ * 负责候选手动/自动切换控制、5 秒自动切换防抖窗口管理、故障候选冷却降级以及主配置重载时的差量联动判定。
  */
 internal class M2mSwitchCoordinator(
     private val debounceMs: Long,
@@ -19,10 +20,65 @@ internal class M2mSwitchCoordinator(
     @Volatile var pendingTargetKey: String? = null
         private set
     @Volatile private var pendingSinceMs: Long = 0L
+    @Volatile private var lastObservedNetworkFingerprint: String? = null
+    private val failedCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
     fun clearPending() {
         pendingTargetKey = null
         pendingSinceMs = 0L
+    }
+
+    /** 将连续启动失败的候选加入故障冷却窗口，自动规则将优先降级至其他健康候选。 */
+    fun markCandidateCooldown(
+        name: String,
+        nowMs: Long = System.currentTimeMillis(),
+        durationMs: Long = CANDIDATE_FAILURE_COOLDOWN_MS,
+    ) {
+        failedCooldownUntilMs[name] = nowMs + durationMs
+        LogManager.logWarn("VPN", "Candidate $name entered failure cooldown for ${durationMs / 1000}s")
+    }
+
+    fun clearCandidateCooldown(name: String) {
+        if (failedCooldownUntilMs.remove(name) != null) {
+            LogManager.logInfo("VPN", "Cleared failure cooldown for candidate $name")
+        }
+    }
+
+    fun clearAllCooldowns() {
+        if (failedCooldownUntilMs.isNotEmpty()) {
+            LogManager.logInfo("VPN", "Cleared all candidate failure cooldowns (${failedCooldownUntilMs.keys})")
+            failedCooldownUntilMs.clear()
+        }
+    }
+
+    /** 观测最新网络指纹并返回当前生效的冷却候选集；切网时自动清空旧网络下的故障冷却。 */
+    fun activeCooldownNamesForNetwork(
+        networkFingerprint: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Set<String> {
+        val prevFp = lastObservedNetworkFingerprint
+        lastObservedNetworkFingerprint = networkFingerprint
+        if (prevFp != null && prevFp != networkFingerprint && failedCooldownUntilMs.isNotEmpty()) {
+            LogManager.logInfo("VPN", "Network changed ($prevFp -> $networkFingerprint), clearing candidate cooldowns")
+            failedCooldownUntilMs.clear()
+            return emptySet()
+        }
+        return activeCooldownNames(nowMs)
+    }
+
+    fun activeCooldownNames(nowMs: Long = System.currentTimeMillis()): Set<String> {
+        if (failedCooldownUntilMs.isEmpty()) return emptySet()
+        val active = mutableSetOf<String>()
+        val iter = failedCooldownUntilMs.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.value <= nowMs) {
+                iter.remove()
+            } else {
+                active.add(entry.key)
+            }
+        }
+        return active
     }
 
     fun selectManualCandidate(
@@ -56,6 +112,7 @@ internal class M2mSwitchCoordinator(
         val summary = M2mSwitchResolver.formatNetworkSummary(snapshot.networkType, snapshot.ssid, snapshot.ipAddress)
         val from = currentState.runningCandidateName ?: currentState.activeCandidateName
         store.setManualSelection(name, fp)
+        clearCandidateCooldown(name)
         clearPending()
         store.appendSwitchRecord(
             M2mSwitchRecord(
@@ -163,5 +220,6 @@ internal class M2mSwitchCoordinator(
 
     companion object {
         private const val PENDING_STOP_SENTINEL = ""
+        const val CANDIDATE_FAILURE_COOLDOWN_MS = 10 * 60_000L
     }
 }
