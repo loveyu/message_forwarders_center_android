@@ -14,6 +14,7 @@ import info.loveyu.mfca.m2m.models.M2mSwitchRecord
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
 import info.loveyu.mfca.m2m.process.M2mProcessManager
+import info.loveyu.mfca.m2m.util.M2mPortConflictDiagnosis
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,12 +50,16 @@ object M2mManager : M2mRuntimeApiFacade() {
     @Volatile private var lastPrefetchCandidateName: String? = null
     @Volatile private var lastDecisionReason: String? = null
     @Volatile private var pendingRestartReason: String? = null
+    @Volatile private var portConflictDiagnosis: M2mPortConflictDiagnosis? = null
 
     override fun currentStateStore(): M2mStateStore? = store
 
     override fun onPreferenceUpdated(restartReason: String?, targetCandidateName: String?) {
         if (restartReason != null) {
             markNeedsRestartIfRunning(restartReason, targetCandidateName = targetCandidateName)
+        }
+        if (restartReason?.contains("本地端口") == true) {
+            portConflictDiagnosis = null
         }
         rebuildState()
     }
@@ -126,6 +131,7 @@ object M2mManager : M2mRuntimeApiFacade() {
             appMatchProfiles = emptyMap()
             m2mCoreUrl = null
             pendingRestartReason = null
+            portConflictDiagnosis = null
             lastPrefetchCandidateName = null
             lastDecisionReason = null
             clearPendingSwitch()
@@ -191,6 +197,15 @@ object M2mManager : M2mRuntimeApiFacade() {
             }
         if (shouldRebuild) rebuildState()
         return remaining
+    }
+
+    /** 记录或清空当前本地代理端口冲突诊断结果（用于 UI 展示根因与一键改端口）。 */
+    internal fun setPortConflictDiagnosis(diagnosis: M2mPortConflictDiagnosis?) {
+        synchronized(stateLock) {
+            if (portConflictDiagnosis == diagnosis) return
+            portConflictDiagnosis = diagnosis
+            rebuildState()
+        }
     }
 
     /** 将连续启动失败的候选加入冷却窗口，自动规则将优先降级至其他健康候选。 */
@@ -391,6 +406,7 @@ object M2mManager : M2mRuntimeApiFacade() {
             }
             clearPendingSwitch()
             pendingRestartReason = null
+            portConflictDiagnosis = null
             rebuildState(
                 runtimeStatus = M2mRuntimeStatus.running,
                 statusMessage = message,
@@ -450,6 +466,8 @@ object M2mManager : M2mRuntimeApiFacade() {
                     runningCandidateName = runningCandidateName,
                     pendingSwitchCandidateName = switchCoordinator.pendingTargetKey,
                     pendingRestartReason = pendingRestartReason,
+                    portConflictReason = portConflictDiagnosis?.reason,
+                    suggestedLocalPort = portConflictDiagnosis?.suggestedPort,
                     cooldownProvider = { networkFp -> switchCoordinator.activeCooldownNamesForNetwork(networkFp) },
                 )
             if (built.resetManualToAuto) {

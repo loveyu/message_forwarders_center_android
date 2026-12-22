@@ -215,6 +215,8 @@ internal class DebugApiM2mControlHandlers(private val context: Context) {
                 put("canRollbackActiveConfig", state.canRollbackActiveConfig)
                 put("hasCoreBackup", state.coreState.hasBackup)
                 put("cooldownCandidates", JSONArray(state.cooldownCandidates.sorted()))
+                put("portConflictReason", state.portConflictReason ?: JSONObject.NULL)
+                put("suggestedLocalPort", state.suggestedLocalPort ?: JSONObject.NULL)
             },
         )
     }

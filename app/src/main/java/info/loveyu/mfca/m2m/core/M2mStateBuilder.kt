@@ -38,6 +38,8 @@ internal object M2mStateBuilder {
         runningCandidateName: String?,
         pendingSwitchCandidateName: String?,
         pendingRestartReason: String?,
+        portConflictReason: String? = null,
+        suggestedLocalPort: Int? = null,
         cooldownProvider: (String) -> Set<String> = { emptySet() },
     ): BuildResult {
         val effectiveRuntimeStatus = runtimeStatus ?: current.runtimeStatus
@@ -216,6 +218,8 @@ internal object M2mStateBuilder {
                 restartReason = effectiveRestartReason,
                 canRollbackActiveConfig = focusCandidate?.configCacheState?.canRollback == true,
                 cooldownCandidates = cooldownCandidates,
+                portConflictReason = portConflictReason,
+                suggestedLocalPort = suggestedLocalPort,
                 switchMode = decision.effectiveMode,
                 manualCandidateName = decision.effectiveManualCandidateName,
                 pendingSwitchCandidateName =

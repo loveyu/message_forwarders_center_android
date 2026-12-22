@@ -146,6 +146,8 @@ data class M2mUiState(
     val restartReason: String? = null,
     val canRollbackActiveConfig: Boolean = false,
     val cooldownCandidates: Set<String> = emptySet(),
+    val portConflictReason: String? = null,
+    val suggestedLocalPort: Int? = null,
     val switchMode: M2mSwitchMode = M2mSwitchMode.auto,
     val manualCandidateName: String? = null,
     val pendingSwitchCandidateName: String? = null,

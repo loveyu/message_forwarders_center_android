@@ -206,6 +206,7 @@ internal class MfcaM2mRetryHandler(
             if (lower.contains("failed to download config")) return false
             if (lower.contains("address already in use")) return false
             if (lower.contains("local proxy listen failed")) return false
+            if (lower.contains("本地端口")) return false
             return true
         }
     }

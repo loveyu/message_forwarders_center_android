@@ -123,6 +123,22 @@ internal fun M2mRuntimeBanners(
     uiState.pendingSwitchCandidateName?.let { pendingName ->
         NoticeBanner(text = "网络稳定中（5s 防抖），即将切换至 $pendingName", isError = false)
     }
+    val suggestedPort = uiState.suggestedLocalPort
+    if (suggestedPort != null && uiState.portConflictReason != null) {
+        ActionBanner(
+            text = "${uiState.portConflictReason}，建议改用端口 $suggestedPort",
+            actionLabel = "改用 $suggestedPort",
+            actionEnabled = !uiState.isBusy && !coreActionWorking,
+            onAction = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { M2mManager.setGlobalLocalPort(suggestedPort) }
+                    if (M2mManager.state.value.isEnabled) {
+                        onForceRestart()
+                    }
+                }
+            },
+        )
+    }
     if (uiState.runtimeStatus == M2mRuntimeStatus.error &&
         (uiState.canRollbackActiveConfig || uiState.coreState.hasBackup)
     ) {

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.core.M2mManager
@@ -60,73 +58,6 @@ internal fun DownloadProxySheet(
                 onValueChange = onProxyTextChange,
                 label = { Text(stringResource(R.string.vpn_download_proxy_hint)) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.vpn_cancel))
-                }
-                Button(onClick = onSave) {
-                    Text(stringResource(R.string.vpn_save))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun GlobalPortSheet(
-    portText: String,
-    portError: Boolean,
-    onPortTextChange: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onSave: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier =
-                Modifier.padding(horizontal = 24.dp)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(
-                text = "全局本地代理端口",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            val parsedPort = portText.trim().toIntOrNull()
-            val inEphemeralRange = !portError && parsedPort != null && parsedPort in 32768..60999
-            OutlinedTextField(
-                value = portText,
-                onValueChange = onPortTextChange,
-                label = { Text(stringResource(R.string.vpn_port_override)) },
-                placeholder = { Text(stringResource(R.string.vpn_port_hint)) },
-                isError = portError,
-                supportingText =
-                    when {
-                        portError -> {
-                            {
-                                Text(
-                                    stringResource(R.string.vpn_port_invalid),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                        inEphemeralRange -> {
-                            {
-                                Text(
-                                    "该端口位于系统临时端口范围（32768–60999），重连时易触发自连占口（TIME-WAIT），建议改用 1024–32767（如 17890）",
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                        else -> {
-                            { Text("留空使用默认端口 17890（推荐 1024–32767，重启 m2m 后应用）") }
-                        }
-                    },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {

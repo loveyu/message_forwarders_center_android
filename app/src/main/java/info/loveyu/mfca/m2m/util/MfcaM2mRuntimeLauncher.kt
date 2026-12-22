@@ -29,6 +29,8 @@ internal suspend fun MfcaM2mService.startCoreProcessLocked(
         },
     ).getOrElse { error ->
         if (activeCoreGeneration == coreGen) activeCoreGeneration = null
+        val conflict = error as? M2mPortConflictException
+        M2mManager.setPortConflictDiagnosis(conflict?.diagnosis)
         handleRuntimeFailureLocked(artifacts.candidate.name, sessionId, error.message ?: "Failed to start m2m")
         null
     }

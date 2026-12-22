@@ -4,12 +4,12 @@ import android.content.Context
 import info.loveyu.mfca.m2m.config.M2mRuntimeApiClient
 import info.loveyu.mfca.m2m.geo.GeoFileManager
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
+import info.loveyu.mfca.m2m.util.M2mPortConflictException
+import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.plugin.M2mPluginCore
 import info.loveyu.mfca.util.LogManager
 import java.io.File
 import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
@@ -205,13 +205,13 @@ object M2mProcessManager {
         )
     }
 
-    private fun readFailureOutput(stdoutLog: File, stderrLog: File): String {
+    private fun readFailureOutput(stdoutLog: File, stderrLog: File, maxChars: Int = 1200): String {
         val merged = buildString {
-            append(stdoutLog.readTailOrEmpty())
+            append(stdoutLog.readTailOrEmpty(maxChars))
             if (isNotBlank() && stderrLog.length() > 0) {
                 append('\n')
             }
-            append(stderrLog.readTailOrEmpty())
+            append(stderrLog.readTailOrEmpty(maxChars))
         }.trim()
         return merged.ifBlank { "no output" }
     }
@@ -257,13 +257,16 @@ object M2mProcessManager {
                 )
             }
             if (!proxyReady) {
-                detectStartupFatalError(readFailureOutput(stdoutLog, stderrLog))?.let { fatal ->
+                detectStartupFatalError(readFailureOutput(stdoutLog, stderrLog, maxChars = 8192))?.let { fatal ->
+                    if (fatal.contains("address already in use", ignoreCase = true)) {
+                        throw M2mPortConflictException(M2mPortDiagnostics.diagnosePortConflict(proxyPort))
+                    }
                     throw IllegalStateException("m2m local proxy listen failed: $fatal")
                 }
-                proxyReady = canConnect(proxyPort)
+                proxyReady = M2mPortDiagnostics.canConnectAvoidSelf(proxyPort)
             }
             if (!apiReady) {
-                apiReady = canConnect(apiPort)
+                apiReady = M2mPortDiagnostics.canConnectAvoidSelf(apiPort)
             }
             if (proxyReady && apiReady) {
                 return
@@ -271,6 +274,9 @@ object M2mProcessManager {
             Thread.sleep(150)
         }
         if (!proxyReady) {
+            if (!M2mPortDiagnostics.isPortBindable(proxyPort)) {
+                throw M2mPortConflictException(M2mPortDiagnostics.diagnosePortConflict(proxyPort))
+            }
             throw IllegalStateException("Timed out waiting for local proxy 127.0.0.1:$proxyPort")
         }
         // 本地代理已就绪但随机 API 端口迟迟未监听时仅告警不阻塞启动，兼容异常外部配置
@@ -291,20 +297,6 @@ object M2mProcessManager {
                         lower.contains("bind: address already in use")
                 }
         return fatalLine?.take(240)
-    }
-
-    private fun canConnect(port: Int): Boolean {
-        return try {
-            Socket().use { socket ->
-                // 先绑定随机本地口并避开目标端口，物理杜绝端口落在系统临时端口区间时触发 TCP Self-Connect
-                socket.bind(InetSocketAddress("127.0.0.1", 0))
-                if (socket.localPort == port) return false
-                socket.connect(InetSocketAddress("127.0.0.1", port), 300)
-            }
-            true
-        } catch (_: IOException) {
-            false
-        }
     }
 
     private fun copyGeoFiles(context: Context, workDir: File) {

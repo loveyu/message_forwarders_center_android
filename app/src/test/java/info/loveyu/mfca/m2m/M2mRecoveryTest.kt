@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import info.loveyu.mfca.config.models.M2mInputConfig
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.service.MfcaM2mService
+import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.m2m.util.MfcaM2mRetryHandler
 import info.loveyu.mfca.plugin.PluginManager
 import org.junit.Assert.assertArrayEquals
@@ -116,5 +117,44 @@ class M2mRecoveryTest {
         assertFalse(handler.shouldSkipPassiveSync("home-us01", "蜂窝网络", nowMs = 30_000L))
         assertFalse(handler.shouldSkipPassiveSync("backup-hk", "Wi-Fi · Home", nowMs = 30_000L))
         assertFalse(handler.shouldSkipPassiveSync("home-us01", "Wi-Fi · Home", nowMs = 61_000L))
+    }
+
+    @Test
+    fun `port diagnostics identifies active listener vs ephemeral self-connect and suggests safe port`() {
+        assertEquals(37000..50000, M2mPortDiagnostics.parseEphemeralPortRange("37000\t50000"))
+
+        val busyByOther =
+            M2mPortDiagnostics.diagnosePortConflict(
+                port = 17890,
+                ephemeralRange = 37000..50000,
+                connectProbe = { it == 17890 },
+                bindProbe = { it != 17890 },
+                selfConnectTimeWaitDetected = false,
+            )
+        assertTrue(busyByOther.reason.contains("其他进程监听占用"))
+        assertEquals(27890, busyByOther.suggestedPort)
+
+        val selfConnect =
+            M2mPortDiagnostics.diagnosePortConflict(
+                port = 47890,
+                ephemeralRange = 37000..50000,
+                connectProbe = { false },
+                bindProbe = { it != 47890 },
+                selfConnectTimeWaitDetected = true,
+            )
+        assertTrue(selfConnect.reason.contains("自连占口"))
+        assertTrue(selfConnect.reason.contains("37000–50000"))
+        assertEquals(17890, selfConnect.suggestedPort)
+
+        val ephemeralHighRisk =
+            M2mPortDiagnostics.diagnosePortConflict(
+                port = 47890,
+                ephemeralRange = 37000..50000,
+                connectProbe = { false },
+                bindProbe = { it != 17890 && it != 27890 },
+                selfConnectTimeWaitDetected = false,
+            )
+        assertTrue(ephemeralHighRisk.reason.contains("临时端口区间"))
+        assertEquals(17891, ephemeralHighRisk.suggestedPort)
     }
 }
