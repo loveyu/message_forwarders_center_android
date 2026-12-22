@@ -223,6 +223,7 @@ internal object M2mStateBuilder {
                 cooldownCandidates = cooldownCandidates,
                 activeVpnInternalPort = activeVpnInternalPort,
                 activeProxyPorts = activeProxyPorts,
+                configuredProxyPorts = stateStore.getGlobalLocalPorts().ifEmpty { listOf(17890) },
                 failedProxyPort = failedProxyPort,
                 portConflictReason = portConflictReason,
                 suggestedLocalPort = suggestedLocalPort,

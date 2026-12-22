@@ -35,6 +35,7 @@ import info.loveyu.mfca.m2m.ui.GeoManageActivity
 import info.loveyu.mfca.m2m.ui.M2mAppSelectActivity
 import info.loveyu.mfca.m2m.ui.M2mLogActivity
 import info.loveyu.mfca.m2m.ui.M2mProvidersActivity
+import info.loveyu.mfca.m2m.ui.M2mSwitchHistoryActivity
 
 @Composable
 internal fun M2mRuntimeOverflowMenu(
@@ -42,7 +43,6 @@ internal fun M2mRuntimeOverflowMenu(
     coreActionWorking: Boolean,
     onCoreActionWorkingChange: (Boolean) -> Unit,
     onCoreActionErrorChange: (String?) -> Unit,
-    onShowHistorySheet: () -> Unit,
     onOpenDownloadProxySheet: () -> Unit,
     onOpenGlobalPortSheet: () -> Unit,
     onBatchDownloadAll: () -> Unit,
@@ -96,7 +96,9 @@ internal fun M2mRuntimeOverflowMenu(
                             label = "切换记录",
                             onClick = {
                                 dismiss()
-                                onShowHistorySheet()
+                                context.startActivity(
+                                    Intent(context, M2mSwitchHistoryActivity::class.java),
+                                )
                             },
                         )
                     }

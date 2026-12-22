@@ -46,30 +46,6 @@ import info.loveyu.mfca.util.LogLevel
 import info.loveyu.mfca.util.LogManager
 
 @Composable
-fun AutoStartCard(
-    autoStart: Boolean,
-    onAutoStartChange: (Boolean) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("开机自启动")
-            Switch(
-                checked = autoStart,
-                onCheckedChange = onAutoStartChange
-            )
-        }
-    }
-}
-
-@Composable
 fun ShowTabLabelCard(
     showTabLabel: Boolean,
     onTabLabelChange: (Boolean) -> Unit

@@ -3,6 +3,10 @@ package info.loveyu.mfca.debug
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.service.setForwardingEnabled
+import info.loveyu.mfca.service.setReceivingEnabled
+import info.loveyu.mfca.service.setWakeLockEnabled
+import info.loveyu.mfca.service.setWifiLockEnabled
 import info.loveyu.mfca.ui.theme.ThemeModeManager
 import info.loveyu.mfca.util.AppStatusManager
 import info.loveyu.mfca.util.LogLevel
@@ -49,9 +53,7 @@ internal class DebugApiSettingsHandlers(
 
         if (json.has("autoStart")) {
             val enabled = json.optBoolean("autoStart")
-            val currentStatus = AppStatusManager.loadStatus(context)
-            AppStatusManager.saveStatus(context, currentStatus.copy(autoStart = enabled))
-            preferences.autoStart = enabled
+            AppStatusManager.setAutoStart(context, enabled)
             updated.add("autoStart")
         }
 

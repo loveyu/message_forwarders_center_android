@@ -167,7 +167,7 @@ class ForwardService : Service() {
     @Volatile
     private var destroyReason = "unknown"
     private val notificationDelegate by lazy { ForwardServiceNotificationDelegate(this) }
-    private val lockController by lazy { ForwardServiceLockController(this, appScheduler) }
+    internal val lockController by lazy { ForwardServiceLockController(this, appScheduler) }
     private val screenEventController by lazy { ForwardServiceScreenEventController(this, appScheduler) }
 
     override fun onCreate() {
@@ -227,7 +227,10 @@ class ForwardService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 destroyReason = "user_stop"
-                cancelWatchdogJob()
+                preferences.userStoppedBootCount = ServiceWatchdogJob.currentBootCount(this)
+                if (!preferences.autoStart) {
+                    cancelWatchdogJob()
+                }
                 val stopGen = markStoppedState()
                 saveStatus()
                 updateNotification()
@@ -280,6 +283,7 @@ class ForwardService : Service() {
         updateNotification()
 
         if (intent?.action == ACTION_START) {
+            preferences.userStoppedBootCount = -1
             configManager.startWithStoredConfig()
         } else if (intent?.action == null && wasRunningBeforeRestart) {
             // Service restarted by system (START_STICKY) after being killed
@@ -301,7 +305,11 @@ class ForwardService : Service() {
             val restartIntent = Intent(this, ForwardService::class.java).apply {
                 action = ACTION_START
             }
-            startForegroundService(restartIntent)
+            try {
+                startForegroundService(restartIntent)
+            } catch (e: Exception) {
+                LogManager.logWarn("SERVICE", "Task removed restart failed: ${e.message}")
+            }
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -317,24 +325,7 @@ class ForwardService : Service() {
             "SERVICE",
             "onDestroy invoked, reason=$finalDestroyReason, running=$wasRunning"
         )
-        LogManager.writeExitEventSync(
-            ctx = this,
-            event = "forward-service-onDestroy",
-            reason = finalDestroyReason,
-            extras = mapOf(
-                "wasRunning" to wasRunning.toString(),
-                "receivedCount" to receivedCount.toString(),
-                "forwardedCount" to forwardedCount.toString(),
-                "linkCount" to linkCount.toString(),
-                "inputCount" to inputCount.toString(),
-                "outputCount" to outputCount.toString(),
-                "isReceivingEnabled" to isReceivingEnabled.toString(),
-                "isForwardingEnabled" to isForwardingEnabled.toString(),
-                "isWakeLockEnabled" to isWakeLockEnabled.toString(),
-                "isWifiLockEnabled" to isWifiLockEnabled.toString(),
-                "currentConfigUrl" to currentConfigUrl.ifBlank { "<empty>" }.let { info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it) }
-            )
-        )
+        writeDestroyExitEvent(wasRunning = wasRunning, finalDestroyReason = finalDestroyReason)
         LogManager.flushAndSync()
         isDestroyedFlag = true
         val stopGen = lifecycleGeneration.incrementAndGet()
@@ -446,72 +437,6 @@ class ForwardService : Service() {
         }
     }
 
-    internal fun setReceivingEnabled(enabled: Boolean) {
-        isReceivingEnabled = enabled
-        preferences.receivingEnabled = enabled
-        saveStatus()
-        notificationDelegate.invalidateStatsCache()
-        updateNotification()
-        notifyStatsChanged()
-        LogManager.logInfo("SERVICE", if (enabled) "已恢复接收" else "已暂停接收")
-    }
-
-    internal fun setForwardingEnabled(enabled: Boolean) {
-        isForwardingEnabled = enabled
-        preferences.forwardingEnabled = enabled
-        saveStatus()
-        notificationDelegate.invalidateStatsCache()
-        updateNotification()
-        notifyStatsChanged()
-        LogManager.logInfo("SERVICE", if (enabled) "已恢复转发" else "已暂停转发")
-    }
-
-    internal fun setWakeLockEnabled(enabled: Boolean) {
-        isWakeLockEnabled = enabled
-        if (enabled) {
-            acquireWakeLock()
-        } else {
-            releaseWakeLock()
-        }
-        saveStatus()
-        notificationDelegate.invalidateStatsCache()
-        updateNotification()
-        notifyStatsChanged()
-        LogManager.logInfo("SERVICE", if (enabled) "已启用 WakeLock" else "已关闭 WakeLock")
-    }
-
-    internal fun setWifiLockEnabled(enabled: Boolean) {
-        isWifiLockEnabled = enabled
-        if (enabled) {
-            acquireWifiLock()
-        } else {
-            releaseWifiLock()
-        }
-        saveStatus()
-        notificationDelegate.invalidateStatsCache()
-        updateNotification()
-        notifyStatsChanged()
-        LogManager.logInfo("SERVICE", if (enabled) "已启用 WifiLock" else "已关闭 WifiLock")
-    }
-
-    internal fun onWakeLockAutoReleased() {
-        isWakeLockEnabled = false
-        saveStatus()
-        notificationDelegate.invalidateStatsCache()
-        updateNotification()
-        notifyStatsChanged()
-        LogManager.logInfo("SERVICE", "WakeLock auto-released after ${wakeLockTimeoutMs / 1000}s timeout")
-    }
-
-    internal fun onWifiLockAutoReleased() {
-        isWifiLockEnabled = false
-        saveStatus()
-        notificationDelegate.invalidateStatsCache()
-        updateNotification()
-        notifyStatsChanged()
-        LogManager.logInfo("SERVICE", "WifiLock auto-released after ${wifiLockTimeoutMs / 1000}s timeout")
-    }
-
     /**
      * 注册 JobScheduler 看门狗（15 分钟触发一次 [ServiceWatchdogJob]）。
      * JobService 属于 Android 12+ 明确豁免的上下文，允许启动前台服务。
@@ -545,40 +470,4 @@ class ForwardService : Service() {
         LogManager.logDebug("SERVICE", "Checking foreground notification presence: $reason")
         updateNotification()
     }
-
-    private fun acquireLocks() {
-        lockController.acquireLocks(
-            wakeEnabled = isWakeLockEnabled,
-            wifiEnabled = isWifiLockEnabled,
-            wakeTimeoutMs = wakeLockTimeoutMs,
-            wifiTimeoutMs = wifiLockTimeoutMs,
-            onWakeAutoRelease = { onWakeLockAutoReleased() },
-            onWifiAutoRelease = { onWifiLockAutoReleased() }
-        )
-    }
-
-    private fun acquireWakeLock() {
-        lockController.acquireWakeLock(wakeLockTimeoutMs) {
-            onWakeLockAutoReleased()
-        }
-    }
-
-    private fun acquireWifiLock() {
-        lockController.acquireWifiLock(wifiLockTimeoutMs) {
-            onWifiLockAutoReleased()
-        }
-    }
-
-    private fun releaseWifiLock() {
-        lockController.releaseWifiLock()
-    }
-
-    private fun releaseWakeLock() {
-        lockController.releaseWakeLock()
-    }
-
-    private fun releaseLocks() {
-        lockController.releaseAll()
-    }
-
 }

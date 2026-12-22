@@ -66,7 +66,10 @@ class MfcaM2mService : VpnService() {
         }
         when (action) {
             ACTION_ENABLE, ACTION_REFRESH -> {
-                MfcaM2mNotificationHelper.startVpnForeground(this)
+                if (!MfcaM2mNotificationHelper.startVpnForeground(this)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 serviceScope.launch {
                     runtimeMutex.withLock {
                         if (action == ACTION_ENABLE) M2mManager.setEnabled(true)
@@ -79,7 +82,13 @@ class MfcaM2mService : VpnService() {
             }
 
             ACTION_DISABLE -> {
-                MfcaM2mNotificationHelper.startVpnForeground(this)
+                if (!MfcaM2mNotificationHelper.startVpnForeground(this)) {
+                    runtimeSessionId = 0L
+                    M2mConfigCacheManager.cancelDownload()
+                    M2mCoreManager.cancelDownload()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 // 立即失效当前会话并打断任何在途慢下载，防止弱网下载持锁阻塞停机响应
                 runtimeSessionId = 0L
                 M2mConfigCacheManager.cancelDownload()

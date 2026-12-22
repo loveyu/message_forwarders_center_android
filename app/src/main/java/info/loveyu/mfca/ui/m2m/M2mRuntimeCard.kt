@@ -5,7 +5,6 @@ package info.loveyu.mfca.ui.m2m
 import android.content.Intent
 import android.net.VpnService
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +20,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,9 +45,6 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.service.MfcaM2mService
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun M2mRuntimeCard(
@@ -68,10 +63,8 @@ fun M2mRuntimeCard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showHistorySheet by remember { mutableStateOf(false) }
     var showRuleModeSheet by remember { mutableStateOf(false) }
     var showLogLevelSheet by remember { mutableStateOf(false) }
-    val sdf = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
 
     val statusDotColor =
         when (uiState.runtimeStatus) {
@@ -172,6 +165,12 @@ fun M2mRuntimeCard(
                 onOpenLogLevelSheet = { showLogLevelSheet = true },
             )
 
+            // ── 紧凑端口摘要：对外固定代理端口 + TUN 内部随机端口 ──
+            M2mRuntimePortSummaryRow(
+                uiState = uiState,
+                onOpenGlobalPortSheet = onOpenGlobalPortSheet,
+            )
+
             // ── 提示条：核心缺失 / 防抖等待 / 异常回滚 / 不同步 ──
             M2mRuntimeBanners(
                 uiState = uiState,
@@ -182,30 +181,6 @@ fun M2mRuntimeCard(
                 onCoreActionErrorChange = onCoreActionErrorChange,
                 onForceRestart = { startOrRestartM2m(forceRestart = true) },
             )
-
-            // ── 最近一次决策/切换原因（可点开历史） ──
-            if (!uiState.lastSwitchReason.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { showHistorySheet = true },
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(
-                            text = uiState.lastSwitchReason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        uiState.lastSwitchAtMs?.let { ms ->
-                            Text(
-                                text = "${sdf.format(Date(ms))} · 点击查看切换记录 (${uiState.switchHistory.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
 
             HorizontalDivider()
 
@@ -234,7 +209,6 @@ fun M2mRuntimeCard(
                     coreActionWorking = coreActionWorking,
                     onCoreActionWorkingChange = onCoreActionWorkingChange,
                     onCoreActionErrorChange = onCoreActionErrorChange,
-                    onShowHistorySheet = { showHistorySheet = true },
                     onOpenDownloadProxySheet = onOpenDownloadProxySheet,
                     onOpenGlobalPortSheet = onOpenGlobalPortSheet,
                     onBatchDownloadAll = onBatchDownloadAll,
@@ -243,13 +217,6 @@ fun M2mRuntimeCard(
                 )
             }
         }
-    }
-
-    if (showHistorySheet) {
-        SwitchHistoryBottomSheet(
-            records = uiState.switchHistory,
-            onDismiss = { showHistorySheet = false },
-        )
     }
 
     if (showRuleModeSheet) {

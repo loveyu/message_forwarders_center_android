@@ -159,6 +159,11 @@
             android:theme="@style/Theme.FlowGate" />
 
         <activity
+            android:name=".m2m.ui.M2mSwitchHistoryActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
             android:name=".m2m.ui.M2mYamlViewerActivity"
             android:exported="false"
             android:theme="@style/Theme.FlowGate" />
@@ -324,6 +329,7 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.USER_UNLOCKED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
 

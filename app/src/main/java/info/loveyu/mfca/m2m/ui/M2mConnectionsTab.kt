@@ -1,25 +1,23 @@
 package info.loveyu.mfca.m2m.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,14 +27,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import info.loveyu.mfca.m2m.models.M2mConnectionItem
 import info.loveyu.mfca.m2m.models.M2mConnectionsSnapshot
 import info.loveyu.mfca.m2m.traffic.M2mTrafficStatsCollector
 
-/** 活跃连接与分节点流量 Tab。 */
+/** 活跃连接与分节点流量 Tab（支持点击查看/复制任意字段、长按快捷复制目标及汇总批量复制）。 */
 @Composable
 internal fun M2mConnectionsTab(
     snapshot: M2mConnectionsSnapshot?,
@@ -44,8 +44,12 @@ internal fun M2mConnectionsTab(
     onCloseOne: (id: String) -> Unit,
     onCloseAll: () -> Unit,
 ) {
+    val context = LocalContext.current
     val items = snapshot?.connections.orEmpty()
     var showCloseAllConfirm by remember { mutableStateOf(false) }
+    var showCopyMenu by remember { mutableStateOf(false) }
+    var selectedConn by remember { mutableStateOf<M2mConnectionItem?>(null) }
+
     // 按出口节点（chains 首项）聚合当前活跃连接流量
     val nodeStats =
         remember(items) {
@@ -77,7 +81,7 @@ internal fun M2mConnectionsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "活跃连接 ${items.size} 条",
                                 style = MaterialTheme.typography.titleSmall,
@@ -92,8 +96,50 @@ internal fun M2mConnectionsTab(
                             )
                         }
                         if (items.isNotEmpty()) {
-                            TextButton(onClick = { showCloseAllConfirm = true }) {
-                                Text("全部关闭", color = MaterialTheme.colorScheme.error)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box {
+                                    TextButton(onClick = { showCopyMenu = true }) { Text("复制") }
+                                    DropdownMenu(expanded = showCopyMenu, onDismissRequest = { showCopyMenu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("复制全部目标（去重）") },
+                                            onClick = {
+                                                showCopyMenu = false
+                                                M2mConnectionCopyHelper.copyText(
+                                                    context,
+                                                    "全部目标",
+                                                    M2mConnectionCopyHelper.formatDistinctTargets(items),
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("复制连接列表摘要") },
+                                            onClick = {
+                                                showCopyMenu = false
+                                                M2mConnectionCopyHelper.copyText(
+                                                    context,
+                                                    "连接列表",
+                                                    M2mConnectionCopyHelper.formatConnectionsSummary(items),
+                                                )
+                                            },
+                                        )
+                                        if (snapshot != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("复制完整快照 JSON") },
+                                                onClick = {
+                                                    showCopyMenu = false
+                                                    M2mConnectionCopyHelper.copyText(
+                                                        context,
+                                                        "连接 JSON",
+                                                        M2mConnectionCopyHelper.formatSnapshotJson(snapshot),
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                TextButton(onClick = { showCloseAllConfirm = true }) {
+                                    Text("全部关闭", color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
@@ -107,15 +153,43 @@ internal fun M2mConnectionsTab(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "分节点汇总",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "分节点汇总（点击节点复制名称）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "复制汇总",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier =
+                                        Modifier.padding(start = 8.dp)
+                                            .clickable {
+                                                M2mConnectionCopyHelper.copyText(
+                                                    context,
+                                                    "分节点汇总",
+                                                    M2mConnectionCopyHelper.formatNodeStatsSummary(nodeStats),
+                                                )
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                                )
+                            }
                             nodeStats.take(8).forEach { (node, count, bytes) ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier =
+                                        Modifier.fillMaxWidth()
+                                            .clickable { M2mConnectionCopyHelper.copyText(context, "节点名", node) }
+                                            .padding(vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
                                         text = "$node ($count)",
@@ -149,77 +223,27 @@ internal fun M2mConnectionsTab(
             }
 
             items(items, key = { it.id }) { conn ->
-                val target =
-                    buildString {
-                        append(conn.host.ifBlank { conn.destinationIp })
-                        if (conn.destinationPort.isNotBlank()) append(":${conn.destinationPort}")
-                    }
-                val chainText = conn.chains.asReversed().joinToString(" → ")
-                ElevatedCard(shape = RoundedCornerShape(10.dp)) {
-                    Row(
-                        modifier =
-                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = target.ifBlank { "-" },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    shape = RoundedCornerShape(4.dp),
-                                ) {
-                                    Text(
-                                        text = conn.network.uppercase().ifBlank { "?" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                    )
-                                }
-                                Text(
-                                    text = chainText.ifBlank { "-" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                text =
-                                    "↓ ${M2mTrafficStatsCollector.formatBytes(conn.download)} · ↑ ${M2mTrafficStatsCollector.formatBytes(conn.upload)}" +
-                                        if (conn.rule.isNotBlank()) " · ${conn.rule}" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                val target = M2mConnectionCopyHelper.formatTarget(conn)
+                M2mConnectionRowCard(
+                    conn = conn,
+                    onClick = { selectedConn = conn },
+                    onLongClick = {
+                        if (target.isNotBlank()) {
+                            M2mConnectionCopyHelper.copyText(context, "目标地址", target)
                         }
-                        IconButton(
-                            onClick = { onCloseOne(conn.id) },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "关闭连接",
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
+                    },
+                    onClose = { onCloseOne(conn.id) },
+                )
             }
         }
+    }
+
+    selectedConn?.let { conn ->
+        M2mConnectionDetailSheet(
+            conn = conn,
+            onDismiss = { selectedConn = null },
+            onCloseConnection = onCloseOne,
+        )
     }
 
     if (showCloseAllConfirm) {

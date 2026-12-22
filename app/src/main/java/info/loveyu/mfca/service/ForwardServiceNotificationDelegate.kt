@@ -205,6 +205,43 @@ internal class ForwardServiceNotificationDelegate(
 
             return builder.build()
         }
+
+        internal fun resolveForegroundServiceType(
+            hasFineLocation: Boolean,
+            hasBackgroundLocation: Boolean,
+        ): Int {
+            return if (hasFineLocation && hasBackgroundLocation) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            }
+        }
+
+        /**
+         * 启动前台服务并在受限场景下安全降级。
+         * Android 14/15+ 在 BOOT_COMPLETED 或无后台定位授权时，附加 location FGS 类型会抛出
+         * SecurityException 或 ForegroundServiceStartNotAllowedException（IllegalStateException 子类），
+         * 需统一降级为纯 remoteMessaging 重试，避免服务开机瞬间自杀。
+         */
+        internal fun startForegroundWithFallbackInternal(
+            preferredType: Int,
+            fallbackType: Int,
+            onFallback: (Throwable) -> Unit,
+            starter: (Int) -> Unit,
+        ) {
+            try {
+                starter(preferredType)
+            } catch (e: SecurityException) {
+                if (preferredType == fallbackType) throw e
+                onFallback(e)
+                starter(fallbackType)
+            } catch (e: IllegalStateException) {
+                if (preferredType == fallbackType) throw e
+                onFallback(e)
+                starter(fallbackType)
+            }
+        }
     }
 
     fun createNotification(): Notification {
@@ -216,22 +253,22 @@ internal class ForwardServiceNotificationDelegate(
             val hasFineLocation =
                 ContextCompat.checkSelfPermission(service, Manifest.permission.ACCESS_FINE_LOCATION) ==
                     PackageManager.PERMISSION_GRANTED
-            val fgsType =
-                if (hasFineLocation) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
-                }
-            try {
+            val hasBackgroundLocation =
+                ContextCompat.checkSelfPermission(service, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+            val preferredType = resolveForegroundServiceType(hasFineLocation, hasBackgroundLocation)
+            val fallbackType = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            startForegroundWithFallbackInternal(
+                preferredType = preferredType,
+                fallbackType = fallbackType,
+                onFallback = { error ->
+                    LogManager.logWarn(
+                        "SERVICE",
+                        "Location FGS rejected (${error::class.java.simpleName}), falling back to remoteMessaging: ${error.message}",
+                    )
+                },
+            ) { fgsType ->
                 service.startForeground(ForwardService.NOTIFICATION_ID, notification, fgsType)
-            } catch (se: SecurityException) {
-                LogManager.logWarn("SERVICE", "Location FGS rejected, falling back to remoteMessaging: ${se.message}")
-                service.startForeground(
-                    ForwardService.NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
-                )
             }
         } else {
             service.startForeground(ForwardService.NOTIFICATION_ID, notification)

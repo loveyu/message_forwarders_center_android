@@ -1,9 +1,13 @@
 package info.loveyu.mfca.ui.m2m
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.core.M2mManager
@@ -49,7 +55,7 @@ internal fun M2mRuntimeMetricsGrid(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         ) {
             StatusMetricCell(
                 label = "分应用匹配",
@@ -62,19 +68,19 @@ internal fun M2mRuntimeMetricsGrid(
                         }
                     },
                 onClick = onOpenAppMatchProfileSheet,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             StatusMetricCell(
                 label = "规则模式",
                 value = ruleModeText,
                 subValue = "点击切换",
                 onClick = onOpenRuleModeSheet,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         ) {
             StatusMetricCell(
                 label = "切换模式",
@@ -95,14 +101,14 @@ internal fun M2mRuntimeMetricsGrid(
                     } else {
                         null
                     },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             StatusMetricCell(
                 label = "日志等级",
                 value = m2mLogLevelText,
                 subValue = "点击切换",
                 onClick = onOpenLogLevelSheet,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
     }

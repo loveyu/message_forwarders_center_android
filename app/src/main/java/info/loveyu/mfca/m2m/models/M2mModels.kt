@@ -151,6 +151,7 @@ data class M2mUiState(
     val cooldownCandidates: Set<String> = emptySet(),
     val activeVpnInternalPort: Int = 0,
     val activeProxyPorts: List<Int> = emptyList(),
+    val configuredProxyPorts: List<Int> = listOf(17890),
     val failedProxyPort: Int? = null,
     val portConflictReason: String? = null,
     val suggestedLocalPort: Int? = null,

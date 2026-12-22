@@ -21,6 +21,11 @@ class Preferences(context: Context) {
         get() = prefs.getBoolean("auto_start", false)
         set(value) = prefs.edit().putBoolean("auto_start", value).apply()
 
+    /** 记录用户主动停止服务时的系统 BOOT_COUNT，用于在同一次开机周期内避免看门狗误拉起。 */
+    var userStoppedBootCount: Int
+        get() = prefs.getInt("user_stopped_boot_count", -1)
+        set(value) = prefs.edit().putInt("user_stopped_boot_count", value).apply()
+
     var receivingEnabled: Boolean
         get() = prefs.getBoolean("receiving_enabled", true)
         set(value) = prefs.edit().putBoolean("receiving_enabled", value).apply()

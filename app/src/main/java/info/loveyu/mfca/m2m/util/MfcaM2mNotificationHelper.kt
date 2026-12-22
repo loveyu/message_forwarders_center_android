@@ -22,17 +22,26 @@ internal object MfcaM2mNotificationHelper {
         }
     }
 
-    fun startVpnForeground(service: MfcaM2mService) {
-        val notification = ForwardServiceNotificationDelegate.buildNotification(service)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            service.startForeground(
-                ForwardService.NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+    fun startVpnForeground(service: MfcaM2mService): Boolean {
+        return try {
+            val notification = ForwardServiceNotificationDelegate.buildNotification(service)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                service.startForeground(
+                    ForwardService.NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                service.startForeground(ForwardService.NOTIFICATION_ID, notification)
+            }
+            ForwardService.refreshNotification()
+            true
+        } catch (e: Exception) {
+            info.loveyu.mfca.util.LogManager.logWarn(
+                "VPN",
+                "MfcaM2mService startForeground rejected (${e::class.java.simpleName}): ${e.message}",
             )
-        } else {
-            service.startForeground(ForwardService.NOTIFICATION_ID, notification)
+            false
         }
-        ForwardService.refreshNotification()
     }
 }
