@@ -1,6 +1,7 @@
 package info.loveyu.mfca.m2m.core
 
 import android.content.Context
+import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.config.models.M2mInputConfig
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.config.M2mProfileManager
@@ -8,6 +9,7 @@ import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
+import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.SensitiveRedactor
 import java.net.ServerSocket
@@ -168,7 +170,15 @@ internal object M2mPreparationOps {
 
         return M2mCoreManager.ensureCore(context, m2mCoreUrl, downloadProxy).map { coreFile ->
             LogManager.logInfo("VPN", "Prepared m2m core for $name: ${coreFile.absolutePath}")
-            val effectivePort = store?.getGlobalLocalPort() ?: LOCAL_PROXY_PORT
+            val externalPorts = store?.getGlobalLocalPorts()?.ifEmpty { listOf(LOCAL_PROXY_PORT) } ?: listOf(LOCAL_PROXY_PORT)
+            val isProxyOnly = candidate.effectiveAccessControlMode == M2mAccessControlMode.proxyOnly
+            // TUN 模式为 bridge 分配独立随机安全口，避免对外固定代理端口冲突拖垮整个 VPN
+            val vpnInternalPort =
+                if (isProxyOnly) {
+                    0
+                } else {
+                    M2mPortDiagnostics.allocateInternalVpnPort(excludePorts = externalPorts.toSet())
+                }
             val effectiveRuleMode = store?.getRuleMode(name)
             val effectiveLogLevel = store?.getLogLevel(name)
             val effectiveUdpRelay = store?.getUdpRelay(name) ?: false
@@ -178,25 +188,27 @@ internal object M2mPreparationOps {
             val apiSecret = store?.getOrCreateApiSecret() ?: ""
             LogManager.logDebug(
                 "VPN",
-                "Effective settings for $name: port=$effectivePort, apiPort=$apiPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack",
+                "Effective settings for $name: vpnInternalPort=$vpnInternalPort, externalPorts=$externalPorts, apiPort=$apiPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack",
             )
             val profileFile =
                 M2mProfileManager.buildRuntimeProfile(
-                    context,
-                    name,
-                    cachedSource.readText(),
-                    effectivePort,
-                    apiPort,
-                    apiSecret,
-                    effectiveRuleMode,
-                    effectiveLogLevel,
+                    context = context,
+                    candidateName = name,
+                    sourceContent = cachedSource.readText(),
+                    localProxyPort = vpnInternalPort,
+                    apiPort = apiPort,
+                    apiSecret = apiSecret,
+                    ruleMode = effectiveRuleMode,
+                    logLevel = effectiveLogLevel,
+                    externalProxyPorts = externalPorts,
                 ).getOrThrow()
             LogManager.logInfo("VPN", "Prepared VPN profile for $name: ${profileFile.absolutePath}")
             PreparedM2mArtifacts(
                 candidate = candidate.config,
                 coreFilePath = coreFile.absolutePath,
                 profileFilePath = profileFile.absolutePath,
-                localProxyPort = effectivePort,
+                localProxyPort = vpnInternalPort,
+                externalProxyPorts = externalPorts,
                 apiPort = apiPort,
                 apiSecret = apiSecret,
                 udpRelay = effectiveUdpRelay,

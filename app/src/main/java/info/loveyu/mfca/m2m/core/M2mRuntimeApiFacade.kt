@@ -26,10 +26,16 @@ abstract class M2mRuntimeApiFacade {
     @Volatile private var apiPort: Int = 0
     @Volatile private var apiSecret: String = ""
     @Volatile private var localProxyPort: Int = 0
+    @Volatile private var activeVpnInternalPort: Int = 0
+    @Volatile private var activeExternalProxyPorts: List<Int> = emptyList()
 
     protected abstract fun currentStateStore(): M2mStateStore?
 
-    protected abstract fun onPreferenceUpdated(restartReason: String?, targetCandidateName: String? = null)
+    protected abstract fun onPreferenceUpdated(
+        restartReason: String?,
+        targetCandidateName: String? = null,
+        clearPortConflict: Boolean = false,
+    )
 
     protected abstract fun onRuntimeLogLevelApplied(level: M2mLogLevel)
 
@@ -40,12 +46,13 @@ abstract class M2mRuntimeApiFacade {
         next: T,
         restartReason: String,
         targetCandidateName: String? = null,
+        clearPortConflict: Boolean = false,
         applyValue: (M2mStateStore) -> Unit,
     ) {
         val stateStore = currentStateStore() ?: return
         applyValue(stateStore)
         if (prev != next) {
-            onPreferenceUpdated(restartReason, targetCandidateName)
+            onPreferenceUpdated(restartReason, targetCandidateName, clearPortConflict)
         }
     }
 
@@ -62,10 +69,35 @@ abstract class M2mRuntimeApiFacade {
 
     fun getGlobalLocalPort(): Int? = currentStateStore()?.getGlobalLocalPort()
 
-    fun setGlobalLocalPort(port: Int?) =
-        updateSetting(currentStateStore()?.getGlobalLocalPort(), port, "全局本地端口已修改，需重启生效") {
-            it.setGlobalLocalPort(port)
+    fun setGlobalLocalPort(port: Int?) = setGlobalLocalPorts(port?.let { listOf(it) } ?: emptyList())
+
+    /** 读取用户配置的对外固定代理端口列表（空列表代表使用默认端口 17890）。 */
+    fun getGlobalLocalPorts(): List<Int> = currentStateStore()?.getGlobalLocalPorts() ?: emptyList()
+
+    /** 保存对外固定代理端口列表（支持多端口，空列表恢复默认 17890）。 */
+    fun setGlobalLocalPorts(ports: List<Int>) {
+        val normalized = ports.filter { it in 1024..65535 }.distinct()
+        updateSetting(
+            prev = currentStateStore()?.getGlobalLocalPorts() ?: emptyList(),
+            next = normalized,
+            restartReason = "全局本地端口已修改，需重启生效",
+            clearPortConflict = true,
+        ) {
+            it.setGlobalLocalPorts(normalized)
         }
+    }
+
+    /** 将端口列表中的故障端口替换为建议端口，同时保留用户的其他已配置对外端口。 */
+    fun replaceGlobalLocalPort(failedPort: Int?, suggestedPort: Int) {
+        val current = getGlobalLocalPorts().ifEmpty { listOf(17890) }
+        val updated =
+            if (failedPort != null && failedPort in current) {
+                current.map { if (it == failedPort) suggestedPort else it }.distinct()
+            } else {
+                listOf(suggestedPort)
+            }
+        setGlobalLocalPorts(updated)
+    }
 
     fun getOverridePort(candidateName: String): Int? = currentStateStore()?.getGlobalLocalPort()
 
@@ -126,23 +158,46 @@ abstract class M2mRuntimeApiFacade {
         trafficCollector.onTunEstablished(ifaceName)
     }
 
-    fun onApiReady(port: Int, secret: String, scope: CoroutineScope, proxyPort: Int = 0) {
+    fun onApiReady(
+        port: Int,
+        secret: String,
+        scope: CoroutineScope,
+        proxyPort: Int = 0,
+        externalProxyPorts: List<Int> = emptyList(),
+        vpnInternalPort: Int = 0,
+    ) {
         apiPort = port
         apiSecret = secret
-        localProxyPort = proxyPort
+        activeExternalProxyPorts = externalProxyPorts
+        activeVpnInternalPort = vpnInternalPort
+        // 优先暴露第一个实际就绪的对外固定端口，未配置/均失败时兜底返回内部随机口供应用内工具使用
+        localProxyPort = externalProxyPorts.firstOrNull() ?: proxyPort
         trafficCollector.apiPort = port
         trafficCollector.apiSecret = secret
         trafficCollector.onApiReady(port, secret, scope)
     }
 
-    /** 当前运行态 M2M 本地 mixed-port（未运行时返回 0）。 */
+    /** 当前运行态可用本地代理端口（优先对外固定口，未运行时返回 0）。 */
     fun getLocalProxyPort(): Int = localProxyPort
+
+    /** 当前运行态实际已监听成功的对外固定代理端口列表。 */
+    fun getActiveExternalProxyPorts(): List<Int> = activeExternalProxyPorts
+
+    /** 当前运行态 VPN TUN bridge 内部随机端口（未运行或纯代理模式返回 0）。 */
+    fun getActiveVpnInternalPort(): Int = activeVpnInternalPort
+
+    /** 供子类在 clear() 重置状态时一并清零运行态端口快照。 */
+    protected fun clearRuntimePorts() {
+        localProxyPort = 0
+        activeVpnInternalPort = 0
+        activeExternalProxyPorts = emptyList()
+    }
 
     fun onTunDestroyed() {
         trafficCollector.onTunDestroyed()
         apiPort = 0
         apiSecret = ""
-        localProxyPort = 0
+        clearRuntimePorts()
     }
 
     fun stopTrafficPolling() {

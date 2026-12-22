@@ -27,7 +27,9 @@ internal suspend fun MfcaM2mService.startCoreProcessLocked(
                 handleUnexpectedRuntimeExit(artifacts.candidate.name, sessionId, "m2m exited ($exitCode): $tail")
             }
         },
-    ).getOrElse { error ->
+    ).onSuccess { running ->
+        M2mManager.setPortConflictDiagnosis(running.portConflictDiagnosis)
+    }.getOrElse { error ->
         if (activeCoreGeneration == coreGen) activeCoreGeneration = null
         val conflict = error as? M2mPortConflictException
         M2mManager.setPortConflictDiagnosis(conflict?.diagnosis)

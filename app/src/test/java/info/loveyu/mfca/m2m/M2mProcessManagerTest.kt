@@ -68,4 +68,17 @@ class M2mProcessManagerTest {
             detected,
         )
     }
+
+    @Test
+    fun isExternalListenerFailedInLog_matchesSpecificListenerPortOnly() {
+        val logText =
+            """
+            2026-12-22T19:40:01+08:00 [info] RESTful API listening at: 127.0.0.1:41234
+            2026-12-22T19:40:01+08:00 [error] Listener fg-proxy-47890 listen err: listen tcp 127.0.0.1:47890: bind: address already in use
+            """.trimIndent()
+        org.junit.Assert.assertTrue(M2mProcessManager.isExternalListenerFailedInLog(logText, 47890))
+        org.junit.Assert.assertFalse(M2mProcessManager.isExternalListenerFailedInLog(logText, 17890))
+        // 对外 listener 报错不应触发内部主 mixed-port 致命错误
+        assertNull(M2mProcessManager.detectStartupFatalError(logText))
+    }
 }

@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun M2mRuntimeMetricsGrid(
     uiState: M2mUiState,
+    scope: CoroutineScope,
     onOpenAppMatchProfileSheet: () -> Unit,
     onOpenRuleModeSheet: () -> Unit,
     onOpenLogLevelSheet: () -> Unit,
@@ -84,9 +85,11 @@ internal fun M2mRuntimeMetricsGrid(
                 onClick =
                     if (uiState.switchMode == M2mSwitchMode.manual) {
                         {
-                            M2mManager.switchToAutoMode()
-                            if (uiState.isEnabled) {
-                                MfcaM2mService.sync(context)
+                            scope.launch {
+                                withContext(Dispatchers.IO) { M2mManager.switchToAutoMode() }
+                                if (M2mManager.state.value.isEnabled) {
+                                    MfcaM2mService.sync(context)
+                                }
                             }
                         }
                     } else {
@@ -125,13 +128,21 @@ internal fun M2mRuntimeBanners(
     }
     val suggestedPort = uiState.suggestedLocalPort
     if (suggestedPort != null && uiState.portConflictReason != null) {
+        val prefix =
+            if (uiState.runtimeStatus == M2mRuntimeStatus.running) {
+                "VPN 已正常运行，但"
+            } else {
+                ""
+            }
         ActionBanner(
-            text = "${uiState.portConflictReason}，建议改用端口 $suggestedPort",
+            text = "$prefix${uiState.portConflictReason}，建议改用端口 $suggestedPort",
             actionLabel = "改用 $suggestedPort",
             actionEnabled = !uiState.isBusy && !coreActionWorking,
             onAction = {
                 scope.launch {
-                    withContext(Dispatchers.IO) { M2mManager.setGlobalLocalPort(suggestedPort) }
+                    withContext(Dispatchers.IO) {
+                        M2mManager.replaceGlobalLocalPort(uiState.failedProxyPort, suggestedPort)
+                    }
                     if (M2mManager.state.value.isEnabled) {
                         onForceRestart()
                     }

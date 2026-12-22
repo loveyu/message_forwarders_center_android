@@ -150,7 +150,13 @@ internal class DebugApiM2mControlHandlers(private val context: Context) {
         }
         if (actualTarget == null && (target == "core" || target == "auto")) {
             if (!M2mManager.state.value.coreState.hasBackup) {
-                return ApiResult.error(Status.CONFLICT, "当前没有可回滚的核心备份 (.so.bak)")
+                val msg =
+                    if (target == "auto") {
+                        "当前没有可回滚的历史配置或核心备份"
+                    } else {
+                        "当前没有可回滚的核心备份 (.so.bak)"
+                    }
+                return ApiResult.error(Status.CONFLICT, msg)
             }
             val res = M2mManager.rollbackCorePlugin(context)
             if (res.isFailure) {
@@ -215,6 +221,9 @@ internal class DebugApiM2mControlHandlers(private val context: Context) {
                 put("canRollbackActiveConfig", state.canRollbackActiveConfig)
                 put("hasCoreBackup", state.coreState.hasBackup)
                 put("cooldownCandidates", JSONArray(state.cooldownCandidates.sorted()))
+                put("activeVpnInternalPort", state.activeVpnInternalPort)
+                put("activeProxyPorts", JSONArray(state.activeProxyPorts))
+                put("failedProxyPort", state.failedProxyPort ?: JSONObject.NULL)
                 put("portConflictReason", state.portConflictReason ?: JSONObject.NULL)
                 put("suggestedLocalPort", state.suggestedLocalPort ?: JSONObject.NULL)
             },

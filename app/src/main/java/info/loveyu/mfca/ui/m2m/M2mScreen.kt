@@ -41,6 +41,7 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.m2m.ui.M2mRuntimeDetailActivity
+import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,7 +59,7 @@ fun M2mScreen(contentPadding: PaddingValues) {
     var showDownloadProxySheet by remember { mutableStateOf(false) }
     var downloadProxyText by remember { mutableStateOf(uiState.downloadProxy) }
     var showGlobalPortSheet by remember { mutableStateOf(false) }
-    var globalPortText by remember { mutableStateOf(M2mManager.getGlobalLocalPort()?.toString() ?: "") }
+    var globalPortText by remember { mutableStateOf("") }
     var globalPortError by remember { mutableStateOf(false) }
     var showCandidatesSheet by remember { mutableStateOf(false) }
     var showAppMatchProfileSheet by remember { mutableStateOf(false) }
@@ -120,6 +121,16 @@ fun M2mScreen(contentPadding: PaddingValues) {
         }
     }
 
+    fun runBatchAction(title: String, block: () -> List<M2mManager.M2mBatchResult>) {
+        batchSheetTitle = title
+        batchWorking = true
+        batchResults = emptyList()
+        scope.launch {
+            batchResults = withContext(Dispatchers.IO) { block() }
+            batchWorking = false
+        }
+    }
+
     LazyColumn(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -138,43 +149,14 @@ fun M2mScreen(contentPadding: PaddingValues) {
                     showDownloadProxySheet = true
                 },
                 onOpenGlobalPortSheet = {
-                    globalPortText = M2mManager.getGlobalLocalPort()?.toString() ?: ""
+                    globalPortText = M2mManager.getGlobalLocalPorts().joinToString(", ")
                     globalPortError = false
                     showGlobalPortSheet = true
                 },
-                onOpenAppMatchProfileSheet = {
-                    showAppMatchProfileSheet = true
-                },
-                onBatchDownloadAll = {
-                    batchSheetTitle = "批量下载全部配置"
-                    batchWorking = true
-                    batchResults = emptyList()
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) { M2mManager.downloadAllConfigs(context) }
-                        batchResults = res
-                        batchWorking = false
-                    }
-                },
-                onBatchValidateAll = {
-                    batchSheetTitle = "批量校验全部配置"
-                    batchWorking = true
-                    batchResults = emptyList()
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) { M2mManager.validateAllCachedConfigs(context) }
-                        batchResults = res
-                        batchWorking = false
-                    }
-                },
-                onBatchTestAll = {
-                    batchSheetTitle = "批量测试全部 URL"
-                    batchWorking = true
-                    batchResults = emptyList()
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) { M2mManager.testAllConfigUrls(context) }
-                        batchResults = res
-                        batchWorking = false
-                    }
-                },
+                onOpenAppMatchProfileSheet = { showAppMatchProfileSheet = true },
+                onBatchDownloadAll = { runBatchAction("批量下载全部配置") { M2mManager.downloadAllConfigs(context) } },
+                onBatchValidateAll = { runBatchAction("批量校验全部配置") { M2mManager.validateAllCachedConfigs(context) } },
+                onBatchTestAll = { runBatchAction("批量测试全部 URL") { M2mManager.testAllConfigUrls(context) } },
             )
         }
 
@@ -184,84 +166,25 @@ fun M2mScreen(contentPadding: PaddingValues) {
                 val subtitle =
                     buildString {
                         append("当前：$activeName · 可用 ${visibleCandidates.size} 项")
-                        if (hiddenCandidates.isNotEmpty()) {
-                            append(" · 已隐藏 ${hiddenCandidates.size} 项")
-                        }
+                        if (hiddenCandidates.isNotEmpty()) append(" · 已隐藏 ${hiddenCandidates.size} 项")
                     }
-                ElevatedCard(
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { showCandidatesSheet = true },
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "配置切换",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "打开配置切换",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                M2mNavigationEntryCard(
+                    title = "配置切换",
+                    subtitle = subtitle,
+                    contentDescription = "打开配置切换",
+                    onClick = { showCandidatesSheet = true },
+                )
             }
         }
 
         if (uiState.runtimeStatus == M2mRuntimeStatus.running) {
             item(key = "runtime_proxies_entry") {
-                ElevatedCard(
-                    shape = RoundedCornerShape(14.dp),
-                    modifier =
-                        Modifier.fillMaxWidth().clickable {
-                            context.startActivity(
-                                Intent(context, M2mRuntimeDetailActivity::class.java),
-                            )
-                        },
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier =
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "代理与连接",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "策略组 · Provider 节点 · 活跃连接与测速",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "打开代理与连接",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                M2mNavigationEntryCard(
+                    title = "代理与连接",
+                    subtitle = "策略组 · Provider 节点 · 活跃连接与测速",
+                    contentDescription = "打开代理与连接",
+                    onClick = { context.startActivity(Intent(context, M2mRuntimeDetailActivity::class.java)) },
+                )
             }
 
             item(key = "traffic_card") {
@@ -293,19 +216,13 @@ fun M2mScreen(contentPadding: PaddingValues) {
             },
             onDismiss = { showGlobalPortSheet = false },
             onSave = {
-                val port =
-                    if (globalPortText.isBlank()) {
-                        null
-                    } else {
-                        val parsed = globalPortText.trim().toIntOrNull()
-                        if (parsed == null || parsed < 1024 || parsed > 65535) {
-                            globalPortError = true
-                            return@GlobalPortSheet
-                        }
-                        parsed
-                    }
+                val parsedPorts = M2mPortDiagnostics.parsePortListInput(globalPortText)
+                if (parsedPorts == null) {
+                    globalPortError = true
+                    return@GlobalPortSheet
+                }
                 showGlobalPortSheet = false
-                scope.launch(Dispatchers.IO) { M2mManager.setGlobalLocalPort(port) }
+                scope.launch(Dispatchers.IO) { M2mManager.setGlobalLocalPorts(parsedPorts) }
             },
         )
     }
@@ -348,5 +265,34 @@ fun M2mScreen(contentPadding: PaddingValues) {
                 if (!batchWorking) batchSheetTitle = null
             },
         )
+    }
+}
+
+@Composable
+private fun M2mNavigationEntryCard(
+    title: String,
+    subtitle: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

@@ -34,6 +34,55 @@ internal object M2mPortDiagnostics {
     private val PREFERRED_SAFE_PORTS = listOf(17890, 27890, 17891, 17892, 27891, 18890, 19890, 20890, 28890)
     private const val FALLBACK_SCAN_START = 17900
     private const val FALLBACK_SCAN_END = 17999
+    private const val INTERNAL_RANDOM_MIN = 20000
+    private const val INTERNAL_RANDOM_MAX = 31999
+
+    /** 解析逗号/空白分隔的对外固定端口列表；空串返回空列表，含非法端口返回 null。 */
+    fun parsePortListInput(raw: String): List<Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val tokens = trimmed.split(Regex("[,，;；\\s]+")).filter { it.isNotEmpty() }
+        val result = ArrayList<Int>(tokens.size)
+        for (token in tokens) {
+            val port = token.toIntOrNull() ?: return null
+            if (port !in 1024..65535) return null
+            if (port !in result) result.add(port)
+        }
+        return result
+    }
+
+    /**
+     * 为 VPN TUN bridge 分配启动期随机内部专用端口：
+     * 优先在安全非临时端口区间（20000..31999）随机抽样并避开 [excludePorts]，实测可绑定；
+     * 兜底通过系统分配临时端口，确保永不阻塞 VPN 启动。
+     */
+    fun allocateInternalVpnPort(
+        excludePorts: Set<Int> = emptySet(),
+        ephemeralRange: IntRange = readEphemeralPortRange(),
+        bindProbe: (Int) -> Boolean = ::isPortBindable,
+    ): Int {
+        val maxSafe = minOf(INTERNAL_RANDOM_MAX, ephemeralRange.first - 1)
+        if (maxSafe >= INTERNAL_RANDOM_MIN) {
+            repeat(32) {
+                val candidate = kotlin.random.Random.nextInt(INTERNAL_RANDOM_MIN, maxSafe + 1)
+                if (candidate !in excludePorts && candidate !in ephemeralRange && bindProbe(candidate)) {
+                    return candidate
+                }
+            }
+            for (candidate in INTERNAL_RANDOM_MIN..minOf(INTERNAL_RANDOM_MIN + 200, maxSafe)) {
+                if (candidate !in excludePorts && candidate !in ephemeralRange && bindProbe(candidate)) {
+                    return candidate
+                }
+            }
+        }
+        var fallbackPort = 0
+        repeat(8) {
+            val candidate = ServerSocket(0).use { it.localPort }
+            fallbackPort = candidate
+            if (candidate !in excludePorts) return candidate
+        }
+        return fallbackPort
+    }
 
     /** 读取系统临时端口区间，无法读取时回退为标准 Linux 默认区间 32768..60999。 */
     fun readEphemeralPortRange(
@@ -87,6 +136,7 @@ internal object M2mPortDiagnostics {
     /** 在系统临时端口区间之外实测并返回一个当前可绑定的安全端口。 */
     fun suggestSafeAvailablePort(
         excludePort: Int? = null,
+        excludePorts: Set<Int> = emptySet(),
         ephemeralRange: IntRange = readEphemeralPortRange(),
         bindProbe: (Int) -> Boolean = ::isPortBindable,
     ): Int? {
@@ -96,7 +146,7 @@ internal object M2mPortDiagnostics {
                 for (p in FALLBACK_SCAN_START..FALLBACK_SCAN_END) yield(p)
             }
         return candidates.firstOrNull { port ->
-            port != excludePort && port !in ephemeralRange && bindProbe(port)
+            port != excludePort && port !in excludePorts && port !in ephemeralRange && bindProbe(port)
         }
     }
 
@@ -105,12 +155,19 @@ internal object M2mPortDiagnostics {
      */
     fun diagnosePortConflict(
         port: Int,
+        excludeSuggestedPorts: Set<Int> = emptySet(),
         ephemeralRange: IntRange = readEphemeralPortRange(),
         connectProbe: (Int) -> Boolean = ::canConnectAvoidSelf,
         bindProbe: (Int) -> Boolean = ::isPortBindable,
         selfConnectTimeWaitDetected: Boolean = hasSelfConnectTimeWait(port),
     ): M2mPortConflictDiagnosis {
-        val suggested = suggestSafeAvailablePort(excludePort = port, ephemeralRange = ephemeralRange, bindProbe = bindProbe)
+        val suggested =
+            suggestSafeAvailablePort(
+                excludePort = port,
+                excludePorts = excludeSuggestedPorts,
+                ephemeralRange = ephemeralRange,
+                bindProbe = bindProbe,
+            )
         val reason =
             when {
                 connectProbe(port) ->

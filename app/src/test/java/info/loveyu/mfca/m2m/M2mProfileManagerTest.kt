@@ -99,4 +99,59 @@ class M2mProfileManagerTest {
         assertEquals("tproxy-port should be removed", -1, content.indexOf("tproxy-port: 7893"))
         assertTrue("mixed-port should be present", content.contains("mixed-port: 17890"))
     }
+
+    @Test
+    fun buildRuntimeProfileContent_supportsInternalVpnPortAndMultipleExternalListeners() {
+        val source =
+            """
+            port: 7890
+            listeners:
+              - name: custom-http
+                type: http
+                port: 8888
+              - name: fg-proxy-9999
+                type: mixed
+                port: 9999
+            """.trimIndent()
+
+        // TUN 模式：内部随机口走 mixed-port，对外多固定口走 listeners，同时保留用户自定义 listener
+        val tunYaml =
+            M2mProfileManager.buildRuntimeProfileContent(
+                source = source,
+                localProxyPort = 24567,
+                apiPort = 9095,
+                apiSecret = "sec",
+                externalProxyPorts = listOf(17890, 27890),
+            )
+        assertTrue(tunYaml.contains("mixed-port: 24567"))
+        assertTrue(tunYaml.contains("name: custom-http"))
+        assertTrue(tunYaml.contains("name: fg-proxy-17890"))
+        assertTrue(tunYaml.contains("name: fg-proxy-27890"))
+        assertTrue(!tunYaml.contains("name: fg-proxy-9999"))
+
+        // 纯代理模式（localProxyPort == 0）：移除 mixed-port，全部对外口通过 listeners 故障隔离
+        val proxyOnlyYaml =
+            M2mProfileManager.buildRuntimeProfileContent(
+                source = source,
+                localProxyPort = 0,
+                apiPort = 9096,
+                apiSecret = "sec2",
+                externalProxyPorts = listOf(17890, 27890),
+            )
+        assertTrue(!proxyOnlyYaml.contains("mixed-port:"))
+        assertTrue(proxyOnlyYaml.contains("name: fg-proxy-17890"))
+        assertTrue(proxyOnlyYaml.contains("name: fg-proxy-27890"))
+
+        // 当 externalProxyPorts 为空时，也应清理源配置残留的 fg-proxy-* listener，仅保留用户自定义项
+        val cleanedYaml =
+            M2mProfileManager.buildRuntimeProfileContent(
+                source = source,
+                localProxyPort = 24567,
+                apiPort = 9097,
+                apiSecret = "sec3",
+                externalProxyPorts = emptyList(),
+            )
+        assertTrue(cleanedYaml.contains("name: custom-http"))
+        assertTrue(!cleanedYaml.contains("name: fg-proxy-9999"))
+    }
 }

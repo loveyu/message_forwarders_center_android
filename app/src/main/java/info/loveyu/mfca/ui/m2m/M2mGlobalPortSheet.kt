@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -27,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.core.M2mManager
@@ -37,7 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 全局本地代理端口设置弹窗：实时探测本机临时端口区间与端口占用状态，并自动推荐空闲安全端口。
+ * 对外固定代理端口设置弹窗：支持逗号/空格分隔多个固定端口；VPN 隧道使用独立随机安全口，与对外端口故障隔离。
  */
 @Composable
 internal fun GlobalPortSheet(
@@ -48,25 +46,32 @@ internal fun GlobalPortSheet(
     onSave: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val parsedPort = portText.trim().toIntOrNull()
+    val parsedPorts = remember(portText) { M2mPortDiagnostics.parsePortListInput(portText) }
     var diagnosis by remember { mutableStateOf<M2mPortConflictDiagnosis?>(null) }
 
-    LaunchedEffect(parsedPort, portError) {
-        if (portError || parsedPort == null || parsedPort !in 1024..65535) {
+    LaunchedEffect(parsedPorts, portError) {
+        if (portError || parsedPorts.isNullOrEmpty()) {
             diagnosis = null
             return@LaunchedEffect
         }
         diagnosis =
             withContext(Dispatchers.IO) {
                 val range = M2mPortDiagnostics.readEphemeralPortRange()
-                val currentRunningPort = M2mManager.getLocalProxyPort()
-                val inEphemeral = M2mPortDiagnostics.isInEphemeralRange(parsedPort, range)
-                val busyByOther =
-                    parsedPort != currentRunningPort && !M2mPortDiagnostics.isPortBindable(parsedPort)
-                if (inEphemeral || busyByOther) {
-                    M2mPortDiagnostics.diagnosePortConflict(port = parsedPort, ephemeralRange = range)
-                } else {
-                    null
+                val activeRunningPorts = M2mManager.getActiveExternalProxyPorts().toSet()
+                val vpnInternalPort = M2mManager.getActiveVpnInternalPort()
+                val problematic =
+                    parsedPorts.firstOrNull { port ->
+                        val inEphemeral = M2mPortDiagnostics.isInEphemeralRange(port, range)
+                        val busyByOther =
+                            port !in activeRunningPorts && port != vpnInternalPort && !M2mPortDiagnostics.isPortBindable(port)
+                        inEphemeral || busyByOther
+                    }
+                problematic?.let { badPort ->
+                    M2mPortDiagnostics.diagnosePortConflict(
+                        port = badPort,
+                        excludeSuggestedPorts = (parsedPorts + vpnInternalPort).toSet(),
+                        ephemeralRange = range,
+                    )
                 }
             }
     }
@@ -80,22 +85,22 @@ internal fun GlobalPortSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "全局本地代理端口",
+                text = "对外固定代理端口（支持多端口）",
                 style = MaterialTheme.typography.titleMedium,
             )
             val activeDiagnosis = diagnosis
             OutlinedTextField(
                 value = portText,
                 onValueChange = onPortTextChange,
-                label = { Text(stringResource(R.string.vpn_port_override)) },
-                placeholder = { Text(stringResource(R.string.vpn_port_hint)) },
+                label = { Text("对外端口（逗号或空格分隔）") },
+                placeholder = { Text("17890 或 17890, 27890") },
                 isError = portError,
                 supportingText =
                     when {
                         portError -> {
                             {
                                 Text(
-                                    stringResource(R.string.vpn_port_invalid),
+                                    "端口格式无效，请填写 1024–65535，多端口用逗号或空格分隔",
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
@@ -105,18 +110,17 @@ internal fun GlobalPortSheet(
                                 Text(
                                     buildString {
                                         append(activeDiagnosis.reason)
-                                        activeDiagnosis.suggestedPort?.let { append("，建议改用 $it") }
+                                        activeDiagnosis.suggestedPort?.let { append("，建议将 ${activeDiagnosis.port} 改为 $it") }
                                     },
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
                         else -> {
-                            { Text("留空使用默认端口 17890（推荐 1024–32767，重启 m2m 后应用）") }
+                            { Text("留空默认 17890；VPN 隧道走独立随机口，对外多端口互不影响（推荐 1024–32767）") }
                         }
                     },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(
@@ -124,8 +128,18 @@ internal fun GlobalPortSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 activeDiagnosis?.suggestedPort?.let { suggested ->
-                    TextButton(onClick = { onPortTextChange(suggested.toString()) }) {
-                        Text("填入建议端口 $suggested")
+                    TextButton(
+                        onClick = {
+                            val current = parsedPorts.orEmpty()
+                            val replaced =
+                                current
+                                    .map { if (it == activeDiagnosis.port) suggested else it }
+                                    .distinct()
+                                    .joinToString(", ")
+                            onPortTextChange(replaced.ifBlank { suggested.toString() })
+                        },
+                    ) {
+                        Text("替换为 $suggested")
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))

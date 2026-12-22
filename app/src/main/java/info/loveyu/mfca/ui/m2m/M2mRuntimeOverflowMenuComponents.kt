@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mUiState
+import info.loveyu.mfca.m2m.service.MfcaM2mService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +49,7 @@ internal fun M2mCoreMaintenanceGroup(
     val showCoreDelete = uiState.hasVpnConfig && uiState.coreState.isReady
     if (!showCoreDownload && !showCoreRollback && !showCoreDelete) return
 
-    val runCoreAction: (suspend () -> Result<Unit>) -> Unit = { action ->
+    val runCoreAction: (Boolean, suspend () -> Result<Unit>) -> Unit = { restartAfterSuccess, action ->
         onDismiss()
         onCoreActionWorkingChange(true)
         onCoreActionErrorChange(null)
@@ -59,7 +60,13 @@ internal fun M2mCoreMaintenanceGroup(
                     M2mManager.refresh()
                     res
                 }
-            result.onFailure { e -> onCoreActionErrorChange(e.message ?: e.toString()) }
+            result
+                .onSuccess {
+                    if (restartAfterSuccess && M2mManager.state.value.isEnabled) {
+                        MfcaM2mService.sync(context, forceRestart = true)
+                    }
+                }
+                .onFailure { e -> onCoreActionErrorChange(e.message ?: e.toString()) }
             onCoreActionWorkingChange(false)
         }
     }
@@ -76,14 +83,14 @@ internal fun M2mCoreMaintenanceGroup(
                         ),
                     enabled = !coreActionWorking && !uiState.isBusy,
                     isLoading = coreActionWorking,
-                    onClick = { runCoreAction { M2mManager.downloadCorePlugin(context) } },
+                    onClick = { runCoreAction(false) { M2mManager.downloadCorePlugin(context) } },
                 )
             }
             if (showCoreRollback) {
                 SheetGridItem(
                     label = "回滚上一核心",
                     enabled = !coreActionWorking && !uiState.isBusy,
-                    onClick = { runCoreAction { M2mManager.rollbackCorePlugin(context) } },
+                    onClick = { runCoreAction(true) { M2mManager.rollbackCorePlugin(context) } },
                 )
             }
             if (showCoreDelete) {
@@ -91,7 +98,7 @@ internal fun M2mCoreMaintenanceGroup(
                     label = stringResource(R.string.vpn_core_delete),
                     enabled = !coreActionWorking && !uiState.isBusy,
                     isDanger = true,
-                    onClick = { runCoreAction { M2mManager.deleteCorePlugin(context) } },
+                    onClick = { runCoreAction(false) { M2mManager.deleteCorePlugin(context) } },
                 )
             }
             repeat((3 - coreItemCount).coerceAtLeast(0)) {

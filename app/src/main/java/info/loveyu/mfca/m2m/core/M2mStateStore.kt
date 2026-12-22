@@ -256,14 +256,31 @@ class M2mStateStore(context: Context) {
             .apply()
     }
 
-    fun getGlobalLocalPort(): Int? {
-        val value = preferences.getInt(KEY_GLOBAL_LOCAL_PORT, -1)
-        return if (value < 0) null else value
+    fun getGlobalLocalPort(): Int? = getGlobalLocalPorts().firstOrNull()
+
+    fun setGlobalLocalPort(port: Int?) = setGlobalLocalPorts(port?.let { listOf(it) } ?: emptyList())
+
+    /** 读取对外固定代理端口列表；未配置时返回空列表（调用方回退默认端口 17890）。 */
+    fun getGlobalLocalPorts(): List<Int> {
+        val raw = preferences.getString(KEY_GLOBAL_LOCAL_PORTS, null)
+        if (raw != null) {
+            return raw.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it in 1024..65535 }.distinct()
+        }
+        val legacy = preferences.getInt(KEY_GLOBAL_LOCAL_PORT, -1)
+        return if (legacy in 1024..65535) listOf(legacy) else emptyList()
     }
 
-    fun setGlobalLocalPort(port: Int?) {
+    /** 保存对外固定代理端口列表；空列表表示清空覆盖并恢复默认端口。 */
+    fun setGlobalLocalPorts(ports: List<Int>) {
+        val normalized = ports.filter { it in 1024..65535 }.distinct()
         val editor = preferences.edit()
-        if (port == null) editor.remove(KEY_GLOBAL_LOCAL_PORT) else editor.putInt(KEY_GLOBAL_LOCAL_PORT, port)
+        if (normalized.isEmpty()) {
+            editor.remove(KEY_GLOBAL_LOCAL_PORTS)
+            editor.remove(KEY_GLOBAL_LOCAL_PORT)
+        } else {
+            editor.putString(KEY_GLOBAL_LOCAL_PORTS, normalized.joinToString(","))
+            editor.putInt(KEY_GLOBAL_LOCAL_PORT, normalized.first())
+        }
         editor.apply()
     }
 
@@ -406,6 +423,7 @@ class M2mStateStore(context: Context) {
         private const val KEY_DOWNLOAD_PROXY = "download_proxy"
         private const val KEY_GLOBAL_EXCLUDE_PACKAGES = "global_exclude_packages"
         private const val KEY_GLOBAL_LOCAL_PORT = "global_local_port"
+        private const val KEY_GLOBAL_LOCAL_PORTS = "global_local_ports"
         private const val KEY_SELECTED_APP_MATCH_PROFILE = "selected_app_match_profile"
         private const val KEY_CUSTOM_APP_MATCH_PROFILES = "custom_app_match_profiles"
         private const val KEY_API_SECRET = "api_secret"

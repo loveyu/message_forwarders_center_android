@@ -25,13 +25,23 @@ object M2mProfileManager {
         apiSecret: String,
         ruleMode: M2mRuleMode? = null,
         logLevel: M2mLogLevel? = null,
+        externalProxyPorts: List<Int> = emptyList(),
     ): Result<File> {
         return runCatching {
             val targetDir = File(context.filesDir, "vpn/profiles")
             val safeName = SensitiveRedactor.sanitizeSafeFileName(candidateName)
             val targetFile = File(targetDir, "$safeName.runtime.yaml")
             targetDir.mkdirs()
-            val content = buildRuntimeProfileContent(sourceContent, localProxyPort, apiPort, apiSecret, ruleMode, logLevel)
+            val content =
+                buildRuntimeProfileContent(
+                    sourceContent,
+                    localProxyPort,
+                    apiPort,
+                    apiSecret,
+                    ruleMode,
+                    logLevel,
+                    externalProxyPorts,
+                )
             val tmpFile = File(targetDir, ".$safeName.runtime.${System.nanoTime()}.tmp")
             try {
                 tmpFile.writeText(content)
@@ -55,6 +65,7 @@ object M2mProfileManager {
         apiSecret: String,
         ruleMode: M2mRuleMode? = null,
         logLevel: M2mLogLevel? = null,
+        externalProxyPorts: List<Int> = emptyList(),
     ): String {
         val root =
             Load(loadSettings).loadFromString(source) as? Map<*, *>
@@ -66,7 +77,11 @@ object M2mProfileManager {
             }
         }
 
-        normalized["mixed-port"] = localProxyPort
+        if (localProxyPort > 0) {
+            normalized["mixed-port"] = localProxyPort
+        } else {
+            normalized.remove("mixed-port")
+        }
         normalized["allow-lan"] = false
         normalized["bind-address"] = "127.0.0.1"
         // External controller: localhost-only with auto-detected port
@@ -74,11 +89,38 @@ object M2mProfileManager {
         normalized.remove("external-ui")
         // 强制覆盖本机控制器 secret，确保与 PreparedM2mArtifacts.apiSecret 始终一致（避免源配置自带 secret 导致控制 API 401）
         normalized["secret"] = apiSecret
-        // mixed-port handles both HTTP and SOCKS5, making these redundant
+        // mixed-port / listeners handles both HTTP and SOCKS5, making these redundant
         normalized.remove("port")
         normalized.remove("socks-port")
         normalized.remove("redir-port")
         normalized.remove("tproxy-port")
+        val extraPorts = externalProxyPorts.filter { it in 1024..65535 && it != localProxyPort }.distinct()
+        if (normalized.containsKey("listeners") || extraPorts.isNotEmpty()) {
+            val preservedListeners =
+                (normalized["listeners"] as? List<*>)
+                    ?.mapNotNull { item ->
+                        val map = item as? Map<*, *> ?: return@mapNotNull null
+                        val name = map["name"]?.toString().orEmpty()
+                        if (name.startsWith("fg-proxy-")) null else map
+                    }
+                    ?.toMutableList()
+                    ?: mutableListOf()
+            extraPorts.forEach { port ->
+                preservedListeners.add(
+                    linkedMapOf(
+                        "name" to "fg-proxy-$port",
+                        "type" to "mixed",
+                        "listen" to "127.0.0.1",
+                        "port" to port,
+                    ),
+                )
+            }
+            if (preservedListeners.isEmpty()) {
+                normalized.remove("listeners")
+            } else {
+                normalized["listeners"] = preservedListeners
+            }
+        }
         if (ruleMode != null) normalized["mode"] = ruleMode.name
         if (logLevel != null) normalized["log-level"] = logLevel.name
         val tun =

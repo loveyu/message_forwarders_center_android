@@ -2,6 +2,7 @@
 
 package info.loveyu.mfca.ui.m2m
 
+import android.content.Intent
 import android.net.VpnService
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -151,7 +152,7 @@ fun M2mRuntimeCard(
                         } else {
                             scope.launch {
                                 withContext(Dispatchers.IO) { M2mManager.setEnabled(false) }
-                                context.startService(MfcaM2mService.disableIntent(context))
+                                context.stopService(Intent(context, MfcaM2mService::class.java))
                             }
                         }
                     },
@@ -165,6 +166,7 @@ fun M2mRuntimeCard(
             // ── 核心状态概览：规则模式 / 切换模式 / 分应用匹配 / m2m 日志等级 ──
             M2mRuntimeMetricsGrid(
                 uiState = uiState,
+                scope = scope,
                 onOpenAppMatchProfileSheet = onOpenAppMatchProfileSheet,
                 onOpenRuleModeSheet = { showRuleModeSheet = true },
                 onOpenLogLevelSheet = { showLogLevelSheet = true },

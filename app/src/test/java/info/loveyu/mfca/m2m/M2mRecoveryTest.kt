@@ -156,5 +156,20 @@ class M2mRecoveryTest {
             )
         assertTrue(ephemeralHighRisk.reason.contains("临时端口区间"))
         assertEquals(17891, ephemeralHighRisk.suggestedPort)
+
+        // 多端口解析与内部随机安全口分配
+        assertEquals(listOf(17890, 27890), M2mPortDiagnostics.parsePortListInput("17890, 27890，17890"))
+        assertEquals(emptyList<Int>(), M2mPortDiagnostics.parsePortListInput("  "))
+        assertEquals(null, M2mPortDiagnostics.parsePortListInput("17890, 80"))
+        assertEquals(null, M2mPortDiagnostics.parsePortListInput("abc"))
+
+        val internalPort =
+            M2mPortDiagnostics.allocateInternalVpnPort(
+                excludePorts = setOf(17890, 27890),
+                ephemeralRange = 37000..50000,
+                bindProbe = { true },
+            )
+        assertTrue(internalPort in 20000..31999)
+        assertFalse(internalPort in setOf(17890, 27890))
     }
 }

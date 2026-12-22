@@ -75,6 +75,13 @@ internal class DebugApiHandlers(private val context: Context) {
                         put("statusMessage", m2m.statusMessage)
                         put("activeCandidateName", m2m.activeCandidateName ?: JSONObject.NULL)
                         put("runningCandidateName", m2m.runningCandidateName ?: JSONObject.NULL)
+                        put("activeVpnInternalPort", m2m.activeVpnInternalPort)
+                        put("activeProxyPorts", JSONArray(m2m.activeProxyPorts))
+                        if (m2m.portConflictReason != null) {
+                            put("failedProxyPort", m2m.failedProxyPort ?: JSONObject.NULL)
+                            put("portConflictReason", m2m.portConflictReason)
+                            put("suggestedLocalPort", m2m.suggestedLocalPort ?: JSONObject.NULL)
+                        }
                     },
                 )
                 put(

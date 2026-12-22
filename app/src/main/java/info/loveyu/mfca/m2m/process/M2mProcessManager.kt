@@ -4,6 +4,7 @@ import android.content.Context
 import info.loveyu.mfca.m2m.config.M2mRuntimeApiClient
 import info.loveyu.mfca.m2m.geo.GeoFileManager
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
+import info.loveyu.mfca.m2m.util.M2mPortConflictDiagnosis
 import info.loveyu.mfca.m2m.util.M2mPortConflictException
 import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.plugin.M2mPluginCore
@@ -20,6 +21,9 @@ object M2mProcessManager {
         val generation: Long,
         val apiPort: Int,
         val apiSecret: String,
+        val vpnInternalPort: Int = 0,
+        val activeExternalProxyPorts: List<Int> = emptyList(),
+        val portConflictDiagnosis: M2mPortConflictDiagnosis? = null,
         val workingDirectory: File,
         val stdoutLogFile: File,
         val stderrLogFile: File,
@@ -102,22 +106,31 @@ object M2mProcessManager {
             if (ret != 0) {
                 throw IllegalStateException("m2m plugin start failed (code $ret): ${readFailureOutput(stdoutLog, stderrLog)}")
             }
-            try {
-                // Enable socket protector AFTER start so the hook survives nativeStart() reinitialization
-                if (M2mPluginCore.socketProtector != null) {
-                    core.setSocketProtector(true)
+            val readyPorts =
+                try {
+                    // Enable socket protector AFTER start so the hook survives nativeStart() reinitialization
+                    if (M2mPluginCore.socketProtector != null) {
+                        core.setSocketProtector(true)
+                    }
+                    Thread.sleep(300)
+                    if (!core.isRunning()) {
+                        throw IllegalStateException("m2m exited immediately: ${readFailureOutput(stdoutLog, stderrLog)}")
+                    }
+                    waitForPortsReady(
+                        core = core,
+                        vpnInternalPort = artifacts.localProxyPort,
+                        externalProxyPorts = artifacts.externalProxyPorts,
+                        apiPort = artifacts.apiPort,
+                        startGen = startGen,
+                        stdoutLog = stdoutLog,
+                        stderrLog = stderrLog,
+                    )
+                } catch (e: Exception) {
+                    // 启动后等待就绪失败时务必停止已启动的 native core，防止端口被永久占用
+                    runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
+                    runCatching { core.stop() }
+                    throw e
                 }
-                Thread.sleep(300)
-                if (!core.isRunning()) {
-                    throw IllegalStateException("m2m exited immediately: ${readFailureOutput(stdoutLog, stderrLog)}")
-                }
-                waitForPortsReady(core, artifacts.localProxyPort, artifacts.apiPort, startGen, stdoutLog, stderrLog)
-            } catch (e: Exception) {
-                // 启动后等待就绪失败时务必停止已启动的 native core，防止端口被永久占用
-                runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
-                runCatching { core.stop() }
-                throw e
-            }
 
             val running =
                 synchronized(lifecycleLock) {
@@ -132,6 +145,9 @@ object M2mProcessManager {
                         generation = startGen,
                         apiPort = artifacts.apiPort,
                         apiSecret = artifacts.apiSecret,
+                        vpnInternalPort = artifacts.localProxyPort,
+                        activeExternalProxyPorts = readyPorts.activeExternalPorts,
+                        portConflictDiagnosis = readyPorts.conflictDiagnosis,
                         workingDirectory = workDir,
                         stdoutLogFile = stdoutLog,
                         stderrLogFile = stderrLog,
@@ -236,17 +252,27 @@ object M2mProcessManager {
     private fun sanitize(value: String): String =
         info.loveyu.mfca.util.SensitiveRedactor.sanitizeSafeFileName(value)
 
+    private data class ReadyPortsResult(
+        val activeExternalPorts: List<Int>,
+        val conflictDiagnosis: M2mPortConflictDiagnosis?,
+    )
+
     private fun waitForPortsReady(
         core: M2mPluginCore,
-        proxyPort: Int,
+        vpnInternalPort: Int,
+        externalProxyPorts: List<Int>,
         apiPort: Int,
         startGen: Long,
         stdoutLog: File,
         stderrLog: File,
-    ) {
+    ): ReadyPortsResult {
         val deadline = System.currentTimeMillis() + 15_000
-        var proxyReady = false
+        val hasVpnInternal = vpnInternalPort > 0
+        var vpnInternalReady = !hasVpnInternal
         var apiReady = apiPort <= 0
+        val readyExternalPorts = linkedSetOf<Int>()
+        val failedExternalPorts = linkedSetOf<Int>()
+
         while (System.currentTimeMillis() < deadline) {
             if (generationCounter.get() != startGen) {
                 throw IllegalStateException("m2m startup cancelled by concurrent stop")
@@ -256,34 +282,118 @@ object M2mProcessManager {
                     "m2m exited before proxy became ready: ${readFailureOutput(stdoutLog, stderrLog)}",
                 )
             }
-            if (!proxyReady) {
-                detectStartupFatalError(readFailureOutput(stdoutLog, stderrLog, maxChars = 8192))?.let { fatal ->
+            val logText = readFailureOutput(stdoutLog, stderrLog, maxChars = 8192)
+            if (!vpnInternalReady) {
+                detectStartupFatalError(logText)?.let { fatal ->
                     if (fatal.contains("address already in use", ignoreCase = true)) {
-                        throw M2mPortConflictException(M2mPortDiagnostics.diagnosePortConflict(proxyPort))
+                        throw M2mPortConflictException(M2mPortDiagnostics.diagnosePortConflict(vpnInternalPort))
                     }
                     throw IllegalStateException("m2m local proxy listen failed: $fatal")
                 }
-                proxyReady = M2mPortDiagnostics.canConnectAvoidSelf(proxyPort)
+                vpnInternalReady = M2mPortDiagnostics.canConnectAvoidSelf(vpnInternalPort)
+            }
+            // 先按 mihomo 日志识别明确监听失败的对外口，防止 canConnect 误连上其他占口进程
+            for (port in externalProxyPorts) {
+                if (isExternalListenerFailedInLog(logText, port)) {
+                    failedExternalPorts.add(port)
+                    readyExternalPorts.remove(port)
+                } else if (port !in readyExternalPorts && M2mPortDiagnostics.canConnectAvoidSelf(port)) {
+                    readyExternalPorts.add(port)
+                }
             }
             if (!apiReady) {
                 apiReady = M2mPortDiagnostics.canConnectAvoidSelf(apiPort)
             }
-            if (proxyReady && apiReady) {
-                return
+            val externalSatisfied =
+                if (hasVpnInternal) true else externalProxyPorts.isEmpty() || readyExternalPorts.isNotEmpty()
+            if (vpnInternalReady && externalSatisfied && apiReady) {
+                break
+            }
+            // 纯代理模式下若全部对外固定端口都已在日志中报监听失败，立刻快速失败，不干等 15 秒
+            if (!hasVpnInternal && externalProxyPorts.isNotEmpty() && externalProxyPorts.all { it in failedExternalPorts }) {
+                val primaryFailed = externalProxyPorts.first()
+                throw M2mPortConflictException(
+                    M2mPortDiagnostics.diagnosePortConflict(
+                        port = primaryFailed,
+                        excludeSuggestedPorts = externalProxyPorts.toSet(),
+                    ),
+                )
             }
             Thread.sleep(150)
         }
-        if (!proxyReady) {
-            if (!M2mPortDiagnostics.isPortBindable(proxyPort)) {
-                throw M2mPortConflictException(M2mPortDiagnostics.diagnosePortConflict(proxyPort))
+
+        if (!vpnInternalReady) {
+            if (!M2mPortDiagnostics.isPortBindable(vpnInternalPort)) {
+                throw M2mPortConflictException(M2mPortDiagnostics.diagnosePortConflict(vpnInternalPort))
             }
-            throw IllegalStateException("Timed out waiting for local proxy 127.0.0.1:$proxyPort")
+            throw IllegalStateException("Timed out waiting for VPN internal proxy 127.0.0.1:$vpnInternalPort")
         }
-        // 本地代理已就绪但随机 API 端口迟迟未监听时仅告警不阻塞启动，兼容异常外部配置
-        LogManager.logWarn("VPN", "Local proxy 127.0.0.1:$proxyPort ready, but API port $apiPort timed out")
+        // 最终复核日志，消除“日志尚未落盘前瞬时连到其他进程占口”的竞态
+        val postCheckLog = readFailureOutput(stdoutLog, stderrLog, maxChars = 8192)
+        for (port in externalProxyPorts) {
+            if (isExternalListenerFailedInLog(postCheckLog, port)) {
+                failedExternalPorts.add(port)
+                readyExternalPorts.remove(port)
+            }
+        }
+        if (!hasVpnInternal && externalProxyPorts.isNotEmpty() && readyExternalPorts.isEmpty()) {
+            val firstPort = externalProxyPorts.first()
+            if (firstPort in failedExternalPorts || !M2mPortDiagnostics.isPortBindable(firstPort)) {
+                throw M2mPortConflictException(
+                    M2mPortDiagnostics.diagnosePortConflict(
+                        port = firstPort,
+                        excludeSuggestedPorts = externalProxyPorts.toSet(),
+                    ),
+                )
+            }
+            throw IllegalStateException("Timed out waiting for local proxy 127.0.0.1:$firstPort")
+        }
+        if (!apiReady) {
+            LogManager.logWarn("VPN", "m2m proxy ready, but API port $apiPort timed out")
+        }
+
+        // TUN 模式内部随机口已就绪后，仅对尚未明确报错的对外固定端口做短探测；已报 listen err 的端口立即跳过
+        val pendingExternal = externalProxyPorts.filter { it !in readyExternalPorts && it !in failedExternalPorts }
+        if (pendingExternal.isNotEmpty()) {
+            val extraDeadline = System.currentTimeMillis() + 600
+            while (System.currentTimeMillis() < extraDeadline) {
+                val latestLog = readFailureOutput(stdoutLog, stderrLog, maxChars = 8192)
+                var allSettled = true
+                for (port in pendingExternal) {
+                    if (port in readyExternalPorts || port in failedExternalPorts) continue
+                    if (isExternalListenerFailedInLog(latestLog, port)) {
+                        failedExternalPorts.add(port)
+                    } else if (M2mPortDiagnostics.canConnectAvoidSelf(port)) {
+                        readyExternalPorts.add(port)
+                    } else {
+                        allSettled = false
+                    }
+                }
+                if (allSettled) break
+                Thread.sleep(100)
+            }
+        }
+        val finalFailedPorts = externalProxyPorts.filter { it !in readyExternalPorts }
+        val diagnosis =
+            finalFailedPorts.firstOrNull()?.let { failedPort ->
+                val diag =
+                    M2mPortDiagnostics.diagnosePortConflict(
+                        port = failedPort,
+                        excludeSuggestedPorts = (externalProxyPorts + vpnInternalPort).toSet(),
+                    )
+                LogManager.logWarn(
+                    "VPN",
+                    "External proxy port(s) unavailable ($finalFailedPorts) while VPN stays healthy: ${diag.reason} (suggested=${diag.suggestedPort})",
+                )
+                diag
+            }
+        return ReadyPortsResult(
+            activeExternalPorts = externalProxyPorts.filter { it in readyExternalPorts },
+            conflictDiagnosis = diagnosis,
+        )
     }
 
-    /** 检测 m2m 启动日志中的本地代理监听致命错误（如端口占用），避免端口不可用时白等 15 秒超时。 */
+    /** 检测 m2m 启动日志中的内部主 mixed-port 监听致命错误（避免端口不可用时白等 15 秒超时）。 */
     internal fun detectStartupFatalError(logText: String): String? {
         if (logText.isBlank()) return null
         val fatalLine =
@@ -293,10 +403,16 @@ object M2mProcessManager {
                 .firstOrNull { line ->
                     val lower = line.lowercase()
                     (lower.contains("start mixed") || lower.contains("start http") || lower.contains("start socks")) &&
-                        lower.contains("error:") ||
-                        lower.contains("bind: address already in use")
+                        lower.contains("error:")
                 }
         return fatalLine?.take(240)
+    }
+
+    /** 检测指定对外固定 listener (`fg-proxy-<port>`) 是否已在 mihomo 日志中明确监听失败。 */
+    internal fun isExternalListenerFailedInLog(logText: String, port: Int): Boolean {
+        if (logText.isBlank()) return false
+        val marker = "listener fg-proxy-$port listen err:"
+        return logText.lineSequence().any { it.contains(marker, ignoreCase = true) }
     }
 
     private fun copyGeoFiles(context: Context, workDir: File) {

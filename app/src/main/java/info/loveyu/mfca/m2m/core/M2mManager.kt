@@ -54,11 +54,15 @@ object M2mManager : M2mRuntimeApiFacade() {
 
     override fun currentStateStore(): M2mStateStore? = store
 
-    override fun onPreferenceUpdated(restartReason: String?, targetCandidateName: String?) {
+    override fun onPreferenceUpdated(
+        restartReason: String?,
+        targetCandidateName: String?,
+        clearPortConflict: Boolean,
+    ) {
         if (restartReason != null) {
             markNeedsRestartIfRunning(restartReason, targetCandidateName = targetCandidateName)
         }
-        if (restartReason?.contains("本地端口") == true) {
+        if (clearPortConflict) {
             portConflictDiagnosis = null
         }
         rebuildState()
@@ -132,6 +136,7 @@ object M2mManager : M2mRuntimeApiFacade() {
             m2mCoreUrl = null
             pendingRestartReason = null
             portConflictDiagnosis = null
+            clearRuntimePorts()
             lastPrefetchCandidateName = null
             lastDecisionReason = null
             clearPendingSwitch()
@@ -406,7 +411,10 @@ object M2mManager : M2mRuntimeApiFacade() {
             }
             clearPendingSwitch()
             pendingRestartReason = null
-            portConflictDiagnosis = null
+            // 若当前运行态仅是“对外某固定端口失败而 VPN 正常”，保留诊断信息供 UI 展示一键修复
+            if (M2mProcessManager.current()?.portConflictDiagnosis == null) {
+                portConflictDiagnosis = null
+            }
             rebuildState(
                 runtimeStatus = M2mRuntimeStatus.running,
                 statusMessage = message,
@@ -466,6 +474,9 @@ object M2mManager : M2mRuntimeApiFacade() {
                     runningCandidateName = runningCandidateName,
                     pendingSwitchCandidateName = switchCoordinator.pendingTargetKey,
                     pendingRestartReason = pendingRestartReason,
+                    activeVpnInternalPort = getActiveVpnInternalPort(),
+                    activeProxyPorts = getActiveExternalProxyPorts(),
+                    failedProxyPort = portConflictDiagnosis?.port,
                     portConflictReason = portConflictDiagnosis?.reason,
                     suggestedLocalPort = portConflictDiagnosis?.suggestedPort,
                     cooldownProvider = { networkFp -> switchCoordinator.activeCooldownNamesForNetwork(networkFp) },

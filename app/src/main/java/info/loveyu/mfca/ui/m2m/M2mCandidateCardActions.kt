@@ -38,6 +38,7 @@ import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.m2m.ui.M2mAppSelectActivity
 import info.loveyu.mfca.m2m.ui.M2mCandidateSettingsActivity
 import info.loveyu.mfca.m2m.ui.M2mYamlViewerActivity
+import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -154,6 +155,9 @@ internal fun M2mCandidateCardActionRow(
                                     withContext(Dispatchers.IO) {
                                         M2mManager.rollbackCandidateConfig(context, candidateName)
                                     }
+                                res.onFailure { e ->
+                                    LogManager.logWarn("VPN", "Manual config rollback failed for $candidateName: ${e.message}")
+                                }
                                 if (res.getOrDefault(false) && shouldRestart) {
                                     ContextCompat.startForegroundService(
                                         context,

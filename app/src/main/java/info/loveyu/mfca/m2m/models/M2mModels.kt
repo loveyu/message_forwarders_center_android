@@ -90,7 +90,10 @@ data class PreparedM2mArtifacts(
     val candidate: M2mInputConfig,
     val coreFilePath: String,
     val profileFilePath: String,
+    /** VPN TUN bridge 内部专用随机端口（纯代理模式为 0）。 */
     val localProxyPort: Int,
+    /** 对外暴露的固定代理端口列表（127.0.0.1 mixed，彼此故障隔离）。 */
+    val externalProxyPorts: List<Int> = emptyList(),
     val apiPort: Int,
     val apiSecret: String,
     val udpRelay: Boolean = false,
@@ -146,6 +149,9 @@ data class M2mUiState(
     val restartReason: String? = null,
     val canRollbackActiveConfig: Boolean = false,
     val cooldownCandidates: Set<String> = emptySet(),
+    val activeVpnInternalPort: Int = 0,
+    val activeProxyPorts: List<Int> = emptyList(),
+    val failedProxyPort: Int? = null,
     val portConflictReason: String? = null,
     val suggestedLocalPort: Int? = null,
     val switchMode: M2mSwitchMode = M2mSwitchMode.auto,
