@@ -152,7 +152,7 @@ internal class DebugApiServer(
     @Volatile private var authToken: String = initialToken
 
     init {
-        setAsyncRunner(BoundedNanoHttpdRunner("debug-api", maxThreads = 16))
+        setAsyncRunner(BoundedNanoHttpdRunner("debug-api", maxThreads = 32))
     }
 
     private val handlers = DebugApiHandlers(context.applicationContext)
@@ -169,6 +169,7 @@ internal class DebugApiServer(
     private val traceHandlers = DebugApiTraceHandlers(context.applicationContext)
     private val toolHandlers = DebugApiToolHandlers(context.applicationContext)
     private val scriptHandlers = DebugApiScriptHandlers(context.applicationContext)
+    private val terminalHandlers = DebugApiTerminalHandlers(context.applicationContext)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -396,6 +397,26 @@ internal class DebugApiServer(
                 toolHandlers.handleDeleteAppCheckTarget(body)
             uri == "/api/debug/tools/app-check/run" && method == Method.POST ->
                 toolHandlers.handleRunAppCheck(body)
+            uri == "/api/debug/terminal/env" && method == Method.GET ->
+                terminalHandlers.handleGetEnv()
+            uri == "/api/debug/terminal/config" && method == Method.POST ->
+                terminalHandlers.handleUpdateConfig(body)
+            uri == "/api/debug/terminal/sessions" && method == Method.GET ->
+                terminalHandlers.handleListSessions()
+            uri == "/api/debug/terminal/sessions" && method == Method.POST ->
+                terminalHandlers.handleCreateSession(body)
+            uri == "/api/debug/terminal/sessions/output" && method == Method.GET ->
+                terminalHandlers.handleReadOutput(query)
+            uri == "/api/debug/terminal/sessions/input" && method == Method.POST ->
+                terminalHandlers.handleWriteInput(body)
+            uri == "/api/debug/terminal/sessions/resize" && method == Method.POST ->
+                terminalHandlers.handleResizeSession(body)
+            uri == "/api/debug/terminal/sessions/close" && method == Method.POST ->
+                terminalHandlers.handleCloseSession(body)
+            uri == "/api/debug/terminal/exec" && method == Method.POST ->
+                terminalHandlers.handleExecCommand(body)
+            uri == "/api/debug/terminal/cli-plugin/install" && method == Method.POST ->
+                terminalHandlers.handleInstallCliPlugin(body)
             else -> ApiResult.error(Response.Status.NOT_FOUND, "not found: ${method.name} $uri")
         }
     }

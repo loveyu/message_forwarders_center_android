@@ -54,6 +54,7 @@ data class AppConfig(
 data class PluginConfig(
     val udp2rawCore: String = "",
     val m2mCore: String = "",
+    val cliCore: String = "",
     val downloadProxy: String = "",
     val input: List<PluginSlotConfig> = emptyList(),
     val output: List<PluginSlotConfig> = emptyList(),

@@ -6,6 +6,7 @@ import {
   BugOutlined,
   CameraOutlined,
   CodeOutlined,
+  ConsoleSqlOutlined,
   DashboardOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
   { key: "/config", icon: <FileTextOutlined />, label: "配置与备份" },
   { key: "/rule-lab", icon: <BugOutlined />, label: "规则调试台" },
   { key: "/tools", icon: <ToolOutlined />, label: "实用工具" },
+  { key: "/terminal", icon: <ConsoleSqlOutlined />, label: "终端" },
   { key: "/screenshot", icon: <CameraOutlined />, label: "实时截图" },
   { key: "/settings", icon: <SettingOutlined />, label: "系统设置" },
 ]

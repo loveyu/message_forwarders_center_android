@@ -72,7 +72,10 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
       render: (_, r) => (
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Tag color={r.name === "m2m" ? "geekblue" : "volcano"} className="!m-0 shrink-0">
+            <Tag
+              color={r.name === "m2m" ? "geekblue" : r.name === "cli" ? "cyan" : "volcano"}
+              className="!m-0 shrink-0"
+            >
               {r.name.toUpperCase()}
             </Tag>
             <Typography.Text strong className="whitespace-nowrap">
@@ -197,7 +200,10 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <Tag color={r.name === "m2m" ? "geekblue" : "volcano"} className="!m-0 shrink-0">
+                      <Tag
+              color={r.name === "m2m" ? "geekblue" : r.name === "cli" ? "cyan" : "volcano"}
+              className="!m-0 shrink-0"
+            >
                         {r.name.toUpperCase()}
                       </Tag>
                       <Typography.Text strong className="truncate">

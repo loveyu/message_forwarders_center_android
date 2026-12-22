@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Alert, Button, Empty, Space, Tabs, message } from "antd"
+import { PlusOutlined } from "@ant-design/icons"
+import { debugApi } from "@/core/api/endpoints"
+import type { TerminalEnvData, TerminalSessionInfo } from "@/core/api/terminalTypes"
+import { TerminalHeaderBar } from "./terminal/TerminalHeaderBar"
+import { TermuxExecDrawer } from "./terminal/TermuxExecDrawer"
+import { XtermViewport, type XtermViewportHandle } from "./terminal/XtermViewport"
+
+/** Web 控制台交互式终端页（与手机原生 TerminalActivity 共享后端 PTY 会话池）。 */
+export default function TerminalPage() {
+  const [env, setEnv] = useState<TerminalEnvData | undefined>(undefined)
+  const [sessions, setSessions] = useState<TerminalSessionInfo[]>([])
+  const [activeId, setActiveId] = useState<string>("")
+  const [loading, setLoading] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [fontSize, setFontSize] = useState(14)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const viewportRef = useRef<XtermViewportHandle | null>(null)
+  const initializedRef = useRef(false)
+
+  const createSession = useCallback(async () => {
+    setCreating(true)
+    try {
+      const size = viewportRef.current?.getSize() ?? { rows: 28, cols: 100 }
+      const created = await debugApi.createTerminalSession({
+        rows: size.rows,
+        cols: size.cols,
+      })
+      setSessions((prev) => [...prev, created])
+      setActiveId(created.id)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "创建终端会话失败")
+    } finally {
+      setCreating(false)
+    }
+  }, [])
+
+  const loadAll = useCallback(
+    async (autoCreateIfEmpty: boolean) => {
+      setLoading(true)
+      try {
+        const [envData, listData] = await Promise.all([
+          debugApi.getTerminalEnv(),
+          debugApi.listTerminalSessions(),
+        ])
+        setEnv(envData)
+        setSessions(listData.sessions)
+        if (listData.sessions.length > 0) {
+          setActiveId((prev) => {
+            if (prev && listData.sessions.some((s) => s.id === prev)) return prev
+            const alive = listData.sessions.find((s) => s.alive)
+            return alive?.id ?? listData.sessions[0].id
+          })
+        } else if (autoCreateIfEmpty && envData.ptyAvailable) {
+          await createSession()
+        } else {
+          setActiveId("")
+        }
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : "加载终端状态失败")
+      } finally {
+        setLoading(false)
+      }
+    },
+    [createSession],
+  )
+
+  useEffect(() => {
+    if (initializedRef.current) return
+    initializedRef.current = true
+    void loadAll(true)
+  }, [loadAll])
+
+  const handleCloseSession = async (targetKey: string) => {
+    try {
+      await debugApi.closeTerminalSession(targetKey)
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== targetKey)
+        if (activeId === targetKey) {
+          setActiveId(next[next.length - 1]?.id ?? "")
+        }
+        return next
+      })
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "关闭会话失败")
+    }
+  }
+
+  const activeSession = sessions.find((s) => s.id === activeId)
+
+  return (
+    <div className="flex h-[calc(100vh-112px)] min-h-[520px] flex-col gap-3">
+      <TerminalHeaderBar
+        env={env}
+        activeSession={activeSession}
+        hasActiveSession={Boolean(activeId)}
+        loading={loading}
+        creating={creating}
+        onRunQuickCommand={(cmd) => viewportRef.current?.sendText(cmd)}
+        onFontSizeDelta={(delta) => setFontSize((v) => Math.max(10, Math.min(22, v + delta)))}
+        onCopy={() => {
+          void viewportRef.current?.copySelectionOrVisible().then((res) => {
+            if (res.ok) {
+              message.success(
+                res.source === "selection"
+                  ? `已复制选中内容 (${res.length} 字)`
+                  : `无选区，已复制当前屏 (${res.length} 字)`,
+              )
+            } else {
+              message.warning("终端暂无可复制内容")
+            }
+          })
+        }}
+        onClear={() => viewportRef.current?.clear()}
+        onOpenDrawer={() => setDrawerOpen(true)}
+        onRefresh={() => void loadAll(false)}
+        onCreateSession={() => void createSession()}
+      />
+
+      {env && !env.ptyAvailable && (
+        <Alert
+          type="error"
+          showIcon
+          title={`设备端 PTY 原生库未就绪: ${env.ptyError ?? "unknown"}`}
+        />
+      )}
+
+      <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-black/10 bg-[#0d1117] p-2 dark:border-white/10">
+        {sessions.length > 0 && (
+          <Tabs
+            type="editable-card"
+            hideAdd
+            size="small"
+            activeKey={activeId}
+            onChange={setActiveId}
+            onEdit={(targetKey, action) => {
+              if (action === "remove" && typeof targetKey === "string") {
+                void handleCloseSession(targetKey)
+              }
+            }}
+            className="mb-1 [&_.ant-tabs-nav]:!mb-1"
+            items={sessions.map((s) => ({
+              key: s.id,
+              label: (
+                <Space size={4}>
+                  <span
+                    className={`inline-block h-2 w-2 rounded-full ${
+                      s.alive ? "bg-emerald-400" : "bg-amber-400"
+                    }`}
+                  />
+                  <span className="text-xs">{s.title}</span>
+                </Space>
+              ),
+            }))}
+          />
+        )}
+
+        <div className="min-h-0 flex-1">
+          {activeId ? (
+            <XtermViewport
+              ref={viewportRef}
+              sessionId={activeId}
+              fontSize={fontSize}
+              onSessionExit={() => void loadAll(false)}
+              onCopySuccess={(source, len) =>
+                message.success(
+                  source === "selection"
+                    ? `已复制选中内容 (${len} 字)`
+                    : `已复制当前屏 (${len} 字)`,
+                )
+              }
+              onError={(msg) => message.warning(msg)}
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center">
+              <Empty
+                description={<span className="text-white/60">暂无终端会话</span>}
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              >
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  loading={creating}
+                  onClick={() => void createSession()}
+                >
+                  新建本地终端
+                </Button>
+              </Empty>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <TermuxExecDrawer
+        open={drawerOpen}
+        env={env}
+        onClose={() => setDrawerOpen(false)}
+        onEnvUpdated={(next) => setEnv(next)}
+      />
+    </div>
+  )
+}

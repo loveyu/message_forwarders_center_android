@@ -108,6 +108,7 @@ internal fun parsePlugin(plugin: Any?): PluginConfig {
     return PluginConfig(
         udp2rawCore = map["udp2rawCore"] as? String ?: "",
         m2mCore = map["m2mCore"] as? String ?: "",
+        cliCore = map["cliCore"] as? String ?: "",
         downloadProxy = map["downloadProxy"] as? String ?: "",
         input = parsePluginSlotList(map["input"]),
         output = parsePluginSlotList(map["output"]),
@@ -431,6 +432,7 @@ internal fun parseInternalOutputType(type: String?): InternalOutputType? {
         "broadcast" -> InternalOutputType.broadcast
         "notify" -> InternalOutputType.notify
         "clipboardhistory" -> InternalOutputType.clipboardHistory
+        "shell" -> InternalOutputType.shell
         else -> {
             LogManager.logError("CONFIG", "Unknown internal output type: $type")
             LogManager.showToast("未知的输出类型: $type")
@@ -532,6 +534,16 @@ internal fun parseCalls(calls: Any?): List<CallConfig> {
                     k to v
                 }
                 ?.toMap() ?: emptyMap()
+        val env =
+            (map["env"] as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { e ->
+                    val k = e.key as? String ?: return@mapNotNull null
+                    val v = e.value?.toString() ?: return@mapNotNull null
+                    k to v
+                }
+                ?.toMap() ?: emptyMap()
+        val args = parseStringOrList(map["args"])
         val retryMap = map["retry"] as? Map<*, *>
         val retry =
             if (retryMap != null) {
@@ -551,6 +563,13 @@ internal fun parseCalls(calls: Any?): List<CallConfig> {
             response = map["response"] as? String,
             timeout = Duration(map["timeout"] as? String ?: "15s"),
             retry = retry,
+            runtime = (map["runtime"] as? String)?.trim()?.ifEmpty { "local" } ?: "local",
+            command = map["command"] as? String,
+            args = args,
+            workingDir = map["workingDir"] as? String,
+            stdin = map["stdin"] as? String,
+            env = env,
+            background = map["background"] as? Boolean ?: true,
         )
     }
 }

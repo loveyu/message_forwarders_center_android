@@ -50,6 +50,8 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- m2m 应用过滤需要枚举已安装应用 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 外部 Termux / 兼容专用包命令执行权限 -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
      <application
          android:name=".app.Application"
@@ -92,6 +94,13 @@
         <activity
             android:name=".ui.tools.ToolsActivity"
             android:exported="false"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
+            android:name=".ui.terminal.TerminalActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.FlowGate" />
 
         <activity
@@ -218,6 +227,11 @@
             android:process=":udp2rawclienttest" />
 
         <service
+            android:name=".shell.CliPluginService"
+            android:exported="false"
+            android:process=":cli" />
+
+        <service
             android:name=".service.ForwardService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging|location" />
@@ -312,6 +326,10 @@
                 <action android:name="android.intent.action.USER_UNLOCKED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".shell.TermuxCommandResultReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

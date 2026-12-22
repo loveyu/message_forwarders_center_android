@@ -49,8 +49,14 @@ val androidNdkRootDir =
         .map { file(it) }
         .orElse(layout.buildDirectory.dir("tools/android-ndk/$androidNdkVersion").map { it.asFile })
 val vpnBridgeJniLibDir = layout.buildDirectory.dir("generated/jniLibs/vpnbridge")
+val fgPtyJniLibDir = layout.buildDirectory.dir("generated/jniLibs/fgpty")
+val fgCmdJniLibDir = layout.buildDirectory.dir("generated/jniLibs/fgcmd")
+val zshJniLibDir = layout.buildDirectory.dir("generated/jniLibs/zsh")
 val socks5TunnelDir = layout.projectDirectory.dir("src/main/c/hev-socks5-tunnel")
 val vpnBridgeWrapperDir = layout.projectDirectory.dir("src/main/c/vpnbridge")
+val fgPtySourceDir = layout.projectDirectory.dir("src/main/c/fgpty")
+val fgCmdSourceDir = layout.projectDirectory.dir("src/main/c/fgcmd")
+val zshBuildScript = rootProject.file("scripts/build-zsh-android.sh")
 val ensureAndroidNdk =
     tasks.register<Exec>("ensureAndroidNdk") {
         outputs.dir(androidNdkRootDir)
@@ -160,6 +166,73 @@ val buildVpnBridgeBinaries =
                 }
             }
         commandLine("bash", "-lc", buildScript)
+    }
+
+val buildFgPtyLibrary =
+    tasks.register<Exec>("buildFgPtyLibrary") {
+        dependsOn(ensureAndroidNdk)
+        inputs.dir(fgPtySourceDir)
+        outputs.dir(fgPtyJniLibDir)
+        val outputRoot = fgPtyJniLibDir.get().asFile
+        val ndkRoot = androidNdkRootDir.get()
+        val srcFile = fgPtySourceDir.file("fgpty.c").asFile.absolutePath
+        val buildScript =
+            buildString {
+                appendLine("set -euo pipefail")
+                appendLine("NDK_BIN='${ndkRoot.absolutePath}/toolchains/llvm/prebuilt/linux-x86_64/bin'")
+                appendLine("OUT='${outputRoot.absolutePath}'")
+                val targets =
+                    listOf(
+                        "arm64-v8a" to "aarch64-linux-android33-clang",
+                        "x86_64" to "x86_64-linux-android33-clang",
+                    )
+                for ((abi, triple) in targets) {
+                    appendLine("mkdir -p \"\$OUT/$abi\"")
+                    appendLine(
+                        "\"\$NDK_BIN/$triple\" -O2 -fPIC -shared -Wall -Wextra -Wl,-z,max-page-size=16384 '$srcFile' -o \"\$OUT/$abi/libfgpty.so\"",
+                    )
+                    appendLine("\"\$NDK_BIN/llvm-strip\" \"\$OUT/$abi/libfgpty.so\"")
+                }
+            }
+        commandLine("bash", "-lc", buildScript)
+    }
+
+val buildFgCmdBinary =
+    tasks.register<Exec>("buildFgCmdBinary") {
+        dependsOn(ensureAndroidNdk)
+        inputs.dir(fgCmdSourceDir)
+        outputs.dir(fgCmdJniLibDir)
+        val outputRoot = fgCmdJniLibDir.get().asFile
+        val ndkRoot = androidNdkRootDir.get()
+        val srcFile = fgCmdSourceDir.file("fgcmd.c").asFile.absolutePath
+        val buildScript =
+            buildString {
+                appendLine("set -euo pipefail")
+                appendLine("NDK_BIN='${ndkRoot.absolutePath}/toolchains/llvm/prebuilt/linux-x86_64/bin'")
+                appendLine("OUT='${outputRoot.absolutePath}'")
+                val targets =
+                    listOf(
+                        "arm64-v8a" to "aarch64-linux-android33-clang",
+                        "x86_64" to "x86_64-linux-android33-clang",
+                    )
+                for ((abi, triple) in targets) {
+                    appendLine("mkdir -p \"\$OUT/$abi\"")
+                    appendLine(
+                        "\"\$NDK_BIN/$triple\" -O2 -fPIE -pie -Wall -Wextra -Wl,-z,max-page-size=16384 '$srcFile' -o \"\$OUT/$abi/libfgcmd.so\"",
+                    )
+                    appendLine("\"\$NDK_BIN/llvm-strip\" \"\$OUT/$abi/libfgcmd.so\"")
+                }
+            }
+        commandLine("bash", "-lc", buildScript)
+    }
+
+val buildZshBinaries =
+    tasks.register<Exec>("buildZshBinaries") {
+        dependsOn(ensureAndroidNdk)
+        inputs.file(zshBuildScript)
+        outputs.dir(zshJniLibDir)
+        environment("FLOWGATE_ANDROID_NDK_DIR", androidNdkRootDir.get().absolutePath)
+        commandLine("bash", zshBuildScript.absolutePath, zshJniLibDir.get().asFile.absolutePath)
     }
 
 val udp2rawVersion = (project.findProperty("udp2rawVersion") as String?) ?: "v2026.05.31-android.1"
@@ -281,6 +354,9 @@ android {
     // libudp2raw_plugin.so is NOT bundled in the APK — it is distributed as a plugin
     // and installed at runtime via PluginManager into the app's private files directory.
     sourceSets.getByName("main").jniLibs.srcDir(vpnBridgeJniLibDir.get().asFile)
+    sourceSets.getByName("main").jniLibs.srcDir(fgPtyJniLibDir.get().asFile)
+    sourceSets.getByName("main").jniLibs.srcDir(fgCmdJniLibDir.get().asFile)
+    sourceSets.getByName("main").jniLibs.srcDir(zshJniLibDir.get().asFile)
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -346,6 +422,6 @@ afterEvaluate {
     tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
         // prepareUdp2RawLibraries is no longer part of the build — libudp2raw_plugin.so
         // is installed at runtime as a plugin, not bundled in the APK.
-        dependsOn(buildVpnBridgeBinaries)
+        dependsOn(buildVpnBridgeBinaries, buildFgPtyLibrary, buildFgCmdBinary, buildZshBinaries)
     }
 }

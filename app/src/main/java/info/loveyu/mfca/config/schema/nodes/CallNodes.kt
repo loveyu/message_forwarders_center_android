@@ -13,25 +13,48 @@ object CallNodes {
                 required()
                 description = "Unique call resource name referenced in pipeline transform.call"
             }
-            enum("type", listOf("http")) {
-                description = "Call resource type (currently only http)"
+            enum("type", listOf("http", "shell")) {
+                description = "Call resource type: http or shell"
                 default = "http"
             }
             string("url") {
-                required()
-                description = "Target URL, supports format templates (e.g. '{args[0]}')"
+                description = "Target URL for http calls, supports format templates (e.g. '{args[0]}')"
             }
             string("method") {
-                description = "HTTP method"
+                description = "HTTP method (type=http)"
                 default = "POST"
             }
             objectNode("headers") {
-                description = "HTTP request headers; values support format templates"
+                description = "HTTP request headers (type=http); values support format templates"
                 any("*") { description = "Header value (supports format templates)" }
             }
             string("body") {
                 description =
-                    "Request body template; if omitted, current data is sent. Supports format templates."
+                    "Request body template (type=http); if omitted, current data is sent. Supports format templates."
+            }
+            enum("runtime", listOf("local", "termux")) {
+                description = "Shell execution runtime (type=shell): local (/system/bin/sh) or termux (external plugin package)"
+                default = "local"
+            }
+            string("command") {
+                description = "Shell command or executable path (required for type=shell); supports format templates"
+            }
+            stringList("args") {
+                description = "Optional command arguments passed safely as positional params (type=shell)"
+            }
+            string("workingDir") {
+                description = "Working directory for shell execution (type=shell)"
+            }
+            string("stdin") {
+                description = "Standard input template (type=shell); if omitted, current message data is piped to stdin"
+            }
+            objectNode("env") {
+                description = "Extra environment variables passed safely to shell (type=shell); values support format templates"
+                any("*") { description = "Environment variable value" }
+            }
+            boolean("background") {
+                description = "Run Termux command in background without opening Termux UI (type=shell, runtime=termux)"
+                default = true
             }
             string("response") {
                 description =

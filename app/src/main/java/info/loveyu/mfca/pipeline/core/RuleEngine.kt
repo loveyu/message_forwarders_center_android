@@ -50,7 +50,7 @@ class RuleEngine(
             .build()
     }
 
-    internal val callHandler = RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine)
+    internal val callHandler = RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine, context)
     internal val outputDispatcher =
         RuleEngineOutputDispatcher(
             dispatcherLookup = { name -> OutputManager.getOutputPluginDispatcher(name) },

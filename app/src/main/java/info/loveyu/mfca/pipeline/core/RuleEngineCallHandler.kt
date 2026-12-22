@@ -1,7 +1,12 @@
 package info.loveyu.mfca.pipeline.core
 
+import android.content.Context
 import info.loveyu.mfca.config.models.CallConfig
+import info.loveyu.mfca.config.models.CallType
 import info.loveyu.mfca.pipeline.expression.*
+import info.loveyu.mfca.shell.ShellCommandExecutor
+import info.loveyu.mfca.shell.ShellExecRequest
+import info.loveyu.mfca.shell.ShellRuntimeType
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,6 +22,7 @@ internal class RuleEngineCallHandler(
     private val callConfigs: ConcurrentHashMap<String, CallConfig>,
     private val callHttpClient: OkHttpClient,
     private val expressionEngine: ExpressionEngine,
+    private val context: Context? = null,
 ) {
     suspend fun executeCallSteps(
         callSteps: List<Map<String, String>>,
@@ -133,7 +139,7 @@ internal class RuleEngineCallHandler(
             ?: throw IllegalArgumentException("Unknown call resource: $callName")
 
         return withContext(Dispatchers.IO) {
-            executeHttpCall(callConfig, resolvedArgs, data, headers, context, callVars, ruleName)
+            executeCall(callConfig, resolvedArgs, data, headers, context, callVars, ruleName)
         }
     }
 
@@ -155,10 +161,10 @@ internal class RuleEngineCallHandler(
         val callConfig = callConfigs[callName]
             ?: throw IllegalArgumentException("Unknown call resource: $callName")
 
-        return executeHttpCallSync(callConfig, resolvedArgs, data, headers, context, callVars, ruleName)
+        return executeCallSync(callConfig, resolvedArgs, data, headers, context, callVars, ruleName)
     }
 
-    private suspend fun executeHttpCall(
+    private suspend fun executeCall(
         config: CallConfig,
         args: List<Any?>,
         data: ByteArray,
@@ -171,7 +177,7 @@ internal class RuleEngineCallHandler(
         var lastException: Exception? = null
         repeat(maxAttempts) { attempt ->
             try {
-                return doHttpCall(config, args, data, headers, context, callVars)
+                return dispatchCall(config, args, data, headers, context, callVars)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -183,10 +189,10 @@ internal class RuleEngineCallHandler(
                 }
             }
         }
-        throw lastException ?: IllegalStateException("HTTP call failed after $maxAttempts attempts")
+        throw lastException ?: IllegalStateException("Call [${config.name}] failed after $maxAttempts attempts")
     }
 
-    private fun executeHttpCallSync(
+    private fun executeCallSync(
         config: CallConfig,
         args: List<Any?>,
         data: ByteArray,
@@ -199,7 +205,7 @@ internal class RuleEngineCallHandler(
         var lastException: Exception? = null
         repeat(maxAttempts) { attempt ->
             try {
-                return doHttpCall(config, args, data, headers, context, callVars)
+                return dispatchCall(config, args, data, headers, context, callVars)
             } catch (e: Exception) {
                 lastException = e
                 if (attempt < maxAttempts - 1) {
@@ -208,7 +214,125 @@ internal class RuleEngineCallHandler(
                 }
             }
         }
-        throw lastException ?: IllegalStateException("HTTP call failed after $maxAttempts attempts")
+        throw lastException ?: IllegalStateException("Call [${config.name}] failed after $maxAttempts attempts")
+    }
+
+    private fun dispatchCall(
+        config: CallConfig,
+        args: List<Any?>,
+        data: ByteArray,
+        headers: Map<String, String>,
+        context: Map<String, String>,
+        callVars: Map<String, Any?>,
+    ): Any? {
+        return when (config.type) {
+            CallType.http -> doHttpCall(config, args, data, headers, context, callVars)
+            CallType.shell -> doShellCall(config, args, data, headers, context, callVars)
+        }
+    }
+
+    private fun doShellCall(
+        config: CallConfig,
+        args: List<Any?>,
+        data: ByteArray,
+        headers: Map<String, String>,
+        ruleContext: Map<String, String>,
+        callVars: Map<String, Any?>,
+    ): Any? {
+        val rawCommand = config.command?.trim().orEmpty()
+        if (rawCommand.isEmpty()) {
+            throw IllegalArgumentException("Shell call [${config.name}] 缺少 command")
+        }
+        val evaluatedCommand =
+            expressionEngine.evaluateFormatTemplateWithExtras(
+                rawCommand,
+                data,
+                headers,
+                ruleContext,
+                args,
+                callVars,
+            )
+        val evaluatedArgs =
+            config.args.map { argTpl ->
+                expressionEngine.evaluateFormatTemplateWithExtras(
+                    argTpl,
+                    data,
+                    headers,
+                    ruleContext,
+                    args,
+                    callVars,
+                )
+            }
+        val evaluatedStdin =
+            if (config.stdin != null) {
+                expressionEngine.evaluateFormatTemplateWithExtras(
+                    config.stdin,
+                    data,
+                    headers,
+                    ruleContext,
+                    args,
+                    callVars,
+                )
+            } else {
+                String(data, Charsets.UTF_8)
+            }
+        val env = linkedMapOf<String, String>()
+        env["FG_DATA"] = String(data, Charsets.UTF_8)
+        headers.forEach { (k, v) ->
+            val normalized = k.uppercase().replace(Regex("[^A-Z0-9_]"), "_").trim('_')
+            if (normalized.isNotEmpty()) {
+                env["FG_HEADER_$normalized"] = v
+            }
+        }
+        config.env.forEach { (k, vTpl) ->
+            env[k] =
+                expressionEngine.evaluateFormatTemplateWithExtras(
+                    vTpl,
+                    data,
+                    headers,
+                    ruleContext,
+                    args,
+                    callVars,
+                )
+        }
+        val request =
+            ShellExecRequest(
+                command = evaluatedCommand,
+                runtime = ShellRuntimeType.parse(config.runtime),
+                args = evaluatedArgs,
+                stdin = evaluatedStdin,
+                env = env,
+                workingDir = config.workingDir,
+                timeoutMs = config.timeout.millis,
+                background = config.background,
+            )
+        val result = ShellCommandExecutor.execute(this.context, request)
+        if (LogManager.isDebugEnabled()) {
+            LogManager.logDebug(
+                "RULE",
+                "Shell call [${config.name}] (${result.runtime}) exit=${result.exitCode} duration=${result.durationMs}ms",
+            )
+        }
+        if (result.timedOut || result.error != null) {
+            throw java.io.IOException(result.error ?: "Shell call [${config.name}] failed")
+        }
+        val responseJson = result.toJsonObject().toString()
+        val responseHeaders =
+            mapOf(
+                "exit-code" to result.exitCode.toString(),
+                "runtime" to result.runtime,
+            )
+        return evaluateResponseTemplate(
+            config.response,
+            responseJson,
+            responseHeaders,
+            result.exitCode,
+            data,
+            headers,
+            ruleContext,
+            args,
+            callVars,
+        )
     }
 
     private fun doHttpCall(

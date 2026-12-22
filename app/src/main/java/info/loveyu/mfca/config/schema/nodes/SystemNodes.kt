@@ -31,6 +31,7 @@ object PluginNode {
             description = "插件下载配置"
             string("udp2rawCore") { description = "udp2raw 核心插件下载地址" }
             string("m2mCore") { description = "m2m 核心插件下载地址" }
+            string("cliCore") { description = "CLI 工具集核心插件下载地址（libcli_plugin.so）" }
             string("downloadProxy") { description = "下载代理（如 socks5://127.0.0.1:1080）" }
             objectList("input", block = { description = "Input SO 插件槽位安装列表（slot 0-9）" }) {
                 int("slot") {

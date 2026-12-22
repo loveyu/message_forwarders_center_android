@@ -13,6 +13,7 @@ import info.loveyu.mfca.plugin.core.PluginBase
 import info.loveyu.mfca.plugin.core.PluginEngine
 import info.loveyu.mfca.plugin.core.SlotConfigRefreshResult
 import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.shell.CliPluginManager
 import info.loveyu.mfca.util.SensitiveRedactor
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import org.json.JSONArray
@@ -172,6 +173,47 @@ internal class DebugApiPluginHandlers(
                 },
             )
         }
+
+        // cli 核心插件：提供 jq / ssh / git / sqlite3 / yq / dig 等终端扩展命令
+        val cliFile = PluginManager.getInstalledPath(context, CliPluginManager.PLUGIN_NAME)
+        val cliConfiguredUrl = config?.plugin?.cliCore?.trim().orEmpty()
+        val cliStatus = CliPluginManager.getStatus(context)
+        val cliRuntimeStatus =
+            when {
+                cliStatus.running -> "running"
+                !cliStatus.error.isNullOrBlank() -> "error"
+                cliStatus.installed -> "installed"
+                else -> "missing"
+            }
+        result.put(
+            JSONObject().apply {
+                put("name", "cli")
+                put("pluginName", cliFile.name)
+                put("installed", cliStatus.installed)
+                put("loaded", cliStatus.loaded)
+                put("running", cliStatus.running)
+                put("runtimeStatus", cliRuntimeStatus)
+                put(
+                    "statusMessage",
+                    when {
+                        cliStatus.running -> "已提供 ${cliStatus.commands.size} 条终端扩展命令"
+                        !cliStatus.error.isNullOrBlank() -> cliStatus.error
+                        else -> ""
+                    },
+                )
+                put("activeCandidate", JSONObject.NULL)
+                put("version", cliStatus.version ?: JSONObject.NULL)
+                put(
+                    "configuredUrl",
+                    cliConfiguredUrl.takeIf { it.isNotEmpty() }?.let { SensitiveRedactor.redactUrl(it) } ?: "",
+                )
+                put("installedPath", cliFile.absolutePath)
+                put("installedSizeBytes", cliStatus.soSizeBytes)
+                put("installedModifiedMs", if (cliStatus.installed) cliFile.lastModified() else 0L)
+                put("boundComponents", JSONArray(cliStatus.commands.map { it.name }))
+                put("error", cliStatus.error ?: JSONObject.NULL)
+            },
+        )
 
         return result
     }

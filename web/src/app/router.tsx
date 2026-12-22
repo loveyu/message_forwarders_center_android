@@ -16,6 +16,7 @@ const FilesPage = lazy(() => import("@/pages/FilesPage"))
 const ConfigPage = lazy(() => import("@/pages/ConfigPage"))
 const RuleLabPage = lazy(() => import("@/pages/RuleLabPage"))
 const ToolsPage = lazy(() => import("@/pages/ToolsPage"))
+const TerminalPage = lazy(() => import("@/pages/TerminalPage"))
 const ScreenshotPage = lazy(() => import("@/pages/ScreenshotPage"))
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"))
 
@@ -54,6 +55,7 @@ export const router = createBrowserRouter([
           { path: "config", element: wrapLazy(<ConfigPage />) },
           { path: "rule-lab", element: wrapLazy(<RuleLabPage />) },
           { path: "tools", element: wrapLazy(<ToolsPage />) },
+          { path: "terminal", element: wrapLazy(<TerminalPage />) },
           { path: "screenshot", element: wrapLazy(<ScreenshotPage />) },
           { path: "settings", element: wrapLazy(<SettingsPage />) },
           { path: "*", element: <Navigate to="/" replace /> },

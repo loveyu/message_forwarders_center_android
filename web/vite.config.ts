@@ -32,6 +32,10 @@ export default defineConfig(({ mode }) => {
       assetsDir: "static",
       chunkSizeWarningLimit: 1200,
       rollupOptions: {
+        input: {
+          main: resolve(rootDir, "index.html"),
+          terminalEmbed: resolve(rootDir, "terminal-embed.html"),
+        },
         output: {
           manualChunks(id) {
             if (!id.includes("node_modules")) return undefined
@@ -42,6 +46,7 @@ export default defineConfig(({ mode }) => {
             }
             if (id.includes("@xyflow")) return "xyflow"
             if (id.includes("codemirror") || id.includes("@lezer")) return "codemirror"
+            if (id.includes("@xterm")) return "xterm"
             return "vendor"
           },
         },

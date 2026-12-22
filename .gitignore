@@ -44,3 +44,4 @@ app/src/main/assets/web/
 __pycache__/
 *.pyc
 scripts/m2mbench/m2mbench
+plugin-examples/cli/dist/

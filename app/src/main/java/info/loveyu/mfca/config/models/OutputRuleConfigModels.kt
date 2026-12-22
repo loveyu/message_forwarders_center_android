@@ -77,7 +77,7 @@ data class InternalOutputConfig(
 )
 
 enum class InternalOutputType {
-    clipboard, file, broadcast, notify, clipboardHistory
+    clipboard, file, broadcast, notify, clipboardHistory, shell
 }
 
 data class NotifyOptions(
@@ -135,11 +135,18 @@ data class CallConfig(
     val body: String? = null,
     val response: String? = null,
     val timeout: Duration = Duration("15s"),
-    val retry: RetryConfig? = null
+    val retry: RetryConfig? = null,
+    val runtime: String = "local",
+    val command: String? = null,
+    val args: List<String> = emptyList(),
+    val workingDir: String? = null,
+    val stdin: String? = null,
+    val env: Map<String, String> = emptyMap(),
+    val background: Boolean = true,
 )
 
 enum class CallType {
-    http
+    http, shell
 }
 
 data class OutputPluginConfig(

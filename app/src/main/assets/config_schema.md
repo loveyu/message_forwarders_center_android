@@ -51,6 +51,7 @@ WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wi
 |------|------|:----:|--------|------|
 | `udp2rawCore` | string |  |  | udp2raw 核心插件下载地址 |
 | `m2mCore` | string |  |  | m2m 核心插件下载地址 |
+| `cliCore` | string |  |  | CLI 工具集核心插件下载地址（libcli_plugin.so） |
 | `downloadProxy` | string |  |  | 下载代理（如 socks5://127.0.0.1:1080） |
 | `input` | list[object] |  |  | Input SO 插件槽位安装列表（slot 0-9） |
 | `output` | list[object] |  |  | Output SO 插件槽位安装列表（slot 0-9） |
@@ -952,11 +953,11 @@ Internal output sinks (clipboard, file, broadcast, notify)
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `name` | string | ✓ |  | Unique output name referenced by rules |
-| `type` | enum | ✓ |  | Internal output type `clipboard` / `file` / `broadcast` / `notify` / `clipboardHistory` |
+| `type` | enum | ✓ |  | Internal output type `clipboard` / `file` / `broadcast` / `notify` / `clipboardHistory` / `shell` |
 | `basePath` | string |  |  | Base path for file output |
 | `fileName` | string |  |  | File name template for file output |
 | `channel` | string |  |  | Notification channel ID or broadcast channel |
-| `options` | any |  |  | Type-specific options (file: append; notify: title/popup/persistent; broadcast: mode=explicit, action, package, receiver, extras) |
+| `options` | any |  |  | Type-specific options (file: append; notify: title/popup/persistent; broadcast: mode=explicit, action, package, receiver, extras; shell: runtime=local\|termux, command, args, workingDir, timeout, env, passDataAsStdin, background) |
 | `queue` | object |  |  |  |
 | `format` | any |  |  | Output format: string template or list of format steps |
 | `when` | string |  |  | Enable condition (e.g. network=wifi&ssid=MyWiFi) |
@@ -1007,18 +1008,25 @@ Named call resource definitions (callable from pipeline transform.call)
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `name` | string | ✓ |  | Unique call resource name referenced in pipeline transform.call |
-| `type` | enum |  | `http` | Call resource type (currently only http) `http` |
-| `url` | string | ✓ |  | Target URL, supports format templates (e.g. '{args[0]}') |
-| `method` | string |  | `POST` | HTTP method |
-| `headers` | object |  |  | HTTP request headers; values support format templates |
-| `body` | string |  |  | Request body template; if omitted, current data is sent. Supports format templates. |
+| `type` | enum |  | `http` | Call resource type: http or shell `http` / `shell` |
+| `url` | string |  |  | Target URL for http calls, supports format templates (e.g. '{args[0]}') |
+| `method` | string |  | `POST` | HTTP method (type=http) |
+| `headers` | object |  |  | HTTP request headers (type=http); values support format templates |
+| `body` | string |  |  | Request body template (type=http); if omitted, current data is sent. Supports format templates. |
+| `runtime` | enum |  | `local` | Shell execution runtime (type=shell): local (/system/bin/sh) or termux (external plugin package) `local` / `termux` |
+| `command` | string |  |  | Shell command or executable path (required for type=shell); supports format templates |
+| `args` | list[string] |  |  | Optional command arguments passed safely as positional params (type=shell) |
+| `workingDir` | string |  |  | Working directory for shell execution (type=shell) |
+| `stdin` | string |  |  | Standard input template (type=shell); if omitted, current message data is piped to stdin |
+| `env` | object |  |  | Extra environment variables passed safely to shell (type=shell); values support format templates |
+| `background` | boolean |  | `true` | Run Termux command in background without opening Termux UI (type=shell, runtime=termux) |
 | `response` | string |  |  | Response processing template; '{response}' is the raw response body. Can return string, map, or list. If result has 'data'/'headers' keys they override current pipeline variables. |
 | `timeout` | duration |  | `15s` | Request timeout |
 | `retry` | object |  |  | Retry policy |
 
 ### `headers`
 
-HTTP request headers; values support format templates
+HTTP request headers (type=http); values support format templates
 
 - **Type**: object
 
@@ -1026,6 +1034,17 @@ HTTP request headers; values support format templates
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `*` | any |  |  | Header value (supports format templates) |
+
+### `env`
+
+Extra environment variables passed safely to shell (type=shell); values support format templates
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | Environment variable value |
 
 ### `retry`
 

@@ -87,6 +87,32 @@ class Preferences(context: Context) {
         get() = prefs.getInt("debug_trace_max_records", 500)
         set(value) = prefs.edit().putInt("debug_trace_max_records", value).apply()
 
+    // ── 终端与 Termux / 专用包集成配置 ──
+
+    var shellDefaultRuntime: String
+        get() = prefs.getString("shell_default_runtime", "local") ?: "local"
+        set(value) = prefs.edit().putString("shell_default_runtime", value).apply()
+
+    var termuxPackageName: String
+        get() = prefs.getString("termux_package_name", "com.termux") ?: "com.termux"
+        set(value) = prefs.edit().putString("termux_package_name", value).apply()
+
+    var termuxServiceClass: String
+        get() = prefs.getString("termux_service_class", "") ?: ""
+        set(value) = prefs.edit().putString("termux_service_class", value).apply()
+
+    var termuxRunCommandAction: String
+        get() = prefs.getString("termux_run_command_action", "com.termux.RUN_COMMAND") ?: "com.termux.RUN_COMMAND"
+        set(value) = prefs.edit().putString("termux_run_command_action", value).apply()
+
+    var termuxPermission: String
+        get() = prefs.getString("termux_permission", "com.termux.permission.RUN_COMMAND") ?: "com.termux.permission.RUN_COMMAND"
+        set(value) = prefs.edit().putString("termux_permission", value).apply()
+
+    var termuxWorkDir: String
+        get() = prefs.getString("termux_work_dir", "") ?: ""
+        set(value) = prefs.edit().putString("termux_work_dir", value).apply()
+
     fun saveFullConfig(configJson: String) {
         prefs.edit().putString("full_config", configJson).apply()
     }

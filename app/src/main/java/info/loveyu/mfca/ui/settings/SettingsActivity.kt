@@ -247,6 +247,9 @@ fun SettingsScreenContent(
                 PopupPermissionCard()
             }
             item {
+                TermuxSettingsCard()
+            }
+            item {
                 AutoStartCard(
                     autoStart = autoStart,
                     onAutoStartChange = { enabled ->

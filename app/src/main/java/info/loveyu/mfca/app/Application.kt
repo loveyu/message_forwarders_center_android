@@ -30,7 +30,10 @@ class Application : Application() {
             )
         }
         LogManager.init(this, preferences)
-        DebugApiManager.init(this)
+        // 仅主进程启动远程调试 API，避免 :cli / :popup 等独立子进程争抢调试端口
+        if (getProcessName() == packageName) {
+            DebugApiManager.init(this)
+        }
         ThemeModeManager.initialize(this)
         installCrashLogging()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

@@ -5,6 +5,14 @@ import type {
   M2mProvidersData,
   M2mProxiesData,
 } from "./m2mRuntimeTypes"
+import type {
+  ShellRuntimeType,
+  TerminalEnvData,
+  TerminalExecResultData,
+  TerminalOutputData,
+  TerminalSessionInfo,
+  TerminalSessionsListData,
+} from "./terminalTypes"
 import { debugRequest } from "./client"
 import type {
   AppCheckRunData,
@@ -550,4 +558,85 @@ export const debugApi = {
 
   getWifiStatus: (opt?: SignalOpt) =>
     debugRequest<WifiStatusData>("/api/debug/wifi/status", { signal: opt?.signal }),
+
+  getTerminalEnv: (opt?: SignalOpt) =>
+    debugRequest<TerminalEnvData>("/api/debug/terminal/env", { signal: opt?.signal }),
+
+  updateTerminalConfig: (params: {
+    defaultRuntime?: ShellRuntimeType
+    packageName?: string
+    serviceClass?: string
+    runCommandAction?: string
+    permission?: string
+    workDir?: string
+  }) =>
+    debugRequest<TerminalEnvData>("/api/debug/terminal/config", {
+      method: "POST",
+      body: params,
+    }),
+
+  listTerminalSessions: (opt?: SignalOpt) =>
+    debugRequest<TerminalSessionsListData>("/api/debug/terminal/sessions", { signal: opt?.signal }),
+
+  createTerminalSession: (params?: {
+    title?: string
+    cwd?: string
+    rows?: number
+    cols?: number
+  }) =>
+    debugRequest<TerminalSessionInfo>("/api/debug/terminal/sessions", {
+      method: "POST",
+      body: params ?? {},
+    }),
+
+  readTerminalOutput: (
+    params: { id: string; cursor: number; waitMs?: number },
+    opt?: SignalOpt,
+  ) =>
+    debugRequest<TerminalOutputData>("/api/debug/terminal/sessions/output", {
+      query: params,
+      signal: opt?.signal,
+      timeoutMs: Math.max((params.waitMs ?? 0) + 10_000, 15_000),
+    }),
+
+  writeTerminalInput: (params: { id: string; data?: string; dataBase64?: string }) =>
+    debugRequest<{ id: string; written: number }>("/api/debug/terminal/sessions/input", {
+      method: "POST",
+      body: params,
+    }),
+
+  resizeTerminalSession: (params: { id: string; rows: number; cols: number }) =>
+    debugRequest<TerminalSessionInfo>("/api/debug/terminal/sessions/resize", {
+      method: "POST",
+      body: params,
+    }),
+
+  closeTerminalSession: (id: string) =>
+    debugRequest<{ id: string; closed: boolean }>("/api/debug/terminal/sessions/close", {
+      method: "POST",
+      body: { id },
+    }),
+
+  execTerminalCommand: (params: {
+    command: string
+    runtime?: ShellRuntimeType
+    args?: string[]
+    stdin?: string
+    env?: Record<string, string>
+    workingDir?: string
+    timeoutMs?: number
+    background?: boolean
+  }) =>
+    debugRequest<TerminalExecResultData>("/api/debug/terminal/exec", {
+      method: "POST",
+      body: params,
+      timeoutMs: Math.max((params.timeoutMs ?? 15_000) + 5_000, 20_000),
+    }),
+
+  installCliPlugin: (params: { source: string; proxy?: string }) =>
+    debugRequest<TerminalEnvData>("/api/debug/terminal/cli-plugin/install", {
+      method: "POST",
+      body: params,
+      timeoutMs: 120_000,
+    }),
 }

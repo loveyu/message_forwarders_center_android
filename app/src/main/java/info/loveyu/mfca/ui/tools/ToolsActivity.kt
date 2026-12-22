@@ -5,6 +5,7 @@ package info.loveyu.mfca.ui.tools
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Http
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.tools.BluetoothScanTool
 import info.loveyu.mfca.ui.main.ConfigPermissionHelper
+import info.loveyu.mfca.ui.terminal.TerminalActivity
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,6 +96,7 @@ private enum class ToolRoute(
     val description: String,
     val icon: ImageVector,
 ) {
+    TERMINAL("本地终端", "交互式 Shell（PTY + xterm）及 Termux 专用包命令调用", Icons.Default.Build),
     WIFI("Wi-Fi 扫描", "扫描周边热点，支持按 SSID / 路由器聚合、频段与信道查看", Icons.Default.Wifi),
     BLUETOOTH("蓝牙扫描", "查看已连接/已配对设备，异步扫描 BLE 与经典蓝牙", Icons.Default.Bluetooth),
     CELL("基站扫描", "主动刷新主服务小区与可见物理邻区（NR / LTE / WCDMA / GSM）", Icons.Default.CellTower),
@@ -128,7 +132,18 @@ private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
     BackHandler(enabled = activeRoute != null) { backToList() }
 
     when (activeRoute) {
-        null -> ToolsListScreen(onBack = onFinish, onOpen = { activeRoute = it })
+        null ->
+            ToolsListScreen(
+                onBack = onFinish,
+                onOpen = { route ->
+                    if (route == ToolRoute.TERMINAL) {
+                        activity.startActivity(Intent(activity, TerminalActivity::class.java))
+                    } else {
+                        activeRoute = route
+                    }
+                },
+            )
+        ToolRoute.TERMINAL -> Unit
         ToolRoute.WIFI ->
             WifiToolScreen(
                 permissionRefreshTick = permissionRefreshTick,

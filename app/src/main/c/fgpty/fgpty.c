@@ -1,0 +1,348 @@
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <jni.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+static char **copy_string_array(JNIEnv *env, jobjectArray array, jsize *out_len) {
+    if (array == NULL) {
+        if (out_len != NULL) *out_len = 0;
+        char **res = (char **)calloc(1, sizeof(char *));
+        return res;
+    }
+    jsize len = (*env)->GetArrayLength(env, array);
+    if (out_len != NULL) *out_len = len;
+    char **res = (char **)calloc((size_t)len + 1, sizeof(char *));
+    if (res == NULL) return NULL;
+    for (jsize i = 0; i < len; i++) {
+        jstring jstr = (jstring)(*env)->GetObjectArrayElement(env, array, i);
+        if (jstr == NULL) {
+            res[i] = strdup("");
+        } else {
+            const char *utf = (*env)->GetStringUTFChars(env, jstr, NULL);
+            res[i] = utf != NULL ? strdup(utf) : strdup("");
+            if (utf != NULL) (*env)->ReleaseStringUTFChars(env, jstr, utf);
+            (*env)->DeleteLocalRef(env, jstr);
+        }
+        if (res[i] == NULL) {
+            for (jsize j = 0; j < i; j++) free(res[j]);
+            free(res);
+            return NULL;
+        }
+    }
+    res[len] = NULL;
+    return res;
+}
+
+static void free_string_array(char **arr) {
+    if (arr == NULL) return;
+    for (size_t i = 0; arr[i] != NULL; i++) {
+        free(arr[i]);
+    }
+    free(arr);
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeCreateSubprocess(
+    JNIEnv *env,
+    jclass clazz,
+    jstring jcmd,
+    jobjectArray jargs,
+    jobjectArray jenvp,
+    jstring jcwd,
+    jint rows,
+    jint cols,
+    jintArray jpidOut
+) {
+    (void)clazz;
+    if (jcmd == NULL || jpidOut == NULL || (*env)->GetArrayLength(env, jpidOut) < 1) {
+        return -EINVAL;
+    }
+
+    const char *cmd_utf = (*env)->GetStringUTFChars(env, jcmd, NULL);
+    if (cmd_utf == NULL) return -ENOMEM;
+    char *cmd = strdup(cmd_utf);
+    (*env)->ReleaseStringUTFChars(env, jcmd, cmd_utf);
+    if (cmd == NULL) return -ENOMEM;
+
+    char *cwd = NULL;
+    if (jcwd != NULL) {
+        const char *cwd_utf = (*env)->GetStringUTFChars(env, jcwd, NULL);
+        if (cwd_utf != NULL) {
+            cwd = strdup(cwd_utf);
+            (*env)->ReleaseStringUTFChars(env, jcwd, cwd_utf);
+        }
+    }
+
+    char **argv = copy_string_array(env, jargs, NULL);
+    char **envp = copy_string_array(env, jenvp, NULL);
+    if (argv == NULL || envp == NULL) {
+        free(cmd);
+        free(cwd);
+        free_string_array(argv);
+        free_string_array(envp);
+        return -ENOMEM;
+    }
+
+    int ptm = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (ptm < 0) {
+        int err = errno;
+        free(cmd);
+        free(cwd);
+        free_string_array(argv);
+        free_string_array(envp);
+        return -err;
+    }
+
+    char slave_name[128];
+    if (grantpt(ptm) != 0 || unlockpt(ptm) != 0 || ptsname_r(ptm, slave_name, sizeof(slave_name)) != 0) {
+        int err = errno;
+        close(ptm);
+        free(cmd);
+        free(cwd);
+        free_string_array(argv);
+        free_string_array(envp);
+        return -err;
+    }
+
+    // 启用 UTF-8 IUTF8 标志，保证中文退格编辑正常
+    struct termios tios;
+    if (tcgetattr(ptm, &tios) == 0) {
+        tios.c_iflag |= IUTF8;
+        tcsetattr(ptm, TCSANOW, &tios);
+    }
+
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
+    ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    ioctl(ptm, TIOCSWINSZ, &ws);
+
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0 || max_fd > 4096) max_fd = 4096;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int err = errno;
+        close(ptm);
+        free(cmd);
+        free(cwd);
+        free_string_array(argv);
+        free_string_array(envp);
+        return -err;
+    }
+
+    if (pid == 0) {
+        // 子进程：仅执行 async-signal-safe 操作
+        sigset_t empty_mask;
+        sigemptyset(&empty_mask);
+        sigprocmask(SIG_SETMASK, &empty_mask, NULL);
+
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
+        signal(SIGALRM, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGTSTP, SIG_DFL);
+        signal(SIGTTIN, SIG_DFL);
+        signal(SIGTTOU, SIG_DFL);
+
+        close(ptm);
+        setsid();
+
+        int pts = open(slave_name, O_RDWR);
+        if (pts < 0) {
+            _exit(126);
+        }
+        ioctl(pts, TIOCSCTTY, 0);
+        ioctl(pts, TIOCSWINSZ, &ws);
+
+        dup2(pts, STDIN_FILENO);
+        dup2(pts, STDOUT_FILENO);
+        dup2(pts, STDERR_FILENO);
+
+        for (int fd = 3; fd < (int)max_fd; fd++) {
+            close(fd);
+        }
+
+        if (cwd != NULL && cwd[0] != '\0') {
+            if (chdir(cwd) != 0) {
+                // 目录不存在时继续在默认目录启动，不直接崩溃
+            }
+        }
+
+        execve(cmd, argv, envp);
+        _exit(127);
+    }
+
+    // 父进程清理拷贝的内存
+    free(cmd);
+    free(cwd);
+    free_string_array(argv);
+    free_string_array(envp);
+
+    jint jpid = (jint)pid;
+    (*env)->SetIntArrayRegion(env, jpidOut, 0, 1, &jpid);
+    return (jint)ptm;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeSetPtyWindowSize(
+    JNIEnv *env,
+    jclass clazz,
+    jint fd,
+    jint rows,
+    jint cols
+) {
+    (void)env;
+    (void)clazz;
+    if (fd < 0) return -EBADF;
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
+    ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    return ioctl(fd, TIOCSWINSZ, &ws) == 0 ? 0 : -errno;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeWaitFor(
+    JNIEnv *env,
+    jclass clazz,
+    jint pid
+) {
+    (void)env;
+    (void)clazz;
+    if (pid <= 0) return -1;
+    int status = 0;
+    pid_t r;
+    do {
+        r = waitpid((pid_t)pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeKillProcessGroup(
+    JNIEnv *env,
+    jclass clazz,
+    jint pid,
+    jint signalNum
+) {
+    (void)env;
+    (void)clazz;
+    if (pid <= 0) return -EINVAL;
+    int res = kill((pid_t)(-pid), signalNum);
+    if (res != 0 && errno == ESRCH) {
+        res = kill((pid_t)pid, signalNum);
+    }
+    return res == 0 ? 0 : -errno;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeRead(
+    JNIEnv *env,
+    jclass clazz,
+    jint fd,
+    jbyteArray buffer,
+    jint maxLen
+) {
+    (void)clazz;
+    if (fd < 0 || buffer == NULL || maxLen <= 0) return -EINVAL;
+    jsize bufLen = (*env)->GetArrayLength(env, buffer);
+    if (maxLen > bufLen) maxLen = bufLen;
+
+    uint8_t stackBuf[4096];
+    uint8_t *dst = stackBuf;
+    size_t toRead = (size_t)maxLen;
+    int heapAllocated = 0;
+    if (toRead > sizeof(stackBuf)) {
+        dst = (uint8_t *)malloc(toRead);
+        if (dst == NULL) return -ENOMEM;
+        heapAllocated = 1;
+    }
+
+    ssize_t n;
+    do {
+        n = read(fd, dst, toRead);
+    } while (n < 0 && errno == EINTR);
+
+    int ret;
+    if (n > 0) {
+        (*env)->SetByteArrayRegion(env, buffer, 0, (jsize)n, (const jbyte *)dst);
+        ret = (int)n;
+    } else if (n == 0) {
+        ret = 0;
+    } else {
+        ret = -errno;
+    }
+
+    if (heapAllocated) free(dst);
+    return ret;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeWrite(
+    JNIEnv *env,
+    jclass clazz,
+    jint fd,
+    jbyteArray data,
+    jint offset,
+    jint length
+) {
+    (void)clazz;
+    if (fd < 0 || data == NULL || offset < 0 || length < 0) return -EINVAL;
+    if (length == 0) return 0;
+    jsize arrLen = (*env)->GetArrayLength(env, data);
+    if (offset + length > arrLen) return -EINVAL;
+
+    jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
+    if (bytes == NULL) return -ENOMEM;
+
+    const uint8_t *ptr = (const uint8_t *)(bytes + offset);
+    size_t remaining = (size_t)length;
+    size_t written = 0;
+    int err = 0;
+
+    while (remaining > 0) {
+        ssize_t n = write(fd, ptr + written, remaining);
+        if (n > 0) {
+            written += (size_t)n;
+            remaining -= (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            err = n < 0 ? errno : EIO;
+            break;
+        }
+    }
+
+    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    return err == 0 ? (jint)written : -err;
+}
+
+JNIEXPORT void JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeClose(
+    JNIEnv *env,
+    jclass clazz,
+    jint fd
+) {
+    (void)env;
+    (void)clazz;
+    if (fd >= 0) {
+        close(fd);
+    }
+}
