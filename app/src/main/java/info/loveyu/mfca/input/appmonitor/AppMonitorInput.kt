@@ -11,6 +11,8 @@ import info.loveyu.mfca.config.models.AppMonitorTargetConfig
 import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.input.InputSource
 import info.loveyu.mfca.input.InputType
+import info.loveyu.mfca.input.notification.NotificationCaptureService
+import info.loveyu.mfca.tools.AppCheckNotificationHelper
 import info.loveyu.mfca.tools.AppCheckTargetResult
 import info.loveyu.mfca.tools.AppRuntimeCheckTool
 import info.loveyu.mfca.ui.popup.PopupManager
@@ -22,6 +24,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -70,6 +75,9 @@ internal class AppMonitorInput(
             AppMonitorRegistry.register(this)
 
             val enabledTargets = config.targets.filter { it.enabled }
+            if (enabledTargets.any { it.checkNotification && it.packageName.isNotBlank() }) {
+                NotificationCaptureService.requestRebindIfNeeded(context)
+            }
             enabledTargets.forEachIndexed { idx, target ->
                 val intervalMs = target.effectiveCheckIntervalMs(config.checkIntervalMs)
                 // 多个目标轻微错峰 300ms，避免启动瞬间集中 IO/TCP 探活
@@ -104,11 +112,26 @@ internal class AppMonitorInput(
             popupExecutor?.shutdownNow()
             popupExecutor = null
             popupInFlight.clear()
+            config.targets.forEach { target ->
+                AppCheckNotificationHelper.cancel(context, monitorNotifKey(target.id))
+            }
             LogManager.logDebug(TAG, "[$inputName] AppMonitorInput stopped")
         }
     }
 
     override fun isRunning(): Boolean = running
+
+    override fun getError(): String? {
+        val problems =
+            config.targets.mapNotNull { target ->
+                if (!target.enabled) return@mapNotNull null
+                val res = states[target.id]?.lastResult ?: return@mapNotNull null
+                if (res.status == "healthy") return@mapNotNull null
+                val prefix = if (res.invalidTarget) "[失效] " else ""
+                "$prefix${target.name}: ${res.summary}"
+            }
+        return problems.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    }
 
     override fun setOnMessageListener(listener: (InputMessage) -> Unit) {
         messageListener = listener
@@ -144,6 +167,7 @@ internal class AppMonitorInput(
         states.compute(target.id) { _, prev ->
             (prev ?: AppMonitorTargetState()).copy(snoozedUntilMs = 0L)
         }
+        AppMonitorRegistry.notifyStateChanged()
         LogManager.logInfo(TAG, "[$inputName/${target.id}] 已解除暂缓静音")
         return true
     }
@@ -164,6 +188,8 @@ internal class AppMonitorInput(
                     put("enabled", target.enabled)
                     put("checkIntervalSec", target.effectiveCheckIntervalMs(config.checkIntervalMs) / 1000L)
                     put("emitEvent", target.emitEvent.name.lowercase())
+                    put("failureThreshold", target.failureThreshold)
+                    put("notifyOnError", target.notifyOnError)
                     put("popupEnabled", popup?.enabled == true)
                     put("popupMode", popup?.mode?.name?.lowercase() ?: "disabled")
                     put("repeatIntervalSec", (popup?.repeatIntervalMs ?: 0L) / 1000L)
@@ -196,20 +222,67 @@ internal class AppMonitorInput(
         triggerPopupByPolicy: Boolean,
     ): AppCheckTargetResult {
         val result = probeTarget(target)
+        // 停服/热重载期间在途探针返回时立即丢弃，防止复活已清理的状态与状态栏通知
+        if (!running) return result
         val nowMs = result.checkedAtMs
         var prevStatus: String? = null
         var decidedPopup: AppMonitorPopupKind? = null
+        var shouldPostStatusNotif = false
+        var shouldRecoverStatusNotif = false
 
         states.compute(target.id) { _, existing ->
             val prev = existing ?: AppMonitorTargetState()
             prevStatus = prev.lastStatus
+            val reachedThreshold =
+                AppMonitorPolicy.hasReachedFailureThreshold(prev, result, target.failureThreshold)
             decidedPopup =
                 if (triggerPopupByPolicy) {
-                    AppMonitorPolicy.evaluatePopupDecision(target.popup, prev, result, nowMs)
+                    AppMonitorPolicy.evaluatePopupDecision(
+                        popup = target.popup,
+                        state = prev,
+                        result = result,
+                        nowMs = nowMs,
+                        failureThreshold = target.failureThreshold,
+                    )
                 } else {
                     null
                 }
-            AppMonitorPolicy.nextState(prev, result, decidedPopup, nowMs)
+
+            var nextAlertSig = prev.notifiedAlertSignature
+            if (target.notifyOnError) {
+                if (result.status == "healthy") {
+                    if (prev.notifiedAlertSignature != null) {
+                        shouldRecoverStatusNotif = true
+                    }
+                    nextAlertSig = null
+                } else if (reachedThreshold && AppCheckNotificationHelper.shouldNotifyAlert(prev.notifiedAlertSignature, result)) {
+                    shouldPostStatusNotif = true
+                    nextAlertSig = AppCheckNotificationHelper.buildAlertSignature(result)
+                }
+            }
+            AppMonitorPolicy.nextState(prev, result, decidedPopup, nowMs, nextAlertSig)
+        }
+
+        if (!running) return result
+        AppMonitorRegistry.notifyStateChanged()
+
+        val notifKey = monitorNotifKey(target.id)
+        if (shouldPostStatusNotif) {
+            AppCheckNotificationHelper.showAlert(
+                context = context,
+                notifKey = notifKey,
+                result = result,
+                isLocalTarget = false,
+                monitorInputName = inputName,
+            )
+        } else if (shouldRecoverStatusNotif) {
+            AppCheckNotificationHelper.showRecoveredOrCancel(
+                context = context,
+                notifKey = notifKey,
+                targetName = target.name,
+                summary = result.summary,
+                notifyOnRecover = target.popup?.notifyOnRecover == true,
+            )
         }
 
         val kind = decidedPopup
@@ -224,6 +297,8 @@ internal class AppMonitorInput(
         return result
     }
 
+    private fun monitorNotifKey(targetId: String): String = "monitor:$inputName:$targetId"
+
     private fun probeTarget(target: AppMonitorTargetConfig): AppCheckTargetResult {
         val run = AppRuntimeCheckTool.runChecks(context, customTargets = listOf(target.toAppCheckTarget()))
         return run.results.first()
@@ -237,12 +312,15 @@ internal class AppMonitorInput(
         recordPopupState: Boolean,
     ) {
         val exec = popupExecutor ?: return
-        val guard = popupInFlight.computeIfAbsent(target.id) { AtomicBoolean(false) }
-        if (!guard.compareAndSet(false, true)) {
+        // 手动测试弹窗（recordPopupState=false）不与定时弹窗的 inFlight 锁互斥，避免锁屏/挂起态阻塞手动测试
+        val guard = if (recordPopupState) popupInFlight.computeIfAbsent(target.id) { AtomicBoolean(false) } else null
+        if (guard != null && !guard.compareAndSet(false, true)) {
             LogManager.logDebug(TAG, "[$inputName/${target.id}] 已有弹窗等待交互中，跳过重复弹出")
             return
         }
         val req = AppMonitorPolicy.buildPopupRequest(inputName, target, popup, result, kind)
+        // 已启用统一状态栏告警（notifyOnError）且处于定时告警时关闭 PopupManager 重复兜底通知，防 MIUI 双通知
+        val allowPopupFallback = !recordPopupState || !target.notifyOnError
         try {
             exec.execute {
                 try {
@@ -250,16 +328,16 @@ internal class AppMonitorInput(
                         TAG,
                         "[$inputName/${target.id}] 触发弹窗 kind=${kind.wireValue} status=${result.status} summary=${result.summary}",
                     )
-                    val popupResult = PopupManager.show(context, req)
+                    val popupResult = PopupManager.show(context, req, allowFallbackNotification = allowPopupFallback)
                     handlePopupAction(target, popup, popupResult.actionId, recordPopupState)
                 } catch (e: Exception) {
                     LogManager.logWarn(TAG, "[$inputName/${target.id}] 弹窗执行失败: ${e.message}")
                 } finally {
-                    guard.set(false)
+                    guard?.set(false)
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            guard.set(false)
+            guard?.set(false)
         }
     }
 
@@ -360,14 +438,24 @@ internal class AppMonitorInput(
 /** 当前运行中的 `AppMonitorInput` 全局轻量注册表，供工具页与 Debug API 查询与触发手动测试。 */
 internal object AppMonitorRegistry {
     private val active = CopyOnWriteArrayList<AppMonitorInput>()
+    private val _stateVersion = MutableStateFlow(0L)
+
+    /** 监控目标状态变更版本号，供首页告警条与组件页实时刷新。 */
+    val stateVersion: StateFlow<Long> = _stateVersion.asStateFlow()
+
+    fun notifyStateChanged() {
+        _stateVersion.value = _stateVersion.value + 1L
+    }
 
     fun register(input: AppMonitorInput) {
         active.removeAll { it.inputName == input.inputName }
         active.add(input)
+        notifyStateChanged()
     }
 
     fun unregister(input: AppMonitorInput) {
         active.remove(input)
+        notifyStateChanged()
     }
 
     fun listInputs(): List<AppMonitorInput> = active.toList()

@@ -8,12 +8,17 @@ import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.models.LinkInputConfig
 import info.loveyu.mfca.config.models.NotificationInputConfig
 import info.loveyu.mfca.config.models.SystemInputConfig
+import info.loveyu.mfca.config.models.SyncthingConfig
 import info.loveyu.mfca.config.models.Udp2RawInputConfig
 import info.loveyu.mfca.input.http.HttpInput
 import info.loveyu.mfca.input.http.HttpVirtualInput
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.input.notification.NotificationCaptureService
 import info.loveyu.mfca.link.LinkManager
+import info.loveyu.mfca.syncthing.SyncthingControlMode
+import info.loveyu.mfca.syncthing.SyncthingPluginManager
+import info.loveyu.mfca.tools.AppRuntimeCheckTool
+import info.loveyu.mfca.tools.LocalAppCheckScheduler
 import info.loveyu.mfca.util.network.NetworkChecker
 
 internal fun buildHttpInputStatus(
@@ -298,5 +303,86 @@ internal fun buildAppMonitorInputStatus(
         notEnabledReason = notEnabledReason,
         details = details,
         error = input?.getError(),
+    )
+}
+
+/** 构建本地程序运行状态检查清单组件状态（清单为空时返回 null，不产生额外噪声）。 */
+internal fun buildLocalAppCheckStatus(context: Context): ComponentStatus? {
+    val allTargets = AppRuntimeCheckTool.listTargets(context)
+    if (allTargets.isEmpty()) return null
+    val enabledTargets = allTargets.filter { it.enabled }
+    val problems = LocalAppCheckScheduler.getCurrentProblemResults()
+    val errorSummary =
+        problems
+            .map { r ->
+                val prefix = if (r.invalidTarget) "[失效] " else ""
+                "$prefix${r.target.name}: ${r.summary}"
+            }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("; ")
+    val details =
+        buildString {
+            append("Type: localAppCheck")
+            append("\nTargets: ${enabledTargets.size}/${allTargets.size} (${allTargets.joinToString(", ") { it.name }})")
+            append("\nInterval: ${LocalAppCheckScheduler.CHECK_INTERVAL_MS / 1000L}s")
+            if (LocalAppCheckScheduler.lastCheckedAtMs() == 0L && enabledTargets.isNotEmpty()) {
+                append("\nStatus: 待首次巡检")
+            }
+            if (problems.isNotEmpty()) {
+                append("\nProblems: ${problems.size}")
+            }
+        }
+    return ComponentStatus(
+        id = "local_app_check",
+        name = "程序状态检查",
+        type = ComponentType.SYSTEM_INPUT,
+        isEnabled = enabledTargets.isNotEmpty(),
+        isRunning = enabledTargets.isNotEmpty() && LocalAppCheckScheduler.isRunning(),
+        notEnabledReason = if (enabledTargets.isEmpty()) "所有检查项已禁用" else null,
+        details = details,
+        error = errorSummary,
+    )
+}
+
+/** 构建内置 Syncthing 核心插件组件状态（零阻塞轻量快照，尊重条件停服与手动模式）。 */
+internal fun buildSyncthingComponentStatus(
+    context: Context,
+    config: SyncthingConfig,
+): ComponentStatus {
+    val summary = SyncthingPluginManager.getLightweightPluginSummary(context)
+    val networkEnable = NetworkChecker.getEnableReason(context, config.whenCondition, config.denyCondition)
+    val isEnabled =
+        when (summary.controlMode) {
+            SyncthingControlMode.FORCE_STOP -> false
+            SyncthingControlMode.FORCE_START -> true
+            SyncthingControlMode.AUTO -> networkEnable.enabled
+        }
+    val notEnabledReason =
+        when {
+            summary.controlMode == SyncthingControlMode.FORCE_STOP -> "已手动强制关闭"
+            summary.controlMode == SyncthingControlMode.AUTO && !networkEnable.enabled -> networkEnable.reason
+            !summary.installed -> "核心插件未安装"
+            !summary.running -> "服务未运行"
+            else -> null
+        }
+    val details =
+        buildString {
+            append("Type: syncthing")
+            append("\nMode: ${summary.controlMode.key}")
+            append("\nGUI Port: ${summary.guiPort}")
+            summary.version?.takeIf { it.isNotBlank() }?.let { append("\nVersion: $it") }
+            if (config.whenCondition != null || config.denyCondition != null) {
+                append("\n\n${NetworkChecker.getMatchedConditions(context, config.whenCondition, config.denyCondition)}")
+            }
+        }
+    return ComponentStatus(
+        id = "syncthing_core",
+        name = "Syncthing",
+        type = ComponentType.PLUGIN,
+        isEnabled = isEnabled,
+        isRunning = summary.running,
+        notEnabledReason = notEnabledReason,
+        details = details,
+        error = summary.error?.takeIf { it.isNotBlank() },
     )
 }

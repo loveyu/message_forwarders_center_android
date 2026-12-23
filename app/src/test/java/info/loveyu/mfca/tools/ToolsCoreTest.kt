@@ -333,4 +333,156 @@ class ToolsCoreTest {
         assertNull(latency)
         assertTrue(err.orEmpty().contains("总超时预算"))
     }
+
+    @Test
+    fun fileProbeFallsBackToYesterdayFileAcrossMidnightWithinMaxAge() {
+        val dir = Files.createTempDirectory("app-check-midnight").toFile()
+        try {
+            // 构造凌晨 00:05 的时间点，仅有前一天 23:55 更新过的文件
+            val sdf = SimpleDateFormat("yyyyMMdd HH:mm:ss", Locale.US)
+            val nowMs = sdf.parse("20261224 00:05:00")!!.time
+            val yesterdayFile = File(dir, "20261223.gpx").apply {
+                writeText("<gpx/>")
+                setLastModified(nowMs - 10 * 60_000L)
+            }
+            val template = "${dir.absolutePath}/{yyyyMMdd}.gpx"
+
+            val outcome =
+                AppCheckProbes.probeFile(
+                    template = template,
+                    maxFileAgeSeconds = 3600L,
+                    nowMs = nowMs,
+                    storagePermissionGranted = true,
+                )
+            assertEquals(yesterdayFile.absolutePath, outcome.resolvedPath)
+            assertEquals(true, outcome.exists)
+            assertEquals(true, outcome.fresh)
+
+            // 超过 maxFileAgeSeconds 后不再采信前一天过期文件，应正常报告当日文件不存在
+            yesterdayFile.setLastModified(nowMs - 7200 * 1000L)
+            val expiredOutcome =
+                AppCheckProbes.probeFile(
+                    template = template,
+                    maxFileAgeSeconds = 3600L,
+                    nowMs = nowMs,
+                    storagePermissionGranted = true,
+                )
+            assertEquals(File(dir, "20261224.gpx").absolutePath, expiredOutcome.resolvedPath)
+            assertEquals(false, expiredOutcome.exists)
+            assertEquals(false, expiredOutcome.fresh)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun evaluateSeparatesInvalidTargetAndProbeIssuesFromStopped() {
+        val uninstalled =
+            AppCheckProbes.evaluate(
+                hasPackage = true,
+                installed = false,
+                appEnabled = false,
+                forceStopped = false,
+                checkNotification = true,
+                notifConnected = true,
+                ongoingCount = 0,
+                fileConfigured = false,
+                fileExists = null,
+                fileFresh = null,
+                tcpConfigured = false,
+                tcpReachable = null,
+            )
+        assertEquals("stopped", uninstalled.status)
+        assertTrue(uninstalled.invalidTarget)
+        assertNull(uninstalled.probeWarning)
+
+        // 通知监听未连接属于自身探针问题，不应把目标误判为 stopped
+        val listenerDisconnected =
+            AppCheckProbes.evaluate(
+                hasPackage = true,
+                installed = true,
+                appEnabled = true,
+                forceStopped = false,
+                checkNotification = true,
+                notifConnected = false,
+                ongoingCount = 0,
+                fileConfigured = false,
+                fileExists = null,
+                fileFresh = null,
+                tcpConfigured = false,
+                tcpReachable = null,
+            )
+        assertEquals("warning", listenerDisconnected.status)
+        assertFalse(listenerDisconnected.invalidTarget)
+        assertEquals("通知监听未连接", listenerDisconnected.probeWarning)
+
+        // 缺少所有文件权限时显式记录探针提示
+        val storageMissing =
+            AppCheckProbes.evaluate(
+                hasPackage = true,
+                installed = true,
+                appEnabled = true,
+                forceStopped = false,
+                checkNotification = false,
+                notifConnected = true,
+                ongoingCount = 0,
+                fileConfigured = true,
+                fileExists = null,
+                fileFresh = null,
+                fileStorageMissing = true,
+                tcpConfigured = false,
+                tcpReachable = null,
+            )
+        assertEquals("warning", storageMissing.status)
+        assertEquals("缺少所有文件访问权限", storageMissing.probeWarning)
+    }
+
+    @Test
+    fun localAppCheckSchedulerNotifiesInvalidOnceAndDebouncesRuntimeErrors() {
+        val invalidTarget = AppCheckTarget("st", "Syncthing-Fork", "com.example.st")
+        val invalidResult =
+            AppCheckTargetResult(
+                invalidTarget, "stopped", "应用未安装", false, null, false, false, 0, 0, emptyList(),
+                null, null, null, null, null, null, null, null, null, 1_000L, invalidTarget = true,
+            )
+        // 失效项首次检出立即通知，状态不变时不重复刷屏
+        val (s1, d1) = LocalAppCheckScheduler.evaluateTransition(LocalTargetAlertState(), invalidResult, immediateAlert = false)
+        assertEquals(LocalNotificationDirective.ALERT, d1)
+        val (s2, d2) = LocalAppCheckScheduler.evaluateTransition(s1, invalidResult, immediateAlert = false)
+        assertEquals(LocalNotificationDirective.NONE, d2)
+        assertEquals(2, s2.consecutiveAbnormalCount)
+
+        // 一般运行异常（文件超时）按阈值防抖：第 1 次不通知，第 2 次触发，恢复时触发 RECOVER
+        val gpsTarget = AppCheckTarget("gps", "GPSLogger", "com.mendhak.gpslogger", checkNotification = false)
+        val timeoutResult =
+            AppCheckTargetResult(
+                gpsTarget, "stopped", "文件更新超时", true, "137", true, false, 0, 0, emptyList(),
+                "/sdcard/20261223.gpx", true, 100L, 1L, 4000L, false, null, null, null, 2_000L,
+            )
+        val healthyResult = timeoutResult.copy(status = "healthy", summary = "文件活跃", fileFresh = true)
+
+        val (g1, gd1) = LocalAppCheckScheduler.evaluateTransition(LocalTargetAlertState(), timeoutResult, immediateAlert = false, failureThreshold = 2)
+        assertEquals(LocalNotificationDirective.NONE, gd1)
+        val (g2, gd2) = LocalAppCheckScheduler.evaluateTransition(g1, timeoutResult, immediateAlert = false, failureThreshold = 2)
+        assertEquals(LocalNotificationDirective.ALERT, gd2)
+        val (g3, gd3) = LocalAppCheckScheduler.evaluateTransition(g2, healthyResult, immediateAlert = false, failureThreshold = 2)
+        assertEquals(LocalNotificationDirective.RECOVER, gd3)
+        assertNull(g3.notifiedSignature)
+
+        // 停服或代次切换后拒绝回写状态与复活通知
+        assertTrue(LocalAppCheckScheduler.isGenerationActive(isRunningFlag = true, currentGen = 3L, expectedGen = 3L))
+        assertFalse(LocalAppCheckScheduler.isGenerationActive(isRunningFlag = false, currentGen = 3L, expectedGen = 3L))
+        assertFalse(LocalAppCheckScheduler.isGenerationActive(isRunningFlag = true, currentGen = 4L, expectedGen = 3L))
+    }
+
+    @Test
+    fun notificationIdsStayIsolatedWithinDedicatedRanges() {
+        val keys = listOf("a", "b", "app_monitor:in:gps", "polygenelubricants")
+        keys.forEach { key ->
+            val fallbackId = info.loveyu.mfca.ui.popup.PopupManager.fallbackNotifId(key)
+            val directId = info.loveyu.mfca.ui.popup.PopupManager.directNotifId(key)
+            assertTrue(fallbackId in 5000..5899)
+            assertTrue(directId in 5900..6799)
+        }
+    }
 }

@@ -250,4 +250,37 @@ class AppMonitorPolicyTest {
         assertTrue(AppMonitorPolicy.shouldEmitEvent(AppMonitorEmitEvent.ALWAYS, "healthy", "healthy"))
         assertFalse(AppMonitorPolicy.shouldEmitEvent(AppMonitorEmitEvent.NEVER, "healthy", "stopped"))
     }
+
+    @Test
+    fun `failureThreshold debounces transient warnings and hides openApp action for invalid targets`() {
+        val popup = AppMonitorPopupConfig(enabled = true, mode = AppMonitorPopupMode.ON_ERROR)
+        val target =
+            AppMonitorTargetConfig(
+                id = "gps",
+                name = "GPSLogger",
+                packageName = "com.mendhak.gpslogger",
+                failureThreshold = 2,
+                popup = popup,
+            )
+        val transientErr = fakeResult(target, "stopped", "文件更新超时", nowMs = 100_000L)
+        var state = AppMonitorTargetState()
+
+        // 第 1 次瞬时异常未达阈值 -> 不弹
+        val d1 = AppMonitorPolicy.evaluatePopupDecision(popup, state, transientErr, 100_000L, failureThreshold = 2)
+        assertNull(d1)
+        state = AppMonitorPolicy.nextState(state, transientErr, d1, 100_000L)
+
+        // 第 2 次连续异常达到阈值 -> 弹 WARNING
+        val d2 = AppMonitorPolicy.evaluatePopupDecision(popup, state, transientErr, 200_000L, failureThreshold = 2)
+        assertEquals(AppMonitorPopupKind.WARNING, d2)
+
+        // 未安装（invalidTarget=true）立即触发且不生成「打开应用」按钮
+        val invalidRes = transientErr.copy(installed = false, appEnabled = false, summary = "应用未安装", invalidTarget = true)
+        assertEquals(
+            AppMonitorPopupKind.WARNING,
+            AppMonitorPolicy.evaluatePopupDecision(popup, AppMonitorTargetState(), invalidRes, 300_000L, failureThreshold = 3),
+        )
+        val req = AppMonitorPolicy.buildPopupRequest("app_monitor", target, popup, invalidRes, AppMonitorPopupKind.WARNING, 300_000L)
+        assertFalse(req.actions.any { it.id == AppMonitorPolicy.ACTION_OPEN_APP })
+    }
 }

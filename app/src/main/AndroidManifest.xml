@@ -346,6 +346,10 @@
             android:name=".shell.TermuxCommandResultReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".tools.AppCheckActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

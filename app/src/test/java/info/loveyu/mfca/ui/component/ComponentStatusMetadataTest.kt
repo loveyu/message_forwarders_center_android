@@ -76,6 +76,33 @@ class ComponentStatusMetadataTest {
         assertEquals(listOf("config", "Portal"), scriptSummary.badges)
         assertEquals("事件: wifi_connected", scriptSummary.primaryText)
         assertEquals("WiFi 组: office", scriptSummary.secondaryText)
+
+        val localCheck =
+            ComponentStatus(
+                id = "local_app_check",
+                name = "程序状态检查",
+                type = ComponentType.SYSTEM_INPUT,
+                isEnabled = true,
+                isRunning = true,
+                details = "Type: localAppCheck\nTargets: 2/2 (GPSLogger, Syncthing-Fork)\nInterval: 300s",
+            )
+        val localSummary = extractComponentSummary(localCheck)
+        assertEquals(listOf("localAppCheck"), localSummary.badges)
+        assertEquals("目标 2/2 (GPSLogger, Syncthing-Fork)", localSummary.primaryText)
+        assertEquals("巡检间隔 300s", localSummary.secondaryText)
+
+        val syncthing =
+            ComponentStatus(
+                id = "syncthing_core",
+                name = "Syncthing",
+                type = ComponentType.PLUGIN,
+                isEnabled = true,
+                isRunning = true,
+                details = "Type: syncthing\nMode: auto\nGUI Port: 18384\nVersion: v2.2.0",
+            )
+        val syncSummary = extractComponentSummary(syncthing)
+        assertEquals(listOf("auto", "v2.2.0"), syncSummary.badges)
+        assertEquals("GUI :18384", syncSummary.primaryText)
     }
 
     @Test

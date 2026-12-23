@@ -32,6 +32,8 @@ data class AppMonitorTargetConfig(
     val tcpHost: String = "",
     val tcpPort: Int = 0,
     val emitEvent: AppMonitorEmitEvent = AppMonitorEmitEvent.ON_CHANGE,
+    val failureThreshold: Int = 1,
+    val notifyOnError: Boolean = true,
     val popup: AppMonitorPopupConfig? = null,
 ) {
     /** 解析该目标实际生效的巡检周期（受最小值保护）。 */

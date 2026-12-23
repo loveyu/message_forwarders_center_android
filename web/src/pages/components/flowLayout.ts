@@ -75,6 +75,10 @@ export function buildFlowGraph({
   }
 
   for (const item of allItems) {
+    // 非消息转发链路组件（插件核心、脚本、本地检查清单）不占消息拓扑泳道
+    if (item.type === "PLUGIN" || item.type === "SCRIPT" || item.id === "local_app_check") {
+      continue
+    }
     const key = getComponentKey(item)
     if (item.type === "LINK") {
       const isIn = ingressLinkKeys.has(key)

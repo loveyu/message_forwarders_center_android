@@ -65,6 +65,7 @@ open class PopupActivity : ComponentActivity() {
             finish()
             return
         }
+        PopupManager.cancelFallbackNotification(this, request)
         currentRequest = request
         renderRequest(request)
 
@@ -87,6 +88,7 @@ open class PopupActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val request = parseRequest(intent) ?: return
+        PopupManager.cancelFallbackNotification(this, request)
         // 新请求覆盖前先结束旧请求的等待状态，避免旧 waitForResult 调用方干等到超时
         if (!resultSent) {
             currentRequest?.let { old ->

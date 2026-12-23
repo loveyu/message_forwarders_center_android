@@ -76,12 +76,16 @@ internal data class AppCheckTargetResult(
     val tcpLatencyMs: Long?,
     val tcpError: String?,
     val checkedAtMs: Long,
+    val invalidTarget: Boolean = false,
+    val probeWarning: String? = null,
 ) {
     fun toJson(): JSONObject =
         JSONObject().apply {
             put("target", target.toJson())
             put("status", status)
             put("summary", summary)
+            put("invalidTarget", invalidTarget)
+            put("probeWarning", probeWarning ?: JSONObject.NULL)
             put("installed", installed)
             put("versionName", versionName ?: JSONObject.NULL)
             put("appEnabled", appEnabled)
@@ -147,12 +151,14 @@ internal data class AppCheckRunResult(
     val notificationServiceConnected: Boolean,
     val results: List<AppCheckTargetResult>,
     val ongoingApps: List<OngoingAppItem>,
+    val storagePermissionGranted: Boolean = true,
 ) {
     fun toJson(): JSONObject =
         JSONObject().apply {
             put("checkedAtMs", checkedAtMs)
             put("notificationAccessEnabled", notificationAccessEnabled)
             put("notificationServiceConnected", notificationServiceConnected)
+            put("storagePermissionGranted", storagePermissionGranted)
             put("results", JSONArray().apply { results.forEach { put(it.toJson()) } })
             put("ongoingApps", JSONArray().apply { ongoingApps.forEach { put(it.toJson()) } })
         }
@@ -201,5 +207,38 @@ internal object AppCheckTargetStore {
             LogManager.logWarn(TAG, "保存程序检查清单失败: ${e.message}")
             throw IOException("保存程序检查清单失败: ${e.message}", e)
         }
+    }
+
+    /** 将本地检查清单转为可直接粘贴到主配置的 `inputs.appMonitor` YAML 片段。 */
+    fun buildAppMonitorYamlSnippet(targets: List<AppCheckTarget>): String =
+        buildString {
+            appendLine("inputs:")
+            appendLine("  appMonitor:")
+            appendLine("    - name: app_monitor")
+            appendLine("      checkInterval: 5m")
+            appendLine("      targets:")
+            targets.forEach { t ->
+                appendLine("        - id: ${yamlQuote(t.packageName.ifBlank { t.id })}")
+                appendLine("          name: ${yamlQuote(t.name)}")
+                if (t.packageName.isNotBlank()) appendLine("          packageName: ${yamlQuote(t.packageName)}")
+                if (!t.enabled) appendLine("          enabled: false")
+                if (!t.checkNotification) appendLine("          checkNotification: false")
+                if (t.filePathTemplate.isNotBlank()) {
+                    appendLine("          filePathTemplate: ${yamlQuote(t.filePathTemplate)}")
+                    if (t.maxFileAgeSeconds > 0L) appendLine("          maxFileAgeSeconds: ${t.maxFileAgeSeconds}")
+                }
+                if (t.tcpPort in 1..65535) {
+                    if (t.tcpHost.isNotBlank()) appendLine("          tcpHost: ${yamlQuote(t.tcpHost)}")
+                    appendLine("          tcpPort: ${t.tcpPort}")
+                }
+                appendLine("          emitEvent: onChange")
+                appendLine("          failureThreshold: 2")
+                appendLine("          notifyOnError: true")
+            }
+        }.trimEnd()
+
+    private fun yamlQuote(raw: String): String {
+        val escaped = raw.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "\"$escaped\""
     }
 }

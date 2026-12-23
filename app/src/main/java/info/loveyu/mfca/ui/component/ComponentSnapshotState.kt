@@ -10,8 +10,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import info.loveyu.mfca.input.appmonitor.AppMonitorRegistry
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.syncthing.SyncthingPluginManager
+import info.loveyu.mfca.tools.LocalAppCheckScheduler
 import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -44,20 +47,34 @@ fun rememberComponentSnapshotState(
     val networkStateVersion by LinkManager.networkStateVersion.collectAsState()
     val statsVersion by ForwardService.statsVersion.collectAsState()
     val loadedConfig by ForwardService.configFlow.collectAsState()
+    val localAppCheckVersion by LocalAppCheckScheduler.stateVersion.collectAsState()
+    val appMonitorVersion by AppMonitorRegistry.stateVersion.collectAsState()
+    val syncthingVersion by SyncthingPluginManager.stateVersion.collectAsState()
 
     var snapshot by remember { mutableStateOf(ComponentSnapshotData()) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
-    var lastImmediateKey by remember { mutableStateOf<Triple<Int, Any?, Int>?>(null) }
+    var lastImmediateKey by remember { mutableStateOf<List<Any?>?>(null) }
 
     LaunchedEffect(
         networkStateVersion,
         loadedConfig,
         statsVersion,
+        localAppCheckVersion,
+        appMonitorVersion,
+        syncthingVersion,
         manualRefreshTick,
         includeExtensions,
         loadNetworkSubtitle,
     ) {
-        val currentImmediateKey = Triple(networkStateVersion, loadedConfig, manualRefreshTick)
+        val currentImmediateKey =
+            listOf(
+                networkStateVersion,
+                loadedConfig,
+                localAppCheckVersion,
+                appMonitorVersion,
+                syncthingVersion,
+                manualRefreshTick,
+            )
         val isStatsOnlyUpdate = hasLoadedOnce && currentImmediateKey == lastImmediateKey
         if (isStatsOnlyUpdate) {
             delay(STATS_DEBOUNCE_MS)

@@ -1,5 +1,9 @@
 package info.loveyu.mfca.ui.tools
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -135,9 +139,27 @@ internal fun AppCheckToolScreen(onBack: () -> Unit) {
             loading = loading,
             modifier = Modifier.padding(innerPadding),
             onGrantNotificationAccess = { NotificationSettingsNavigator.openNotificationListenerSettings(context) },
+            onGrantStorageAccess = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val intent =
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }
+                    }
+                }
+            },
             onMonitorAction = ::runMonitorAction,
             onCopyTargetResult = { item ->
                 copySheet = "复制 ${item.target.name}" to ToolItemCopyFormatter.buildAppCheckResultCopies(item)
+            },
+            onToggleTargetEnabled = { target ->
+                runTargetWrite("切换状态失败") {
+                    AppRuntimeCheckTool.setTargetEnabled(context, target.id, enabled = !target.enabled)
+                }
             },
             onEditTarget = { target ->
                 editingTarget = target

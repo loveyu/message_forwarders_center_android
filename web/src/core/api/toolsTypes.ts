@@ -88,6 +88,8 @@ export interface AppCheckTargetResult {
   target: AppCheckTarget
   status: "healthy" | "warning" | "stopped" | string
   summary: string
+  invalidTarget?: boolean
+  probeWarning?: string | null
   installed: boolean
   versionName: string | null
   appEnabled: boolean
@@ -133,6 +135,7 @@ export interface AppCheckRunData {
   checkedAtMs: number
   notificationAccessEnabled: boolean
   notificationServiceConnected: boolean
+  storagePermissionGranted?: boolean
   results: AppCheckTargetResult[]
   ongoingApps: OngoingAppItem[]
 }
@@ -150,6 +153,8 @@ export interface AppMonitorTargetSnapshot {
   enabled: boolean
   checkIntervalSec: number
   emitEvent: string
+  failureThreshold?: number
+  notifyOnError?: boolean
   popupEnabled: boolean
   popupMode: string
   repeatIntervalSec: number

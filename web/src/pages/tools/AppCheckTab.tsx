@@ -215,6 +215,16 @@ export function AppCheckTab() {
         />
       )}
 
+      {runData &&
+        runData.storagePermissionGranted === false &&
+        runData.results.some((r) => Boolean(r.target.filePathTemplate)) && (
+          <Alert
+            type="warning"
+            showIcon
+            title="手机未授予「所有文件访问权限」，无法读取外部存储中的目标文件，请在手机系统设置中开启。"
+          />
+        )}
+
       {(monitorsQuery.data?.targets?.length ?? 0) > 0 && (
         <div className="flex flex-col gap-2">
           <Typography.Text strong className="text-xs">
@@ -241,6 +251,9 @@ export function AppCheckTab() {
         <AppCheckResultList
           results={runData.results}
           isMobile={isMobile}
+          onToggleEnabled={(target) =>
+            saveMutation.mutate({ ...target, enabled: !target.enabled })
+          }
           onEdit={openEditor}
           onDelete={(id) => deleteMutation.mutate(id)}
         />

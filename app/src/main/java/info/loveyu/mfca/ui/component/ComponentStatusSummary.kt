@@ -23,6 +23,8 @@ private val MULTI_WORD_KEYS =
         "Config URL",
         "Plugin URL",
         "Content URL",
+        "GUI Port",
+        "Default Interval",
     )
 
 /** 解析 details 首段中的基础键值对（单行 `Key: Value`），遇到空行即止。 */
@@ -94,12 +96,15 @@ fun extractComponentSummary(item: ComponentStatus): ComponentSummary {
             fields["Type"]?.takeIf { it.isNotBlank() }?.let(badges::add)
             primaryText =
                 when {
+                    !fields["Targets"].isNullOrBlank() -> "目标 ${fields["Targets"]}"
                     !fields["Collectors"].isNullOrBlank() -> fields["Collectors"]!!
                     !fields["Device"].isNullOrBlank() -> "设备 ${fields["Device"]}"
                     fields["Listener Connected"] != null ->
                         if (fields["Listener Connected"] == "true") "通知监听已连接" else "通知监听未连接"
                     else -> fields["Type"] ?: ""
                 }
+            fields["Interval"]?.takeIf { it.isNotBlank() }?.let { secondaryText = "巡检间隔 $it" }
+                ?: fields["Default Interval"]?.takeIf { it.isNotBlank() }?.let { secondaryText = "默认间隔 $it" }
         }
         ComponentType.UDP2RAW -> {
             badges.add("udp2raw")
@@ -150,14 +155,20 @@ fun extractComponentSummary(item: ComponentStatus): ComponentSummary {
             primaryText = fields["Pending"]?.let { "待处理 $it" } ?: fields["Size"] ?: ""
         }
         ComponentType.PLUGIN -> {
-            fields["Direction"]?.takeIf { it.isNotBlank() }?.let(badges::add)
-            fields["Capabilities"]?.takeIf { it.isNotBlank() }?.let(badges::add)
-            primaryText =
-                fields["Bound"]?.let { "绑定: $it" }
-                    ?: fields["Installed"]?.let { "二进制: $it" }
-                    ?: ""
-            fields["Calls"]?.takeIf { it.isNotBlank() && it != "0" }?.let {
-                secondaryText = "调用 $it"
+            if (fields["Type"] == "syncthing") {
+                fields["Mode"]?.takeIf { it.isNotBlank() }?.let(badges::add)
+                fields["Version"]?.takeIf { it.isNotBlank() }?.let(badges::add)
+                primaryText = fields["GUI Port"]?.let { "GUI :$it" } ?: "Syncthing 核心插件"
+            } else {
+                fields["Direction"]?.takeIf { it.isNotBlank() }?.let(badges::add)
+                fields["Capabilities"]?.takeIf { it.isNotBlank() }?.let(badges::add)
+                primaryText =
+                    fields["Bound"]?.let { "绑定: $it" }
+                        ?: fields["Installed"]?.let { "二进制: $it" }
+                        ?: ""
+                fields["Calls"]?.takeIf { it.isNotBlank() && it != "0" }?.let {
+                    secondaryText = "调用 $it"
+                }
             }
         }
         ComponentType.SCRIPT -> {

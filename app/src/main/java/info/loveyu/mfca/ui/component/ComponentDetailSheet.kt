@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,8 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.link.LinkManager
-import info.loveyu.mfca.ui.log.UnifiedLogActivity
-import info.loveyu.mfca.ui.log.UnifiedLogSource
 import info.loveyu.mfca.ui.theme.ErrorCardBgDark
 import info.loveyu.mfca.ui.theme.ErrorCardBgLight
 import info.loveyu.mfca.ui.theme.ErrorCardIconDark
@@ -163,24 +160,7 @@ fun ComponentDetailSheet(
                 RelatedComponentsSection(related, isDark, onSelectComponent)
             }
 
-            if (component.type == ComponentType.UDP2RAW) {
-                TextButton(
-                    onClick = {
-                        context.startActivity(
-                            UnifiedLogActivity.intent(
-                                context,
-                                UnifiedLogSource.UDP2RAW,
-                                udp2rawName = component.name,
-                            ),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("查看进程日志")
-                }
-            }
+            ComponentQuickActionsSection(component = component, onDismiss = onDismiss)
         }
     }
 }

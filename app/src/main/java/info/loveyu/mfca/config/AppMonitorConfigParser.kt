@@ -57,6 +57,8 @@ private fun parseAppMonitorTargets(raw: Any?): List<AppMonitorTargetConfig> {
             tcpHost = (map["tcpHost"] as? String)?.trim().orEmpty(),
             tcpPort = (map["tcpPort"] as? Number)?.toInt()?.coerceIn(0, 65535) ?: 0,
             emitEvent = parseEmitEvent(map["emitEvent"] as? String),
+            failureThreshold = (map["failureThreshold"] as? Number)?.toInt()?.coerceIn(1, 20) ?: 1,
+            notifyOnError = map["notifyOnError"] as? Boolean ?: true,
             popup = parseAppMonitorPopup(map["popup"]),
         )
     }

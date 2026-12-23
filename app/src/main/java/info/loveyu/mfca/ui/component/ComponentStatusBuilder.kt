@@ -57,6 +57,9 @@ fun getAllComponentStatuses(
         appConfig.inputs.appMonitor.forEach { monitorConfig ->
             statuses.add(buildAppMonitorInputStatus(context, monitorConfig))
         }
+        if (appConfig.syncthing.enabled) {
+            statuses.add(buildSyncthingComponentStatus(context, appConfig.syncthing))
+        }
         appConfig.rules.forEach { ruleConfig -> statuses.add(buildRuleStatus(context, ruleConfig)) }
         appConfig.outputs.http.forEach { httpOutputConfig ->
             statuses.add(buildHttpOutputStatus(context, httpOutputConfig))
@@ -68,6 +71,7 @@ fun getAllComponentStatuses(
             statuses.add(buildInternalOutputStatus(context, internalOutputConfig))
         }
     }
+    buildLocalAppCheckStatus(context)?.let(statuses::add)
     QueueManager.getAllQueues().forEach { (_, queue) -> statuses.add(buildQueueStatus(queue)) }
     if (includeExtensions) {
         statuses.addAll(buildPluginStatuses(context, forwardServiceCurrentConfig))

@@ -77,6 +77,20 @@ export const COMPONENT_TYPE_META: Record<string, ComponentTypeMeta> = {
     dotColor: "#eb2f96",
     order: 7,
   },
+  PLUGIN: {
+    label: "原生插件",
+    shortLabel: "Plugin",
+    color: "lime",
+    dotColor: "#a0d911",
+    order: 8,
+  },
+  SCRIPT: {
+    label: "脚本规则",
+    shortLabel: "Script",
+    color: "default",
+    dotColor: "#8c8c8c",
+    order: 9,
+  },
 }
 
 export function getComponentKey(item: Pick<ComponentItem, "type" | "id">): string {
@@ -133,7 +147,15 @@ export function parsePrimaryFields(details?: string): Record<string, string> {
         result[key] = value
         continue
       }
-      if (key === "Shared Server" || key === "Listen Host" || key === "Allow IPs" || key === "Deny IPs") {
+      if (
+        key === "Shared Server" ||
+        key === "Listen Host" ||
+        key === "Allow IPs" ||
+        key === "Deny IPs" ||
+        key === "GUI Port" ||
+        key === "Default Interval" ||
+        key === "Listener Connected"
+      ) {
         currentKey = key
         result[key] = value
         continue
@@ -214,6 +236,35 @@ export function extractComponentSummary(item: ComponentItem): ComponentSummary {
         secondaryText = `上游 ${connected}/${item.upstreamLinks.length} 已连`
       } else if (fields.File) {
         secondaryText = fields.File
+      }
+      break
+    }
+    case "SYSTEM_INPUT": {
+      if (fields.Type) badges.push(fields.Type)
+      if (fields.Targets) {
+        primaryText = `目标 ${fields.Targets}`
+      } else if (fields.Collectors) {
+        primaryText = fields.Collectors
+      } else if (fields.Device) {
+        primaryText = `设备 ${fields.Device}`
+      } else if (fields["Listener Connected"] != null) {
+        primaryText = fields["Listener Connected"] === "true" ? "通知监听已连接" : "通知监听未连接"
+      } else {
+        primaryText = fields.Type || ""
+      }
+      if (fields.Interval) secondaryText = `巡检间隔 ${fields.Interval}`
+      else if (fields["Default Interval"]) secondaryText = `默认间隔 ${fields["Default Interval"]}`
+      break
+    }
+    case "PLUGIN": {
+      if (fields.Type === "syncthing") {
+        if (fields.Mode) badges.push(fields.Mode)
+        if (fields.Version) badges.push(fields.Version)
+        primaryText = fields["GUI Port"] ? `GUI :${fields["GUI Port"]}` : "Syncthing 核心插件"
+      } else {
+        if (fields.Direction) badges.push(fields.Direction)
+        if (fields.Capabilities) badges.push(fields.Capabilities)
+        primaryText = fields.Bound ? `绑定: ${fields.Bound}` : fields.Installed || ""
       }
       break
     }

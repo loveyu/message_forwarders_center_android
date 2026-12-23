@@ -18,7 +18,7 @@ internal object LinkNotificationHelper {
             notifiedErrorLinks.add(linkId)
         }
 
-        val notificationId = LINK_ERROR_NOTIFICATION_BASE + Math.abs(linkId.hashCode() % 1000)
+        val notificationId = LINK_ERROR_NOTIFICATION_BASE + ((linkId.hashCode() and 0x7fffffff) % 1000)
         val contentIntent = PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -34,7 +34,7 @@ internal object LinkNotificationHelper {
             .build()
 
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify("link_error_$linkId", notificationId, notification)
+        runCatching { nm.notify("link_error_$linkId", notificationId, notification) }
         LogManager.logDebug("LINK", "Posted error notification for $linkId")
     }
 
@@ -44,7 +44,7 @@ internal object LinkNotificationHelper {
             notifiedErrorLinks.remove(linkId)
         }
 
-        val notificationId = LINK_ERROR_NOTIFICATION_BASE + Math.abs(linkId.hashCode() % 1000)
+        val notificationId = LINK_ERROR_NOTIFICATION_BASE + ((linkId.hashCode() and 0x7fffffff) % 1000)
         val contentIntent = PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -61,7 +61,7 @@ internal object LinkNotificationHelper {
             .build()
 
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify("link_error_$linkId", notificationId, notification)
+        runCatching { nm.notify("link_error_$linkId", notificationId, notification) }
         LogManager.logDebug("LINK", "Posted recovered notification for $linkId")
     }
 
@@ -69,8 +69,8 @@ internal object LinkNotificationHelper {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         synchronized(notifiedErrorLinks) {
             notifiedErrorLinks.forEach { linkId ->
-                val notificationId = LINK_ERROR_NOTIFICATION_BASE + Math.abs(linkId.hashCode() % 1000)
-                nm.cancel("link_error_$linkId", notificationId)
+                val notificationId = LINK_ERROR_NOTIFICATION_BASE + ((linkId.hashCode() and 0x7fffffff) % 1000)
+                runCatching { nm.cancel("link_error_$linkId", notificationId) }
             }
             notifiedErrorLinks.clear()
         }

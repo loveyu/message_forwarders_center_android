@@ -1,6 +1,7 @@
 import { useMemo } from "react"
-import { Alert, Badge, Card, Descriptions, Space, Tag, Typography } from "antd"
-import { LinkOutlined, RightOutlined } from "@ant-design/icons"
+import { useNavigate } from "react-router"
+import { Alert, Badge, Button, Card, Descriptions, Space, Tag, Typography } from "antd"
+import { ExportOutlined, LinkOutlined, RightOutlined } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
 import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
@@ -39,6 +40,31 @@ export function ComponentDetailDrawer({
   onClose,
 }: ComponentDetailDrawerProps) {
   const isMobile = useIsMobile()
+  const navigate = useNavigate()
+
+  const quickNavTarget = useMemo(() => {
+    if (!item) return null
+    const details = item.details ?? ""
+    if (item.id === "local_app_check" || details.startsWith("Type: appMonitor")) {
+      return { label: "打开程序状态检查管理", to: "/tools?tab=app-check" }
+    }
+    if (item.id === "syncthing_core") {
+      return { label: "打开 Syncthing 管理", to: "/plugins" }
+    }
+    if (item.type === "PLUGIN") {
+      return { label: "打开原生插件管理", to: "/plugins" }
+    }
+    if (item.type === "SCRIPT") {
+      return { label: "打开脚本规则管理", to: "/scripts" }
+    }
+    if (item.type === "SYSTEM_INPUT" && details.startsWith("Type: notification")) {
+      return { label: "查看捕获通知记录", to: "/notifications?tab=captured" }
+    }
+    if (item.type === "OUTPUT" && details.startsWith("Type: Notify")) {
+      return { label: "查看通知发送历史", to: "/notifications" }
+    }
+    return null
+  }, [item])
 
   const sections = useMemo(() => parseDetailSections(item?.details), [item?.details])
   const related = useMemo(
@@ -254,6 +280,21 @@ export function ComponentDetailDrawer({
                 })}
               </div>
             </Card>
+          )}
+
+          {quickNavTarget && (
+            <Button
+              type="primary"
+              ghost
+              block
+              icon={<ExportOutlined />}
+              onClick={() => {
+                onClose()
+                navigate(quickNavTarget.to)
+              }}
+            >
+              {quickNavTarget.label}
+            </Button>
           )}
         </div>
       )}

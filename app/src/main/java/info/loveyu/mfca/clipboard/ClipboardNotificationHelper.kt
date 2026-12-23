@@ -45,12 +45,12 @@ object ClipboardNotificationHelper {
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
-        NotificationManagerCompat.from(context).notify(notificationId, notification)
+        runCatching { NotificationManagerCompat.from(context).notify(notificationId, notification) }
         return
     }
 
     fun unpinNotification(context: Context, notificationId: Int) {
-        NotificationManagerCompat.from(context).cancel(notificationId)
+        runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
     }
 
     fun getNotificationId(recordId: Long): Int = NOTIFICATION_ID_BASE + recordId.toInt()

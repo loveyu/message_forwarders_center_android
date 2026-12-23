@@ -376,6 +376,17 @@ object InputNodes {
                         description = "When to emit events to rules pipeline"
                         default = "onChange"
                     }
+                    int("failureThreshold") {
+                        description =
+                            "Consecutive abnormal checks required before alerting (1-20, default 1; uninstalled/disabled/force-stopped alert immediately)"
+                        range(1, 20)
+                        default = 1
+                    }
+                    boolean("notifyOnError") {
+                        description =
+                            "Post a non-intrusive status bar alert notification on abnormal/invalid targets and auto-clear on recovery"
+                        default = true
+                    }
                     objectNode("popup") {
                         description = "Background popup alert configuration"
                         boolean("enabled") {

@@ -113,8 +113,10 @@ internal fun AppCheckToolContentList(
     loading: Boolean,
     modifier: Modifier = Modifier,
     onGrantNotificationAccess: () -> Unit,
+    onGrantStorageAccess: () -> Unit,
     onMonitorAction: (AppMonitorItemView, String) -> Unit,
     onCopyTargetResult: (AppCheckTargetResult) -> Unit,
+    onToggleTargetEnabled: (AppCheckTarget) -> Unit,
     onEditTarget: (AppCheckTarget) -> Unit,
     onDeleteTarget: (AppCheckTarget) -> Unit,
     onCopyOngoingApp: (OngoingAppItem) -> Unit,
@@ -130,6 +132,18 @@ internal fun AppCheckToolContentList(
                 PermissionHintBanner(
                     text = "未开启通知使用权，无法检测常驻前台通知（仍可检测安装/强停/文件/端口）",
                     onGrant = onGrantNotificationAccess,
+                )
+            }
+        }
+        val needsStorage =
+            runResult != null &&
+                !runResult.storagePermissionGranted &&
+                runResult.results.any { it.target.filePathTemplate.isNotBlank() }
+        if (needsStorage) {
+            item {
+                PermissionHintBanner(
+                    text = "未开启所有文件访问权限，无法检测外部存储中的目标文件",
+                    onGrant = onGrantStorageAccess,
                 )
             }
         }
@@ -153,6 +167,16 @@ internal fun AppCheckToolContentList(
             }
         }
         val results = runResult?.results.orEmpty()
+        if (results.isNotEmpty()) {
+            item {
+                Text(
+                    text = "本地检查清单 (${results.size} · 后台每 5m 自动巡检并通知异常/失效)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
         if (results.isEmpty() && monitorItems.isEmpty() && !loading) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -169,6 +193,7 @@ internal fun AppCheckToolContentList(
             AppCheckResultCard(
                 item = item,
                 onClick = { onCopyTargetResult(item) },
+                onToggleEnabled = { onToggleTargetEnabled(item.target) },
                 onEdit = { onEditTarget(item.target) },
                 onDelete = { onDeleteTarget(item.target) },
             )

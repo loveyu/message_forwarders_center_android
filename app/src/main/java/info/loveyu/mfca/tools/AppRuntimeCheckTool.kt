@@ -4,86 +4,106 @@ import android.app.Notification
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
 import android.service.notification.StatusBarNotification
 import info.loveyu.mfca.input.notification.NotificationCaptureService
 import java.io.File
-import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.concurrent.Callable
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /**
  * 程序运行状态检查与本地检查清单管理：
- * 结合包安装/强停态（FLAG_STOPPED）、常驻前台通知、文件新鲜度（支持日期占位符）与本地 TCP 端口探活。
+ * 结合包安装/强停态（FLAG_STOPPED）、常驻前台通知、文件新鲜度（支持日期占位符与跨天回退）与本地 TCP 端口探活。
  */
 internal object AppRuntimeCheckTool {
 
     private const val STORE_FILE_NAME = "app_check_targets.json"
     internal const val MAX_TARGETS = 100
-    private const val TCP_TIMEOUT_MS = 1_500L
     private const val TCP_TOTAL_BUDGET_MS = 10_000L
-    private val PLACEHOLDER_REGEX = Regex("\\{([^{}]+)\\}")
     private val fileLock = Any()
-    private val tcpProbeExecutor =
-        ThreadPoolExecutor(
-            4,
-            4,
-            30L,
-            TimeUnit.SECONDS,
-            LinkedBlockingQueue(64),
-            { r -> Thread(r, "app-check-tcp").apply { isDaemon = true } },
-        ).apply { allowCoreThreadTimeOut(true) }
+
+    @Volatile
+    private var cachedTargets: List<AppCheckTarget>? = null
 
     // ── 持久化检查清单 CRUD ──
 
     fun listTargets(context: Context): List<AppCheckTarget> {
+        cachedTargets?.let { return it }
         val file = storeFile(context)
         synchronized(fileLock) {
-            if (!file.exists()) return emptyList()
-            return readTargetsLocked(file)
+            cachedTargets?.let { return it }
+            val loaded = if (file.exists()) AppCheckTargetStore.readTargets(file) else emptyList()
+            cachedTargets = loaded
+            return loaded
         }
     }
 
     fun upsertTarget(context: Context, target: AppCheckTarget): List<AppCheckTarget> {
         val file = storeFile(context)
-        synchronized(fileLock) {
-            val list = if (file.exists()) readTargetsLocked(file).toMutableList() else mutableListOf()
-            val idx = list.indexOfFirst { it.id == target.id }
-            if (idx >= 0) {
-                list[idx] = target
-            } else {
-                if (list.size >= MAX_TARGETS) {
-                    throw IllegalArgumentException("检查项数量已达上限（最多 $MAX_TARGETS 项）")
+        val updated =
+            synchronized(fileLock) {
+                val list =
+                    (cachedTargets ?: if (file.exists()) AppCheckTargetStore.readTargets(file) else emptyList())
+                        .toMutableList()
+                val idx = list.indexOfFirst { it.id == target.id }
+                if (idx >= 0) {
+                    list[idx] = target
+                } else {
+                    if (list.size >= MAX_TARGETS) {
+                        throw IllegalArgumentException("检查项数量已达上限（最多 $MAX_TARGETS 项）")
+                    }
+                    list.add(target)
                 }
-                list.add(target)
+                AppCheckTargetStore.writeTargetsAtomic(file, list)
+                list.toList().also { cachedTargets = it }
             }
-            writeTargetsLocked(file, list)
-            return list
-        }
+        LocalAppCheckScheduler.onTargetsChanged(context.applicationContext, updated)
+        return updated
     }
 
     fun deleteTarget(context: Context, id: String): Pair<Boolean, List<AppCheckTarget>> {
         val file = storeFile(context)
-        synchronized(fileLock) {
-            if (!file.exists()) return false to emptyList()
-            val list = readTargetsLocked(file).toMutableList()
-            val removed = list.removeAll { it.id == id }
-            if (removed) {
-                writeTargetsLocked(file, list)
+        val result =
+            synchronized(fileLock) {
+                val current = cachedTargets ?: if (file.exists()) AppCheckTargetStore.readTargets(file) else emptyList()
+                if (current.isEmpty()) return false to emptyList()
+                val list = current.toMutableList()
+                val removed = list.removeAll { it.id == id }
+                val snapshot = list.toList()
+                if (removed) {
+                    AppCheckTargetStore.writeTargetsAtomic(file, snapshot)
+                    cachedTargets = snapshot
+                }
+                removed to snapshot
             }
-            return removed to list
+        if (result.first) {
+            LocalAppCheckScheduler.onTargetsChanged(context.applicationContext, result.second)
         }
+        return result
+    }
+
+    /** 快捷启用/禁用单条本地检查项（供通知动作与卡片一键禁用失效项调用）。 */
+    fun setTargetEnabled(context: Context, id: String, enabled: Boolean): Boolean {
+        val file = storeFile(context)
+        val updated =
+            synchronized(fileLock) {
+                val current = cachedTargets ?: if (file.exists()) AppCheckTargetStore.readTargets(file) else emptyList()
+                val list = current.toMutableList()
+                val idx = list.indexOfFirst { it.id == id }
+                if (idx < 0) return false
+                list[idx] = list[idx].copy(enabled = enabled)
+                val snapshot = list.toList()
+                AppCheckTargetStore.writeTargetsAtomic(file, snapshot)
+                cachedTargets = snapshot
+                snapshot
+            }
+        LocalAppCheckScheduler.onTargetsChanged(context.applicationContext, updated)
+        return true
     }
 
     // ── 检查执行 ──
+
+    fun hasExternalStorageAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
     fun runChecks(
         context: Context,
@@ -93,7 +113,12 @@ internal object AppRuntimeCheckTool {
         val appCtx = context.applicationContext
         val nowMs = System.currentTimeMillis()
         val notifEnabled = NotificationCaptureService.isNotificationAccessEnabled(appCtx)
+        if (notifEnabled && !NotificationCaptureService.isConnected) {
+            // 已授权但系统回收或升级后断连时自动请求重绑，减少误报
+            NotificationCaptureService.requestRebindIfNeeded(appCtx)
+        }
         val notifConnected = NotificationCaptureService.isConnected
+        val storageGranted = hasExternalStorageAccess()
         val activeSbns = NotificationCaptureService.getActiveStatusBarNotifications()
         val sbnByPkg = activeSbns.groupBy { it.packageName.orEmpty() }
 
@@ -109,19 +134,27 @@ internal object AppRuntimeCheckTool {
                     target = target,
                     pkgNotifications = sbnByPkg[target.packageName].orEmpty(),
                     notifConnected = notifConnected,
+                    storageGranted = storageGranted,
                     nowMs = nowMs,
                     tcpDeadlineMs = tcpDeadlineMs,
                 )
             }
         val ongoingApps = collectOngoingApps(appCtx, sbnByPkg)
 
-        return AppCheckRunResult(
-            checkedAtMs = nowMs,
-            notificationAccessEnabled = notifEnabled,
-            notificationServiceConnected = notifConnected,
-            results = results,
-            ongoingApps = ongoingApps,
-        )
+        val runResult =
+            AppCheckRunResult(
+                checkedAtMs = nowMs,
+                notificationAccessEnabled = notifEnabled,
+                notificationServiceConnected = notifConnected,
+                results = results,
+                ongoingApps = ongoingApps,
+                storagePermissionGranted = storageGranted,
+            )
+        // 手动或 API 检查本地清单时同步刷新内存缓存与状态栏通知
+        if (customTargets == null) {
+            LocalAppCheckScheduler.onExternalCheckCompleted(appCtx, runResult)
+        }
+        return runResult
     }
 
     /** 列出本机已安装应用（默认过滤系统内置应用，便于快速选取包名）。 */
@@ -138,7 +171,9 @@ internal object AppRuntimeCheckTool {
                 val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
                 val isSys = isSystemApplication(appInfo)
                 if (!includeSystem && isSys) return@mapNotNull null
-                val appName = runCatching { pm.getApplicationLabel(appInfo).toString().trim() }.getOrDefault(pkgInfo.packageName)
+                val appName =
+                    runCatching { pm.getApplicationLabel(appInfo).toString().trim() }
+                        .getOrDefault(pkgInfo.packageName)
                 if (q.isNotEmpty() &&
                     !appName.lowercase().contains(q) &&
                     !pkgInfo.packageName.lowercase().contains(q)
@@ -155,25 +190,11 @@ internal object AppRuntimeCheckTool {
             .sortedWith(compareBy<InstalledAppItem> { it.systemApp }.thenBy { it.appName.lowercase() })
     }
 
-    private fun isSystemApplication(appInfo: ApplicationInfo): Boolean =
-        (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+    // ── 兼容测试的纯逻辑转发入口 ──
 
-    /** 将路径模板中的 `{yyyyMMdd}` 等日期占位符展开为当前时间字符串。 */
-    internal fun resolveDatePathTemplate(template: String, nowMs: Long = System.currentTimeMillis()): String {
-        val trimmed = template.trim()
-        if (trimmed.isEmpty()) return ""
-        val date = Date(nowMs)
-        return PLACEHOLDER_REGEX.replace(trimmed) { match ->
-            val pattern = match.groupValues[1]
-            try {
-                SimpleDateFormat(pattern, Locale.US).format(date)
-            } catch (_: Exception) {
-                match.value
-            }
-        }
-    }
+    internal fun resolveDatePathTemplate(template: String, nowMs: Long = System.currentTimeMillis()): String =
+        AppCheckProbes.resolveDatePathTemplate(template, nowMs)
 
-    /** 根据包状态与各探针结果计算综合健康态与摘要。 */
     internal fun evaluateStatus(
         hasPackage: Boolean,
         installed: Boolean,
@@ -187,57 +208,46 @@ internal object AppRuntimeCheckTool {
         fileFresh: Boolean?,
         tcpConfigured: Boolean,
         tcpReachable: Boolean?,
+        fileStorageMissing: Boolean = false,
     ): Pair<String, String> {
-        val issues = mutableListOf<String>()
-        val okSignals = mutableListOf<String>()
-
-        if (hasPackage) {
-            if (!installed) return "stopped" to "应用未安装"
-            if (!appEnabled) return "stopped" to "应用已被禁用"
-            if (forceStopped) return "stopped" to "应用处于系统强停态"
-        }
-
-        if (checkNotification && hasPackage) {
-            if (!notifConnected) {
-                issues.add("通知监听未连接")
-            } else if (ongoingCount > 0) {
-                okSignals.add("常驻通知×$ongoingCount")
-            } else {
-                issues.add("无常驻前台通知")
-            }
-        }
-
-        if (fileConfigured) {
-            when {
-                fileExists != true -> issues.add("目标文件不存在")
-                fileFresh == false -> issues.add("文件更新超时")
-                else -> okSignals.add("文件活跃")
-            }
-        }
-
-        if (tcpConfigured) {
-            if (tcpReachable == true) {
-                okSignals.add("端口存活")
-            } else {
-                issues.add("端口不可达")
-            }
-        }
-
-        return when {
-            issues.isEmpty() && okSignals.isNotEmpty() -> "healthy" to okSignals.joinToString(" · ")
-            issues.isEmpty() -> "healthy" to "应用已安装且未强停"
-            okSignals.isNotEmpty() -> "warning" to (okSignals + issues).joinToString(" · ")
-            else -> "stopped" to issues.joinToString(" · ")
-        }
+        val eval =
+            AppCheckProbes.evaluate(
+                hasPackage = hasPackage,
+                installed = installed,
+                appEnabled = appEnabled,
+                forceStopped = forceStopped,
+                checkNotification = checkNotification,
+                notifConnected = notifConnected,
+                ongoingCount = ongoingCount,
+                fileConfigured = fileConfigured,
+                fileExists = fileExists,
+                fileFresh = fileFresh,
+                fileStorageMissing = fileStorageMissing,
+                tcpConfigured = tcpConfigured,
+                tcpReachable = tcpReachable,
+            )
+        return eval.status to eval.summary
     }
 
+    internal fun probeTcpWithBudget(
+        host: String,
+        port: Int,
+        remainingBudgetMs: Long,
+        singleTimeoutMs: Long = 1_500L,
+    ): Triple<Boolean, Long?, String?> =
+        AppCheckProbes.probeTcpWithBudget(host, port, remainingBudgetMs, singleTimeoutMs)
+
     // ── 内部探针实现 ──
+
+    private fun isSystemApplication(appInfo: ApplicationInfo): Boolean =
+        (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
 
     private fun checkSingleTarget(
         context: Context,
         target: AppCheckTarget,
         pkgNotifications: List<StatusBarNotification>,
         notifConnected: Boolean,
+        storageGranted: Boolean,
         nowMs: Long,
         tcpDeadlineMs: Long,
     ): AppCheckTargetResult {
@@ -249,8 +259,7 @@ internal object AppRuntimeCheckTool {
 
         if (hasPkg) {
             try {
-                val pm = context.packageManager
-                val pkgInfo = pm.getPackageInfo(target.packageName, 0)
+                val pkgInfo = context.packageManager.getPackageInfo(target.packageName, 0)
                 val appInfo = pkgInfo.applicationInfo
                 installed = true
                 versionName = pkgInfo.versionName
@@ -270,38 +279,17 @@ internal object AppRuntimeCheckTool {
                 .distinct()
                 .take(4)
 
-        val resolvedPath =
+        val fileOutcome =
             if (target.filePathTemplate.isNotBlank()) {
-                resolveDatePathTemplate(target.filePathTemplate, nowMs)
+                AppCheckProbes.probeFile(
+                    template = target.filePathTemplate,
+                    maxFileAgeSeconds = target.maxFileAgeSeconds,
+                    nowMs = nowMs,
+                    storagePermissionGranted = storageGranted,
+                )
             } else {
                 null
             }
-        var fileExists: Boolean? = null
-        var fileSize: Long? = null
-        var fileModifiedMs: Long? = null
-        var fileAgeSec: Long? = null
-        var fileFresh: Boolean? = null
-
-        if (resolvedPath != null) {
-            val file = File(resolvedPath)
-            val exists = runCatching { file.exists() }.getOrDefault(false)
-            fileExists = exists
-            if (exists) {
-                fileSize = runCatching { file.length() }.getOrNull()
-                val modMs = runCatching { file.lastModified() }.getOrNull()?.takeIf { it > 0L }
-                fileModifiedMs = modMs
-                val age = modMs?.let { ((nowMs - it) / 1000L).coerceAtLeast(0L) }
-                fileAgeSec = age
-                fileFresh =
-                    if (target.maxFileAgeSeconds > 0L && age != null) {
-                        age <= target.maxFileAgeSeconds
-                    } else {
-                        true
-                    }
-            } else {
-                fileFresh = false
-            }
-        }
 
         val tcpConfigured = target.tcpPort in 1..65535
         var tcpReachable: Boolean? = null
@@ -310,14 +298,14 @@ internal object AppRuntimeCheckTool {
         if (tcpConfigured) {
             val host = target.tcpHost.ifBlank { "127.0.0.1" }
             val remainingMs = tcpDeadlineMs - System.currentTimeMillis()
-            val (ok, latency, err) = probeTcpWithBudget(host, target.tcpPort, remainingMs)
+            val (ok, latency, err) = AppCheckProbes.probeTcpWithBudget(host, target.tcpPort, remainingMs)
             tcpReachable = ok
             tcpLatencyMs = latency
             tcpError = err
         }
 
-        val (status, summary) =
-            evaluateStatus(
+        val eval =
+            AppCheckProbes.evaluate(
                 hasPackage = hasPkg,
                 installed = installed,
                 appEnabled = appEnabled,
@@ -325,17 +313,18 @@ internal object AppRuntimeCheckTool {
                 checkNotification = target.checkNotification,
                 notifConnected = notifConnected,
                 ongoingCount = ongoingList.size,
-                fileConfigured = resolvedPath != null,
-                fileExists = fileExists,
-                fileFresh = fileFresh,
+                fileConfigured = fileOutcome != null,
+                fileExists = fileOutcome?.exists,
+                fileFresh = fileOutcome?.fresh,
+                fileStorageMissing = fileOutcome?.storagePermissionMissing == true,
                 tcpConfigured = tcpConfigured,
                 tcpReachable = tcpReachable,
             )
 
         return AppCheckTargetResult(
             target = target,
-            status = status,
-            summary = summary,
+            status = eval.status,
+            summary = eval.summary,
             installed = installed,
             versionName = versionName,
             appEnabled = appEnabled,
@@ -343,16 +332,18 @@ internal object AppRuntimeCheckTool {
             ongoingNotificationCount = ongoingList.size,
             activeNotificationCount = pkgNotifications.size,
             notificationTitles = titles,
-            resolvedFilePath = resolvedPath,
-            fileExists = fileExists,
-            fileSizeBytes = fileSize,
-            fileLastModifiedMs = fileModifiedMs,
-            fileAgeSeconds = fileAgeSec,
-            fileFresh = fileFresh,
+            resolvedFilePath = fileOutcome?.resolvedPath,
+            fileExists = fileOutcome?.exists,
+            fileSizeBytes = fileOutcome?.sizeBytes,
+            fileLastModifiedMs = fileOutcome?.lastModifiedMs,
+            fileAgeSeconds = fileOutcome?.ageSeconds,
+            fileFresh = fileOutcome?.fresh,
             tcpReachable = tcpReachable,
             tcpLatencyMs = tcpLatencyMs,
             tcpError = tcpError,
             checkedAtMs = nowMs,
+            invalidTarget = eval.invalidTarget,
+            probeWarning = eval.probeWarning,
         )
     }
 
@@ -411,57 +402,4 @@ internal object AppRuntimeCheckTool {
     }
 
     private fun storeFile(context: Context): File = File(context.applicationContext.filesDir, STORE_FILE_NAME)
-
-    private fun readTargetsLocked(file: File): List<AppCheckTarget> = AppCheckTargetStore.readTargets(file)
-
-    /** 受单条超时与单次检查总预算双重约束的 TCP 探活（同时约束 DNS 解析与建连耗时）。 */
-    internal fun probeTcpWithBudget(
-        host: String,
-        port: Int,
-        remainingBudgetMs: Long,
-        singleTimeoutMs: Long = TCP_TIMEOUT_MS,
-    ): Triple<Boolean, Long?, String?> {
-        if (remainingBudgetMs <= 0L) {
-            return Triple(false, null, "超出单次检查总超时预算")
-        }
-        val effectiveTimeoutMs = minOf(singleTimeoutMs, remainingBudgetMs).coerceAtLeast(100L)
-        val socket = Socket()
-        val start = System.currentTimeMillis()
-        val future =
-            try {
-                tcpProbeExecutor.submit(
-                    Callable {
-                        socket.use { s ->
-                            val addr = InetSocketAddress(host, port)
-                            if (addr.isUnresolved) {
-                                throw IOException("无法解析主机: $host")
-                            }
-                            s.connect(addr, effectiveTimeoutMs.toInt())
-                        }
-                        (System.currentTimeMillis() - start).coerceAtLeast(0L)
-                    },
-                )
-            } catch (e: Exception) {
-                runCatching { socket.close() }
-                return Triple(false, null, e.message ?: "探活任务提交失败")
-            }
-        return try {
-            val latency = future.get(effectiveTimeoutMs + 150L, TimeUnit.MILLISECONDS)
-            Triple(true, latency, null)
-        } catch (_: TimeoutException) {
-            runCatching { socket.close() }
-            future.cancel(true)
-            Triple(false, null, "连接超时 (${effectiveTimeoutMs}ms)")
-        } catch (e: ExecutionException) {
-            val cause = e.cause ?: e
-            Triple(false, null, cause.message ?: cause::class.java.simpleName)
-        } catch (e: Exception) {
-            runCatching { socket.close() }
-            future.cancel(true)
-            Triple(false, null, e.message ?: e::class.java.simpleName)
-        }
-    }
-
-    private fun writeTargetsLocked(file: File, targets: List<AppCheckTarget>) =
-        AppCheckTargetStore.writeTargetsAtomic(file, targets)
 }

@@ -433,6 +433,12 @@ internal object ToolExportFormatter {
                 description = "去重后每行一个 packageName（${packages.size} 个）",
                 buildContent = { packages.joinToString("\n") },
             ),
+            ToolExportFormat(
+                id = "app_monitor_yaml",
+                label = "主配置 appMonitor YAML",
+                description = "转为可直接粘贴到主配置的后台监控片段（${results.size} 项）",
+                buildContent = { AppCheckTargetStore.buildAppMonitorYamlSnippet(results.map { it.target }) },
+            ),
         )
     }
 

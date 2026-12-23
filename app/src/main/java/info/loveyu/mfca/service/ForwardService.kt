@@ -194,6 +194,7 @@ class ForwardService : Service() {
         info.loveyu.mfca.util.network.WifiEventMonitor.start(this) { event ->
             info.loveyu.mfca.script.ScriptRuntime.getInstance(this).dispatchWifiEvent(event)
         }
+        info.loveyu.mfca.tools.LocalAppCheckScheduler.start(this)
         scheduleWatchdogJob()
     }
 
@@ -335,6 +336,7 @@ class ForwardService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         unregisterScreenEvents()
         info.loveyu.mfca.util.network.WifiEventMonitor.stop()
+        info.loveyu.mfca.tools.LocalAppCheckScheduler.stop(this)
         if (serviceInstance === this) {
             serviceInstance = null
         }

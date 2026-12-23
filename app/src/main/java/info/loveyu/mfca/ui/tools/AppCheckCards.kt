@@ -31,20 +31,24 @@ import info.loveyu.mfca.tools.OngoingAppItem
 internal fun AppCheckResultCard(
     item: AppCheckTargetResult,
     onClick: () -> Unit,
+    onToggleEnabled: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val statusLabel =
-        when (item.status) {
-            "healthy" -> "正常"
-            "warning" -> "告警"
-            "stopped" -> "异常/未运行"
+        when {
+            !item.target.enabled -> "已禁用"
+            item.invalidTarget -> "已失效"
+            item.status == "healthy" -> "正常"
+            item.status == "warning" -> "告警"
+            item.status == "stopped" -> "异常/未运行"
             else -> item.status
         }
     val containerColor =
-        when (item.status) {
-            "healthy" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-            "warning" -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+        when {
+            !item.target.enabled -> MaterialTheme.colorScheme.surfaceContainerLow
+            item.status == "healthy" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            item.status == "warning" -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
             else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
         }
     Card(
@@ -54,7 +58,7 @@ internal fun AppCheckResultCard(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(item.target.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                SmallBadge(statusLabel, highlight = item.status == "healthy")
+                SmallBadge(statusLabel, highlight = item.target.enabled && item.status == "healthy")
             }
             if (item.target.packageName.isNotBlank()) {
                 Text(
@@ -65,8 +69,20 @@ internal fun AppCheckResultCard(
                 )
             }
             Text(item.summary, style = MaterialTheme.typography.bodySmall)
+            item.probeWarning?.takeIf { it.isNotBlank() }?.let { warn ->
+                Text(
+                    text = "探针提示: $warn",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
             item.resolvedFilePath?.let { path ->
-                val ageInfo = item.fileAgeSeconds?.let { "${it}s 前更新" } ?: "不存在"
+                val ageInfo =
+                    when {
+                        item.fileExists == null -> "权限不足"
+                        item.fileAgeSeconds != null -> "${item.fileAgeSeconds}s 前更新"
+                        else -> "不存在"
+                    }
                 Text("文件: $path ($ageInfo)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (item.target.tcpPort > 0) {
@@ -78,6 +94,7 @@ internal fun AppCheckResultCard(
                 Text("通知: ${item.notificationTitles.joinToString(" | ")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onToggleEnabled) { Text(if (item.target.enabled) "禁用" else "启用") }
                 TextButton(onClick = onEdit) { Text("编辑") }
                 TextButton(onClick = onDelete) { Text("删除") }
             }

@@ -30,6 +30,7 @@ internal data class AppMonitorTargetState(
     val lastPopupKind: AppMonitorPopupKind? = null,
     val snoozedUntilMs: Long = 0L,
     val consecutiveAbnormalCount: Int = 0,
+    val notifiedAlertSignature: String? = null,
     val lastResult: AppCheckTargetResult? = null,
 )
 
@@ -45,23 +46,36 @@ internal object AppMonitorPolicy {
 
     private val PLACEHOLDER_REGEX = Regex("\\{([a-zA-Z0-9_]+)\\}")
 
+    /** 判断本次异常是否达到告警阈值（明确未安装/禁用/系统强停立即触发，无需等待防抖）。 */
+    fun hasReachedFailureThreshold(
+        state: AppMonitorTargetState,
+        result: AppCheckTargetResult,
+        failureThreshold: Int,
+    ): Boolean {
+        if (result.status == "healthy") return false
+        if (result.invalidTarget || result.forceStopped) return true
+        return state.consecutiveAbnormalCount + 1 >= failureThreshold.coerceAtLeast(1)
+    }
+
     /** 判定本次检查是否需要弹出后台提醒窗口。 */
     fun evaluatePopupDecision(
         popup: AppMonitorPopupConfig?,
         state: AppMonitorTargetState,
         result: AppCheckTargetResult,
         nowMs: Long,
+        failureThreshold: Int = 1,
     ): AppMonitorPopupKind? {
         if (popup == null || !popup.enabled) return null
 
         val isHealthy = result.status == "healthy"
         val isSnoozed = nowMs < state.snoozedUntilMs
         val wasAbnormal = state.lastStatus != null && state.lastStatus != "healthy"
+        val reachedThreshold = hasReachedFailureThreshold(state, result, failureThreshold)
 
         return when (popup.mode) {
             AppMonitorPopupMode.ON_ERROR -> {
                 if (!isHealthy) {
-                    if (isSnoozed) {
+                    if (isSnoozed || !reachedThreshold) {
                         null
                     } else if (state.lastStatus == null ||
                         state.lastStatus == "healthy" ||
@@ -85,11 +99,13 @@ internal object AppMonitorPolicy {
             AppMonitorPopupMode.PERIODIC -> {
                 if (isSnoozed) {
                     null
-                } else if (!isHealthy && state.lastStatus == "healthy") {
+                } else if (!isHealthy && reachedThreshold && state.lastStatus == "healthy") {
                     // 定期模式下刚检测到掉线立即弹警告，不等到下个周期
                     AppMonitorPopupKind.WARNING
                 } else if (state.lastPopupAtMs == 0L || nowMs - state.lastPopupAtMs >= popup.repeatIntervalMs) {
-                    if (isHealthy) AppMonitorPopupKind.ONLINE else AppMonitorPopupKind.WARNING
+                    if (isHealthy) AppMonitorPopupKind.ONLINE
+                    else if (reachedThreshold) AppMonitorPopupKind.WARNING
+                    else null
                 } else {
                     null
                 }
@@ -103,6 +119,7 @@ internal object AppMonitorPolicy {
         result: AppCheckTargetResult,
         popupKind: AppMonitorPopupKind?,
         nowMs: Long,
+        notifiedAlertSignature: String? = prev.notifiedAlertSignature,
     ): AppMonitorTargetState {
         val isHealthy = result.status == "healthy"
         val wasAbnormal = prev.lastStatus != null && prev.lastStatus != "healthy"
@@ -115,6 +132,7 @@ internal object AppMonitorPolicy {
             lastPopupKind = popupKind ?: prev.lastPopupKind,
             snoozedUntilMs = nextSnoozeUntil,
             consecutiveAbnormalCount = if (isHealthy) 0 else prev.consecutiveAbnormalCount + 1,
+            notifiedAlertSignature = if (isHealthy) null else notifiedAlertSignature,
             lastResult = result,
         )
     }
@@ -165,7 +183,8 @@ internal object AppMonitorPolicy {
             }
 
         val actions = mutableListOf<PopupAction>()
-        val hasOpenApp = popup.showOpenApp && target.packageName.isNotBlank()
+        // 目标应用未安装或已禁用时不再提供无意义的「打开应用」按钮
+        val hasOpenApp = popup.showOpenApp && target.packageName.isNotBlank() && !result.invalidTarget
         if (hasOpenApp) {
             actions +=
                 PopupAction(
@@ -233,6 +252,8 @@ internal object AppMonitorPolicy {
             put("packageName", target.packageName)
             put("status", result.status)
             put("statusText", statusLabel(result.status))
+            put("invalidTarget", result.invalidTarget)
+            put("probeWarning", result.probeWarning ?: JSONObject.NULL)
             put("previousStatus", prevStatus ?: JSONObject.NULL)
             put("healthy", result.status == "healthy")
             put("changed", prevStatus != null && prevStatus != result.status)

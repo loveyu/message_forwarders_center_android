@@ -24,25 +24,43 @@ import info.loveyu.mfca.util.LogManager
 internal object PopupManager {
     private const val CHANNEL_ID = "flowgate_popup_alerts"
     private const val CHANNEL_NAME = "脚本与弹窗提醒"
+    private const val FALLBACK_NOTIF_ID_BASE = 5000
+    private const val DIRECT_NOTIFY_ID_BASE = 5900
+    private const val NOTIF_ID_SPAN = 900
+
+    internal fun fallbackNotifTag(key: String): String = "popup_fallback_$key"
+
+    internal fun fallbackNotifId(key: String): Int =
+        FALLBACK_NOTIF_ID_BASE + ((key.hashCode() and 0x7fffffff) % NOTIF_ID_SPAN)
+
+    internal fun directNotifTag(key: String): String = "popup_notify_$key"
+
+    internal fun directNotifId(key: String): Int =
+        DIRECT_NOTIFY_ID_BASE + ((key.hashCode() and 0x7fffffff) % NOTIF_ID_SPAN)
 
     fun show(
         context: Context,
         request: PopupRequest,
+        allowFallbackNotification: Boolean = true,
     ): PopupResult {
         val appCtx = context.applicationContext
         PopupResultBus.ensureReceiverRegistered(appCtx)
 
+        val keyguard = appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isLocked = keyguard?.isKeyguardLocked == true
+        val canOverlay = PopupPermissionHelper.canDrawOverlays(appCtx)
+        val hasCustomBgRestriction = PopupPermissionHelper.hasCustomBackgroundPopupSetting()
+
+        // 锁屏状态下不会直接拉起弹窗，直接发兜底通知（如允许）并立即返回，避免占用后台线程干等 5 分钟
+        val shouldAwaitResult = request.waitForResult && !isLocked
         val future =
-            if (request.waitForResult) {
+            if (shouldAwaitResult) {
                 PopupResultBus.register(request.requestId)
             } else {
                 null
             }
 
         val intent = buildIntent(appCtx, request)
-        val keyguard = appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        val isLocked = keyguard?.isKeyguardLocked == true
-        val canOverlay = PopupPermissionHelper.canDrawOverlays(appCtx)
 
         var launchedDirectly = false
         if (!isLocked) {
@@ -56,8 +74,9 @@ internal object PopupManager {
                 }
         }
 
-        // 锁屏、直接拉起失败、或无悬浮窗豁免权限时发通知兜底（避免后台弹出被系统静默拦截）
-        if (!launchedDirectly || !canOverlay) {
+        // 锁屏、直接拉起失败、无悬浮窗权限，或带独立「后台弹出界面」开关的国产 ROM（startActivity 可能静默被拦）均发通知兜底；
+        // 若弹窗成功展示，PopupActivity.onCreate/onNewIntent 会自动取消该兜底通知避免重复。
+        if (allowFallbackNotification && (!launchedDirectly || !canOverlay || hasCustomBgRestriction)) {
             postFallbackNotification(appCtx, request, intent)
         }
 
@@ -110,11 +129,20 @@ internal object PopupManager {
                     if (pendingIntent != null) setContentIntent(pendingIntent)
                 }.build()
 
-        val id = (tag ?: "$title:$message").hashCode()
+        val key = tag ?: "$title:$message"
         return runCatching {
-            NotificationManagerCompat.from(appCtx).notify(id, notification)
+            NotificationManagerCompat.from(appCtx).notify(directNotifTag(key), directNotifId(key), notification)
             true
         }.getOrDefault(false)
+    }
+
+    /** 弹窗界面真正展示后取消对应的兜底通知，避免成功弹窗后通知栏残留重复项。 */
+    fun cancelFallbackNotification(context: Context, request: PopupRequest) {
+        val key = request.tag ?: request.requestId
+        runCatching {
+            NotificationManagerCompat.from(context.applicationContext)
+                .cancel(fallbackNotifTag(key), fallbackNotifId(key))
+        }
     }
 
     // ── Helpers ──
@@ -151,7 +179,9 @@ internal object PopupManager {
             return
         }
         ensureChannel(context)
-        val notifId = (request.tag ?: request.requestId).hashCode()
+        val key = request.tag ?: request.requestId
+        val notifTag = fallbackNotifTag(key)
+        val notifId = fallbackNotifId(key)
         val pendingIntent =
             PendingIntent.getActivity(
                 context,
@@ -180,7 +210,7 @@ internal object PopupManager {
                 .setContentIntent(pendingIntent)
                 .build()
 
-        runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }
+        runCatching { NotificationManagerCompat.from(context).notify(notifTag, notifId, notification) }
     }
 
     private fun ensureChannel(context: Context) {

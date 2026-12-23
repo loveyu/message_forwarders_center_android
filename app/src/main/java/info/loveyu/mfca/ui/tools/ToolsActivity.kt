@@ -65,14 +65,34 @@ import info.loveyu.mfca.ui.theme.MfcaTheme
 
 /** 实用工具箱：首页展示工具列表，点选后进入对应工具全屏页面，把屏幕空间留给内容展示。 */
 class ToolsActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_INITIAL_ROUTE = "initial_route"
+        const val ROUTE_APP_CHECK = "APP_CHECK"
+        const val ROUTE_SYNCTHING = "SYNCTHING"
+    }
+
+    private var requestedRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestedRoute = intent?.getStringExtra(EXTRA_INITIAL_ROUTE)
         setContent {
             MfcaTheme {
-                ToolsHubHost(activity = this, onFinish = { finish() })
+                ToolsHubHost(
+                    activity = this,
+                    requestedRouteName = requestedRoute,
+                    onConsumeRequestedRoute = { requestedRoute = null },
+                    onFinish = { finish() },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_INITIAL_ROUTE)?.let { requestedRoute = it }
     }
 
     override fun onDestroy() {
@@ -102,8 +122,28 @@ private enum class ToolRoute(
 }
 
 @Composable
-private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
-    var activeRouteName by rememberSaveable { mutableStateOf<String?>(null) }
+private fun ToolsHubHost(
+    activity: ComponentActivity,
+    requestedRouteName: String?,
+    onConsumeRequestedRoute: () -> Unit,
+    onFinish: () -> Unit,
+) {
+    var activeRouteName by rememberSaveable {
+        mutableStateOf(
+            requestedRouteName?.takeIf { name -> ToolRoute.entries.any { it.name == name } },
+        )
+    }
+    var openedDirectly by rememberSaveable {
+        mutableStateOf(requestedRouteName?.let { name -> ToolRoute.entries.any { it.name == name } } == true)
+    }
+    androidx.compose.runtime.LaunchedEffect(requestedRouteName) {
+        val valid = requestedRouteName?.takeIf { name -> ToolRoute.entries.any { it.name == name } }
+        if (valid != null) {
+            activeRouteName = valid
+            openedDirectly = true
+            onConsumeRequestedRoute()
+        }
+    }
     val activeRoute = activeRouteName?.let { name -> ToolRoute.entries.firstOrNull { it.name == name } }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
 
@@ -120,7 +160,11 @@ private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
         if (activeRoute == ToolRoute.BLUETOOTH) {
             BluetoothScanTool.stopScan(activity)
         }
-        activeRouteName = null
+        if (openedDirectly) {
+            onFinish()
+        } else {
+            activeRouteName = null
+        }
     }
 
     BackHandler(enabled = activeRoute != null) { backToList() }
@@ -133,6 +177,7 @@ private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
                     if (route == ToolRoute.TERMINAL) {
                         activity.startActivity(Intent(activity, TerminalActivity::class.java))
                     } else {
+                        openedDirectly = false
                         activeRouteName = route.name
                     }
                 },

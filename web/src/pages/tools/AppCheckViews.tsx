@@ -7,15 +7,18 @@ import type {
   OngoingAppItem,
 } from "@/core/api/toolsTypes"
 
-function statusTag(status: string) {
-  if (status === "healthy") return <Tag color="green" className="!m-0">正常</Tag>
-  if (status === "warning") return <Tag color="orange" className="!m-0">告警</Tag>
+function statusTag(row: AppCheckTargetResult) {
+  if (!row.target.enabled) return <Tag className="!m-0">已禁用</Tag>
+  if (row.invalidTarget) return <Tag color="magenta" className="!m-0">已失效</Tag>
+  if (row.status === "healthy") return <Tag color="green" className="!m-0">正常</Tag>
+  if (row.status === "warning") return <Tag color="orange" className="!m-0">告警</Tag>
   return <Tag color="red" className="!m-0">异常/未运行</Tag>
 }
 
 interface AppCheckResultListProps {
   results: AppCheckTargetResult[]
   isMobile: boolean
+  onToggleEnabled: (target: AppCheckTarget) => void
   onEdit: (target: AppCheckTarget) => void
   onDelete: (id: string) => void
 }
@@ -23,6 +26,7 @@ interface AppCheckResultListProps {
 export function AppCheckResultList({
   results,
   isMobile,
+  onToggleEnabled,
   onEdit,
   onDelete,
 }: AppCheckResultListProps) {
@@ -47,14 +51,17 @@ export function AppCheckResultList({
                   </div>
                 )}
               </div>
-              {statusTag(row.status)}
+              {statusTag(row)}
             </div>
             <div className="mt-1.5 flex flex-col gap-1 text-xs">
               <div>{row.summary}</div>
+              {row.probeWarning && (
+                <div className="text-amber-600 dark:text-amber-400">探针提示: {row.probeWarning}</div>
+              )}
               {row.resolvedFilePath && (
                 <div className="mono break-all text-black/60 dark:text-white/60">
                   文件: {row.resolvedFilePath} (
-                  {row.fileExists ? `${row.fileAgeSeconds ?? 0}s 前` : "不存在"})
+                  {row.fileExists == null ? "权限不足" : row.fileExists ? `${row.fileAgeSeconds ?? 0}s 前` : "不存在"})
                 </div>
               )}
               {row.target.tcpPort > 0 && (
@@ -65,6 +72,9 @@ export function AppCheckResultList({
               )}
             </div>
             <div className="mt-2 flex justify-end gap-1">
+              <Button size="small" onClick={() => onToggleEnabled(row.target)}>
+                {row.target.enabled ? "禁用" : "启用"}
+              </Button>
               <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(row.target)}>
                 编辑
               </Button>
@@ -96,16 +106,19 @@ export function AppCheckResultList({
         </div>
       ),
     },
-    { title: "状态", dataIndex: "status", width: 105, render: (s: string) => statusTag(s) },
+    { title: "状态", width: 105, render: (_, row) => statusTag(row) },
     {
       title: "综合结论与探针详情",
       render: (_, row) => (
         <div className="flex flex-col gap-1 text-xs">
           <div>{row.summary}</div>
+          {row.probeWarning && (
+            <div className="text-amber-600 dark:text-amber-400">探针提示: {row.probeWarning}</div>
+          )}
           {row.resolvedFilePath && (
             <div className="mono break-all text-black/60 dark:text-white/60">
               文件: {row.resolvedFilePath} (
-              {row.fileExists ? `${row.fileAgeSeconds ?? 0}s 前更新` : "不存在"})
+              {row.fileExists == null ? "权限不足" : row.fileExists ? `${row.fileAgeSeconds ?? 0}s 前更新` : "不存在"})
             </div>
           )}
           {row.target.tcpPort > 0 && (
@@ -124,9 +137,12 @@ export function AppCheckResultList({
     },
     {
       title: "操作",
-      width: 96,
+      width: 148,
       render: (_, row) => (
         <Space size={4}>
+          <Button type="link" size="small" className="!px-1" onClick={() => onToggleEnabled(row.target)}>
+            {row.target.enabled ? "禁用" : "启用"}
+          </Button>
           <Button
             type="text"
             size="small"

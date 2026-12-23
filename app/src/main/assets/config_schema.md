@@ -727,6 +727,8 @@ Monitored application targets
 | `tcpHost` | string |  |  | TCP probe host (default 127.0.0.1) |
 | `tcpPort` | int |  | `0` | TCP probe port (1-65535; 0 disables TCP probe) _(0–65535)_ |
 | `emitEvent` | enum |  | `onChange` | When to emit events to rules pipeline `onChange` / `onError` / `always` / `never` |
+| `failureThreshold` | int |  | `1` | Consecutive abnormal checks required before alerting (1-20, default 1; uninstalled/disabled/force-stopped alert immediately) _(1–20)_ |
+| `notifyOnError` | boolean |  | `true` | Post a non-intrusive status bar alert notification on abnormal/invalid targets and auto-clear on recovery |
 | `popup` | object |  |  | Background popup alert configuration |
 
 ##### `popup`
