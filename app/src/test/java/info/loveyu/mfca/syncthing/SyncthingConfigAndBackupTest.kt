@@ -1,8 +1,10 @@
 package info.loveyu.mfca.syncthing
 
 import info.loveyu.mfca.config.ConfigLoader
+import info.loveyu.mfca.config.models.InternalOutputType
 import info.loveyu.mfca.debug.DebugApiServer
 import info.loveyu.mfca.debug.SyncthingUiTicketStore
+import info.loveyu.mfca.output.internal.SyncthingOutput
 import java.io.File
 import java.nio.file.Files
 import net.lingala.zip4j.ZipFile
@@ -34,6 +36,17 @@ class SyncthingConfigAndBackupTest {
               deny: "network=mobile"
               localDiscovery: false
               proxy: "socks5://127.0.0.1:7890"
+              env:
+                ALL_PROXY_NO_FALLBACK: 1
+                GOGC: "30"
+                STTRACE: "connections"
+            outputs:
+              internal:
+                - name: st_proxy_on
+                  type: syncthing
+                  options:
+                    action: proxyEnable
+                    debounceMs: 2000
             """.trimIndent()
 
         val cfg = ConfigLoader.loadConfig(yaml)
@@ -44,6 +57,15 @@ class SyncthingConfigAndBackupTest {
         assertEquals("network=mobile", cfg.syncthing.denyCondition)
         assertFalse(cfg.syncthing.localDiscovery)
         assertEquals("socks5://127.0.0.1:7890", cfg.syncthing.proxy)
+        assertEquals(
+            mapOf("ALL_PROXY_NO_FALLBACK" to "1", "GOGC" to "30", "STTRACE" to "connections"),
+            cfg.syncthing.env,
+        )
+        val stOut = cfg.outputs.internal.single { it.name == "st_proxy_on" }
+        assertEquals(InternalOutputType.syncthing, stOut.type)
+        val spec = SyncthingOutput.parseOptions(stOut.options)
+        assertEquals(SyncthingOutput.Action.PROXY_ENABLE, spec.action)
+        assertEquals(2000L, spec.debounceMs)
     }
 
     @Test
@@ -207,7 +229,138 @@ class SyncthingConfigAndBackupTest {
         assertTrue(base.copy(localDiscovery = false).requiresRestart(runningGuiPort = 18384, applied = base))
         assertTrue(base.copy(proxy = "socks5://127.0.0.1:7890").requiresRestart(runningGuiPort = 18384, applied = base))
 
-        // 进程重启后内存 applied 丢失，但快照端口与新配置端口不一致：需要重启
+        // 进程重启后内存 applied 丢失，通过快照端口与 launchHash 检测全参数变更
+        val baseHash = base.launchHash()
         assertTrue(base.copy(guiPort = 19384).requiresRestart(runningGuiPort = 18384, applied = null))
+        assertFalse(base.requiresRestart(runningGuiPort = 18384, applied = null, runningLaunchHash = baseHash))
+        assertTrue(
+            base.copy(proxy = "socks5://127.0.0.1:17890")
+                .requiresRestart(runningGuiPort = 18384, applied = null, runningLaunchHash = baseHash),
+        )
+        assertTrue(
+            base.copy(localDiscovery = false)
+                .requiresRestart(runningGuiPort = 18384, applied = null, runningLaunchHash = baseHash),
+        )
+        assertTrue(
+            base.copy(env = mapOf("GOGC" to "30"))
+                .requiresRestart(runningGuiPort = 18384, applied = null, runningLaunchHash = baseHash),
+        )
+        assertEquals(
+            base.copy(env = linkedMapOf("A" to "1", "B" to "2")).launchHash(),
+            base.copy(env = linkedMapOf("B" to "2", "A" to "1")).launchHash(),
+        )
+        assertTrue(base.copy(env = mapOf("GOGC" to "30")).requiresRestart(runningGuiPort = 18384, applied = base))
+        assertTrue(base.copy(proxy = "socks5://127.0.0.1:17890").isProxyOnlyChangeFrom(applied = base, runningGuiPort = 18384))
+        assertFalse(base.copy(env = mapOf("GOGC" to "30")).isProxyOnlyChangeFrom(applied = base, runningGuiPort = 18384))
+    }
+
+    @Test
+    fun `proxy resolution honors manual switch and dynamic m2m port`() {
+        // 代理开关默认关闭：即使配置了代理也直连
+        assertEquals("", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = false, configuredProxy = "m2m", m2mLocalProxyPort = 17890))
+        assertEquals("", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = false, configuredProxy = "socks5://127.0.0.1:7890", m2mLocalProxyPort = 17890))
+
+        // 开启后：m2m 跟随实时端口，m2m 未运行时回退直连
+        assertEquals("socks5://127.0.0.1:17890", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = true, configuredProxy = "m2m", m2mLocalProxyPort = 17890))
+        assertEquals("socks5://127.0.0.1:27890", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = true, configuredProxy = "M2M", m2mLocalProxyPort = 27890))
+        assertEquals("", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = true, configuredProxy = "m2m", m2mLocalProxyPort = 0))
+
+        // 开启后：固定代理地址直接生效；未配置则仍直连
+        assertEquals("socks5://127.0.0.1:7890", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = true, configuredProxy = "socks5://127.0.0.1:7890", m2mLocalProxyPort = 0))
+        assertEquals("", SyncthingEnvHelper.resolveEffectiveProxy(proxyEnabled = true, configuredProxy = "", m2mLocalProxyPort = 17890))
+    }
+
+    @Test
+    fun `buildEnvMap merges custom env and enforces direct proxy when switch is off`() {
+        val withSocks =
+            SyncthingEnvHelper.buildEnvMap(
+                sqliteTmpDir = "/tmp/st",
+                gatewayIpv4 = "192.168.1.1",
+                proxy = "socks5://127.0.0.1:17890",
+                forceDirectProxy = false,
+                customEnv = mapOf("GOGC" to "30", "ALL_PROXY_NO_FALLBACK" to "1"),
+            )
+        assertEquals("/tmp/st", withSocks["SQLITE_TMPDIR"])
+        assertEquals("30", withSocks["GOGC"])
+        assertEquals("48MiB", withSocks["GOMEMLIMIT"])
+        assertEquals("1", withSocks["ALL_PROXY_NO_FALLBACK"])
+        assertEquals("socks5://127.0.0.1:17890", withSocks["all_proxy"])
+        assertEquals("", withSocks["http_proxy"])
+        assertEquals("127.0.0.1,localhost", withSocks["NO_PROXY"])
+
+        // 开关关闭时即使自定义 env 里写了 all_proxy 也必须清空
+        val forcedDirect =
+            SyncthingEnvHelper.buildEnvMap(
+                sqliteTmpDir = "/tmp/st",
+                gatewayIpv4 = null,
+                proxy = "",
+                forceDirectProxy = true,
+                customEnv = mapOf("all_proxy" to "socks5://127.0.0.1:17890", "STTRACE" to "model"),
+            )
+        assertEquals("", forcedDirect["all_proxy"])
+        assertEquals("", forcedDirect["ALL_PROXY"])
+        assertEquals("", forcedDirect["http_proxy"])
+        assertEquals("model", forcedDirect["STTRACE"])
+
+        // 代理为空（即使 forceDirectProxy=false）也必须清空 customEnv 夹带的代理变量，杜绝绕过与重启循环
+        val emptyProxyCleared =
+            SyncthingEnvHelper.buildEnvMap(
+                sqliteTmpDir = "/tmp/st",
+                gatewayIpv4 = null,
+                proxy = "",
+                forceDirectProxy = false,
+                customEnv = mapOf("all_proxy" to "socks5://127.0.0.1:17890", "HTTP_PROXY" to "http://127.0.0.1:8080"),
+            )
+        assertEquals("", emptyProxyCleared["all_proxy"])
+        assertEquals("", emptyProxyCleared["ALL_PROXY"])
+        assertEquals("", emptyProxyCleared["http_proxy"])
+        assertEquals("", emptyProxyCleared["HTTP_PROXY"])
+
+        // 含认证凭据的代理 URL 展示与日志脱敏
+        assertEquals(
+            "socks5://***@1.2.3.4:1080",
+            SyncthingEnvHelper.redactProxy("socks5://alice:s3cr3t@1.2.3.4:1080"),
+        )
+    }
+
+    @Test
+    fun `value change debouncer ignores transient flips and resets timer on new target`() {
+        val debouncer = SyncthingValueChangeDebouncer<String>(delayMs = 15_000L)
+
+        // m2m 短暂掉线：进入观察期
+        val d1 = debouncer.evaluate("socks5://127.0.0.1:17890", "", nowMs = 1_000L)
+        assertFalse(d1.shouldApply)
+        assertTrue(d1.justChanged)
+
+        // 5s 后 m2m 恢复原端口：立即取消防抖
+        val d2 = debouncer.evaluate("socks5://127.0.0.1:17890", "socks5://127.0.0.1:17890", nowMs = 6_000L)
+        assertFalse(d2.shouldApply)
+        assertFalse(d2.justChanged)
+
+        // 切到新端口：计时，未满 15s 不触发，满 15s 触发
+        val d3 = debouncer.evaluate("socks5://127.0.0.1:17890", "socks5://127.0.0.1:27890", nowMs = 10_000L)
+        assertFalse(d3.shouldApply)
+        assertTrue(d3.justChanged)
+
+        val d4 = debouncer.evaluate("socks5://127.0.0.1:17890", "socks5://127.0.0.1:27890", nowMs = 20_000L)
+        assertFalse(d4.shouldApply)
+
+        val d5 = debouncer.evaluate("socks5://127.0.0.1:17890", "socks5://127.0.0.1:27890", nowMs = 25_000L)
+        assertTrue(d5.shouldApply)
+    }
+
+    @Test
+    fun `syncthing output resolves action from options or message payload`() {
+        val dynamicSpec = SyncthingOutput.parseOptions(emptyMap())
+        assertEquals(
+            SyncthingOutput.Action.PROXY_TOGGLE,
+            SyncthingOutput.resolveAction(dynamicSpec, "proxy_toggle".toByteArray()),
+        )
+        assertEquals(
+            SyncthingOutput.Action.PROXY_DISABLE,
+            SyncthingOutput.resolveAction(dynamicSpec, "proxyOff".toByteArray()),
+        )
+        assertEquals(SyncthingOutput.Action.PROXY_ENABLE, SyncthingOutput.parseAction("enableProxy"))
+        assertEquals(null, SyncthingOutput.parseAction("unknown"))
     }
 }

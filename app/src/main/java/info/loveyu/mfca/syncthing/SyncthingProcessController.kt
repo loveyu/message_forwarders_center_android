@@ -10,6 +10,7 @@ import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.StoragePathResolver
 import java.util.zip.GZIPInputStream
+import org.json.JSONObject
 
 /**
  * `:syncthing` 独立进程底层控制器：
@@ -56,6 +57,8 @@ internal object SyncthingProcessController {
                 putExtra(SyncthingPluginService.EXTRA_GUI_PORT, guiPort)
                 putExtra(SyncthingPluginService.EXTRA_LOCAL_DISCOVERY, options.localDiscovery)
                 putExtra(SyncthingPluginService.EXTRA_PROXY, options.proxy)
+                putExtra(SyncthingPluginService.EXTRA_FORCE_DIRECT_PROXY, options.forceDirectProxy)
+                putExtra(SyncthingPluginService.EXTRA_ENV_JSON, JSONObject(options.env).toString())
             }
         try {
             // 先绑定服务以继承宿主前台优先级并绕开 Android 8+ 后台 startService 限制
@@ -266,11 +269,38 @@ internal data class SyncthingLaunchOptions(
     val guiPort: Int,
     val localDiscovery: Boolean,
     val proxy: String,
+    val forceDirectProxy: Boolean = false,
+    val env: Map<String, String> = emptyMap(),
 ) {
-    fun requiresRestart(runningGuiPort: Int?, applied: SyncthingLaunchOptions?): Boolean {
+    fun launchHash(): String =
+        SyncthingEnvHelper.computeLaunchHash(
+            guiPort = guiPort,
+            localDiscovery = localDiscovery,
+            proxy = proxy,
+            forceDirectProxy = forceDirectProxy,
+            customEnv = env,
+        )
+
+    fun requiresRestart(
+        runningGuiPort: Int?,
+        applied: SyncthingLaunchOptions?,
+        runningLaunchHash: String? = null,
+    ): Boolean {
         if (applied != null && applied != this) return true
         if (runningGuiPort != null && runningGuiPort in 1024..65535 && runningGuiPort != guiPort) return true
+        if (!runningLaunchHash.isNullOrBlank() && runningLaunchHash != launchHash()) return true
         return false
+    }
+
+    /** 判断本次变更是否仅涉及代理地址变化（用于对动态 m2m 代理短暂波动做防抖）。 */
+    fun isProxyOnlyChangeFrom(applied: SyncthingLaunchOptions?, runningGuiPort: Int?): Boolean {
+        if (applied == null) return false
+        if (runningGuiPort != null && runningGuiPort in 1024..65535 && runningGuiPort != guiPort) return false
+        return applied.guiPort == guiPort &&
+            applied.localDiscovery == localDiscovery &&
+            applied.forceDirectProxy == forceDirectProxy &&
+            applied.env == env &&
+            applied.proxy != proxy
     }
 }
 

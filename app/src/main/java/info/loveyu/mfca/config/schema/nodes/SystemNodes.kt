@@ -221,8 +221,12 @@ object SyncthingNode {
                 default = true
             }
             string("proxy") {
-                description = "可选代理地址（如 socks5://127.0.0.1:7890；留空直连物理网络）"
+                description = "可选代理目标配置（如 socks5://127.0.0.1:17890 或 \"m2m\" 自动跟随本机 m2m 代理）；仅作为代理配置，默认关闭，需在工具页手动开启或通过规则动作触发并持久化生效"
                 default = ""
+            }
+            objectNode("env") {
+                description = "自定义环境变量（传递给 Syncthing Go 运行时，可覆盖 GOGC/GOMEMLIMIT 或设置 ALL_PROXY_NO_FALLBACK、STTRACE 等）"
+                any("*") { description = "环境变量值（标量自动转为字符串）" }
             }
         }
     }

@@ -59,6 +59,7 @@ data class SyncthingConfig(
     val denyCondition: String? = null,
     val localDiscovery: Boolean = true,
     val proxy: String = "",
+    val env: Map<String, String> = emptyMap(),
 )
 
 data class PluginConfig(

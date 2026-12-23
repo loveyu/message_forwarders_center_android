@@ -116,12 +116,30 @@ internal class DebugApiSyncthingHandlers(
                     }
                 "set_mode", "setmode" -> {
                     val mode = SyncthingControlMode.fromKey(json.optString("mode"))
-                    runCatching {
-                        SyncthingPluginManager.setControlMode(context, mode)
-                        SyncthingPluginManager.onTick(context)
-                        SyncthingPluginManager.getStatus(context, includeRestSummary = true)
-                    }
+                    SyncthingPluginManager.setControlModeAndSync(context, mode)
                 }
+                "set_proxy", "setproxy" -> {
+                    val enabled = json.optBoolean("enabled", false)
+                    val debounced = json.optBoolean("debounced", false)
+                    SyncthingPluginManager.setProxyEnabled(context, enabled = enabled, debounced = debounced)
+                }
+                "proxy_enable", "proxyenable" ->
+                    SyncthingPluginManager.setProxyEnabled(
+                        context,
+                        enabled = true,
+                        debounced = json.optBoolean("debounced", false),
+                    )
+                "proxy_disable", "proxydisable" ->
+                    SyncthingPluginManager.setProxyEnabled(
+                        context,
+                        enabled = false,
+                        debounced = json.optBoolean("debounced", false),
+                    )
+                "toggle_proxy", "toggleproxy", "proxy_toggle", "proxytoggle" ->
+                    SyncthingPluginManager.toggleProxyEnabled(
+                        context,
+                        debounced = json.optBoolean("debounced", false),
+                    )
                 else -> return ApiResult.error(Status.BAD_REQUEST, "不支持的 action: $action")
             }
 

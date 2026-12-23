@@ -33,6 +33,8 @@ internal class SyncthingPluginService : Service() {
         const val EXTRA_GUI_PORT = "gui_port"
         const val EXTRA_LOCAL_DISCOVERY = "local_discovery"
         const val EXTRA_PROXY = "proxy"
+        const val EXTRA_FORCE_DIRECT_PROXY = "force_direct_proxy"
+        const val EXTRA_ENV_JSON = "env_json"
 
         private val lock = Any()
         private val core = SyncthingPluginCore()
@@ -44,6 +46,8 @@ internal class SyncthingPluginService : Service() {
 
         @Volatile private var multicastLock: WifiManager.MulticastLock? = null
         @Volatile private var activeGuiPort: Int = SyncthingPaths.DEFAULT_GUI_PORT
+        @Volatile private var activeProxyDisplay: String = ""
+        @Volatile private var activeLaunchHash: String = ""
         @Volatile private var lastError: String? = null
     }
 
@@ -77,8 +81,10 @@ internal class SyncthingPluginService : Service() {
                 ?: SyncthingPaths.DEFAULT_GUI_PORT
         val localDiscovery = intent?.getBooleanExtra(EXTRA_LOCAL_DISCOVERY, true) ?: true
         val proxy = intent?.getStringExtra(EXTRA_PROXY).orEmpty().trim()
+        val forceDirectProxy = intent?.getBooleanExtra(EXTRA_FORCE_DIRECT_PROXY, false) ?: false
+        val customEnv = parseEnvJson(intent?.getStringExtra(EXTRA_ENV_JSON))
         startSeq.incrementAndGet()
-        worker.execute { startPlugin(guiPort, localDiscovery, proxy) }
+        worker.execute { startPlugin(guiPort, localDiscovery, proxy, forceDirectProxy, customEnv) }
     }
 
     override fun onDestroy() {
@@ -89,29 +95,47 @@ internal class SyncthingPluginService : Service() {
         super.onDestroy()
     }
 
-    private fun startPlugin(guiPort: Int, localDiscovery: Boolean, proxy: String) {
+    private fun startPlugin(
+        guiPort: Int,
+        localDiscovery: Boolean,
+        proxy: String,
+        forceDirectProxy: Boolean,
+        customEnv: Map<String, String>,
+    ) {
         synchronized(lock) {
             val appCtx = applicationContext
+            val launchHash =
+                SyncthingEnvHelper.computeLaunchHash(
+                    guiPort = guiPort,
+                    localDiscovery = localDiscovery,
+                    proxy = proxy,
+                    forceDirectProxy = forceDirectProxy,
+                    customEnv = customEnv,
+                )
+            val redactedProxy = SyncthingEnvHelper.redactProxy(if (forceDirectProxy) "" else proxy)
+
             val soFile = PluginManager.getInstalledPath(appCtx, SyncthingPaths.PLUGIN_NAME)
             if (!soFile.exists() || soFile.length() == 0L) {
                 lastError = "未安装 libsyncthing_plugin.so"
-                writeState(running = false, guiPort = guiPort, error = lastError)
+                writeState(running = false, guiPort = guiPort, proxy = redactedProxy, launchHash = launchHash, error = lastError)
                 return
             }
 
-            if (core.isRunning() && activeGuiPort == guiPort) {
+            if (core.isRunning() && activeGuiPort == guiPort && activeLaunchHash == launchHash) {
                 lastError = null
-                writeState(running = true, guiPort = guiPort, error = null)
+                writeState(running = true, guiPort = guiPort, proxy = activeProxyDisplay, launchHash = activeLaunchHash, error = null)
                 return
             }
-            if (core.isRunning() && activeGuiPort != guiPort) {
+            if (core.isRunning()) {
                 stopPluginLocked(clearLastError = true)
             }
 
             // 在耗时 dlopen/启动前先落盘本进程 PID，确保主进程启动超时或清理路径能准确识别并回收本进程
             activeGuiPort = guiPort
+            activeProxyDisplay = redactedProxy
+            activeLaunchHash = launchHash
             lastError = null
-            writeState(running = false, guiPort = guiPort, error = null)
+            writeState(running = false, guiPort = guiPort, proxy = redactedProxy, launchHash = launchHash, error = null)
 
             try {
                 if (!core.isLoaded()) {
@@ -129,28 +153,16 @@ internal class SyncthingPluginService : Service() {
                     localDiscovery && SyncthingConfigHelper.isLocalDiscoveryEnabled(configFile, fallback = true)
                 updateMulticastLock(appCtx, needMulticast)
 
-                val env =
-                    JSONObject().apply {
-                        put("SQLITE_TMPDIR", sqliteTmp.absolutePath)
-                        put("STVERSIONEXTRA", "FlowGate")
-                        // Go 插件侧在 applyEnv() 中通过 runtime/debug 显式应用 GOGC / GOMEMLIMIT
-                        put("GOGC", "50")
-                        put("GOMEMLIMIT", "48MiB")
-                        resolveGatewayIpv4(appCtx)?.let { put("FALLBACK_NET_GATEWAY_IPV4", it) }
-                        if (proxy.isNotEmpty()) {
-                            put("all_proxy", proxy)
-                            if (proxy.startsWith("http://", ignoreCase = true) ||
-                                proxy.startsWith("https://", ignoreCase = true)
-                            ) {
-                                put("http_proxy", proxy)
-                                put("https_proxy", proxy)
-                            }
-                        } else {
-                            put("all_proxy", "")
-                            put("http_proxy", "")
-                            put("https_proxy", "")
-                        }
-                    }
+                val envMap =
+                    SyncthingEnvHelper.buildEnvMap(
+                        sqliteTmpDir = sqliteTmp.absolutePath,
+                        gatewayIpv4 = resolveGatewayIpv4(appCtx),
+                        proxy = proxy,
+                        forceDirectProxy = forceDirectProxy,
+                        customEnv = customEnv,
+                    )
+                val env = JSONObject().apply { envMap.forEach { (k, v) -> put(k, v) } }
+                val effectiveProxyDisplay = SyncthingEnvHelper.redactProxy(envMap["all_proxy"].orEmpty())
 
                 val startConfig =
                     JSONObject().apply {
@@ -172,17 +184,19 @@ internal class SyncthingPluginService : Service() {
                 }
 
                 activeGuiPort = guiPort
+                activeProxyDisplay = effectiveProxyDisplay
+                activeLaunchHash = launchHash
                 lastError = null
-                writeState(running = true, guiPort = guiPort, error = null)
+                writeState(running = true, guiPort = guiPort, proxy = effectiveProxyDisplay, launchHash = launchHash, error = null)
                 Log.i(
                     TAG,
-                    ":syncthing 已启动: pid=${Process.myPid()}, version=${core.version()}, gui=127.0.0.1:$guiPort",
+                    ":syncthing 已启动: pid=${Process.myPid()}, version=${core.version()}, gui=127.0.0.1:$guiPort, proxy=${effectiveProxyDisplay.ifEmpty { "direct" }}",
                 )
             } catch (t: Throwable) {
                 releaseMulticastLock()
                 val err = t.message ?: t::class.java.simpleName
                 lastError = err
-                writeState(running = false, guiPort = guiPort, error = err)
+                writeState(running = false, guiPort = guiPort, proxy = activeProxyDisplay, launchHash = activeLaunchHash, error = err)
                 Log.e(TAG, ":syncthing 启动失败: $err")
             }
         }
@@ -213,7 +227,13 @@ internal class SyncthingPluginService : Service() {
             if (clearLastError || wasRunning) {
                 lastError = null
             }
-            writeState(running = false, guiPort = activeGuiPort, error = lastError)
+            writeState(
+                running = false,
+                guiPort = activeGuiPort,
+                proxy = activeProxyDisplay,
+                launchHash = activeLaunchHash,
+                error = lastError,
+            )
             Log.i(TAG, ":syncthing 已优雅停止 (pid=${Process.myPid()})")
         }
     }
@@ -261,7 +281,23 @@ internal class SyncthingPluginService : Service() {
         }.getOrNull()
     }
 
-    private fun writeState(running: Boolean, guiPort: Int, error: String?) {
+    private fun parseEnvJson(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next().trim()
+                if (key.isNotEmpty() && !obj.isNull(key)) {
+                    result[key] = obj.optString(key, "")
+                }
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeState(running: Boolean, guiPort: Int, proxy: String, launchHash: String, error: String?) {
         val stateFile = SyncthingPaths.stateFile(applicationContext)
         val tmp = File(stateFile.parentFile, ".${stateFile.name}.${System.nanoTime()}.tmp")
         val json =
@@ -272,6 +308,8 @@ internal class SyncthingPluginService : Service() {
                 put("version", core.version() ?: JSONObject.NULL)
                 put("deviceId", core.deviceId() ?: JSONObject.NULL)
                 put("guiPort", guiPort)
+                put("proxy", proxy)
+                put("launchHash", launchHash)
                 put("error", error?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
                 put("updatedAtMs", System.currentTimeMillis())
             }

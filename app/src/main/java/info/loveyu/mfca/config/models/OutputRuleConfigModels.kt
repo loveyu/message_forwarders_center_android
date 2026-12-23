@@ -77,7 +77,7 @@ data class InternalOutputConfig(
 )
 
 enum class InternalOutputType {
-    clipboard, file, broadcast, notify, clipboardHistory, shell
+    clipboard, file, broadcast, notify, clipboardHistory, shell, syncthing
 }
 
 data class NotifyOptions(

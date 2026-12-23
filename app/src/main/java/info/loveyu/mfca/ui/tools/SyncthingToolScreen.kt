@@ -141,10 +141,12 @@ internal fun SyncthingToolScreen(onBack: () -> Unit) {
                         onOpenWebGui = { context.startActivity(SyncthingWebGuiActivity.createIntent(context, cur.guiPort)) },
                         onSelectMode = { mode ->
                             runAction("切换模式(${mode.label})") {
-                                runCatching {
-                                    SyncthingPluginManager.setControlMode(context, mode)
-                                    SyncthingPluginManager.onTick(context)
-                                }
+                                SyncthingPluginManager.setControlModeAndSync(context, mode)
+                            }
+                        },
+                        onToggleProxy = { enabled ->
+                            runAction(if (enabled) "开启代理" else "关闭代理") {
+                                SyncthingPluginManager.setProxyEnabled(context, enabled = enabled, debounced = false)
                             }
                         },
                     )

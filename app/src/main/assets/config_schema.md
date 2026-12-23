@@ -1072,11 +1072,11 @@ Internal output sinks (clipboard, file, broadcast, notify)
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `name` | string | ✓ |  | Unique output name referenced by rules |
-| `type` | enum | ✓ |  | Internal output type `clipboard` / `file` / `broadcast` / `notify` / `clipboardHistory` / `shell` |
+| `type` | enum | ✓ |  | Internal output type `clipboard` / `file` / `broadcast` / `notify` / `clipboardHistory` / `shell` / `syncthing` |
 | `basePath` | string |  |  | Base path for file output |
 | `fileName` | string |  |  | File name template for file output |
 | `channel` | string |  |  | Notification channel ID or broadcast channel |
-| `options` | any |  |  | Type-specific options (file: append; notify: title/popup/persistent; broadcast: mode=explicit, action, package, receiver, extras; shell: runtime=local\|termux, command, args, workingDir, timeout, env, passDataAsStdin, background) |
+| `options` | any |  |  | Type-specific options (file: append; notify: title/popup/persistent; broadcast: mode=explicit, action, package, receiver, extras; shell: runtime=local\|termux, command, args, workingDir, timeout, env, passDataAsStdin, background; syncthing: action=proxyEnable\|proxyDisable\|proxyToggle\|start\|stop\|restart, debounceMs) |
 | `queue` | object |  |  |  |
 | `format` | any |  |  | Output format: string template or list of format steps |
 | `when` | string |  |  | Enable condition (e.g. network=wifi&ssid=MyWiFi) |
@@ -1352,4 +1352,16 @@ Syncthing 独立进程文件同步插件配置（通过 plugin.syncthingCore 下
 | `when` | string |  |  | 允许运行的条件表达式（复用网络/WiFi分组/充电条件语法，不满足时自动停止进程） |
 | `deny` | string |  |  | 禁止运行的条件表达式（命中时自动停止进程） |
 | `localDiscovery` | boolean |  | `true` | 是否申请 WiFi MulticastLock 以支持 Android 11+ 局域网本地发现 |
-| `proxy` | string |  | `` | 可选代理地址（如 socks5://127.0.0.1:7890；留空直连物理网络） |
+| `proxy` | string |  | `` | 可选代理目标配置（如 socks5://127.0.0.1:17890 或 "m2m" 自动跟随本机 m2m 代理）；仅作为代理配置，默认关闭，需在工具页手动开启或通过规则动作触发并持久化生效 |
+| `env` | object |  |  | 自定义环境变量（传递给 Syncthing Go 运行时，可覆盖 GOGC/GOMEMLIMIT 或设置 ALL_PROXY_NO_FALLBACK、STTRACE 等） |
+
+### `env`
+
+自定义环境变量（传递给 Syncthing Go 运行时，可覆盖 GOGC/GOMEMLIMIT 或设置 ALL_PROXY_NO_FALLBACK、STTRACE 等）
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | 环境变量值（标量自动转为字符串） |

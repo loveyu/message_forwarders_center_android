@@ -147,7 +147,7 @@ object OutputNodes {
                 }
                 enum(
                     "type",
-                    listOf("clipboard", "file", "broadcast", "notify", "clipboardHistory", "shell"),
+                    listOf("clipboard", "file", "broadcast", "notify", "clipboardHistory", "shell", "syncthing"),
                 ) {
                     required()
                     description = "Internal output type"
@@ -159,7 +159,8 @@ object OutputNodes {
                     description =
                         "Type-specific options (file: append; notify: title/popup/persistent; " +
                             "broadcast: mode=explicit, action, package, receiver, extras; " +
-                            "shell: runtime=local|termux, command, args, workingDir, timeout, env, passDataAsStdin, background)"
+                            "shell: runtime=local|termux, command, args, workingDir, timeout, env, passDataAsStdin, background; " +
+                            "syncthing: action=proxyEnable|proxyDisable|proxyToggle|start|stop|restart, debounceMs)"
                 }
                 objectNode("queue") {
                     string("name") { required() }

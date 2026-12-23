@@ -120,6 +120,13 @@ internal fun parsePlugin(plugin: Any?): PluginConfig {
 internal fun parseSyncthing(raw: Any?): SyncthingConfig {
     val map = raw as? Map<*, *> ?: return SyncthingConfig()
     val port = (map["guiPort"] as? Number)?.toInt()?.takeIf { it in 1024..65535 } ?: 18384
+    val envMap = linkedMapOf<String, String>()
+    (map["env"] as? Map<*, *>)?.forEach { (k, v) ->
+        val key = k?.toString()?.trim().orEmpty()
+        if (key.isNotEmpty() && v != null) {
+            envMap[key] = v.toString()
+        }
+    }
     return SyncthingConfig(
         enabled = map["enabled"] as? Boolean ?: false,
         guiPort = port,
@@ -127,6 +134,7 @@ internal fun parseSyncthing(raw: Any?): SyncthingConfig {
         denyCondition = (map["deny"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
         localDiscovery = map["localDiscovery"] as? Boolean ?: true,
         proxy = (map["proxy"] as? String)?.trim().orEmpty(),
+        env = envMap,
     )
 }
 
@@ -448,6 +456,7 @@ internal fun parseInternalOutputType(type: String?): InternalOutputType? {
         "notify" -> InternalOutputType.notify
         "clipboardhistory" -> InternalOutputType.clipboardHistory
         "shell" -> InternalOutputType.shell
+        "syncthing" -> InternalOutputType.syncthing
         else -> {
             LogManager.logError("CONFIG", "Unknown internal output type: $type")
             LogManager.showToast("未知的输出类型: $type")

@@ -13,6 +13,7 @@ import info.loveyu.mfca.output.file.FileOutput
 import info.loveyu.mfca.output.http.HttpOutput
 import info.loveyu.mfca.output.internal.BroadcastOutput
 import info.loveyu.mfca.output.internal.ShellOutput
+import info.loveyu.mfca.output.internal.SyncthingOutput
 import info.loveyu.mfca.output.InternalOutput
 import info.loveyu.mfca.output.mqtt.MqttOutput
 import info.loveyu.mfca.output.notify.NotifyOutput
@@ -288,6 +289,7 @@ object OutputManager {
             InternalOutputType.notify -> NotifyOutput(ctx, config.name, config)
             InternalOutputType.clipboardHistory -> ClipboardHistoryOutput(ctx, config.name, config)
             InternalOutputType.shell -> ShellOutput(ctx, config.name, config)
+            InternalOutputType.syncthing -> SyncthingOutput(ctx, config.name, config)
         }
     }
 }

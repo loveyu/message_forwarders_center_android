@@ -15,6 +15,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.syncthing.SyncthingControlMode
+import info.loveyu.mfca.syncthing.SyncthingEnvHelper
 import info.loveyu.mfca.syncthing.SyncthingFolderSummary
 import info.loveyu.mfca.syncthing.SyncthingStatus
 import java.util.Locale
@@ -54,6 +56,10 @@ internal fun SyncthingStatusCard(status: SyncthingStatus, onCopyId: (String) -> 
                 SmallBadge("版本 ${status.version ?: "-"}")
                 SmallBadge("PID ${if (status.pid > 0) status.pid else "-"}")
                 SmallBadge("端口 ${status.guiPort}")
+                SmallBadge(
+                    text = if (status.effectiveProxy.isNotBlank()) "代理 ${status.effectiveProxy.removePrefix("socks5://")}" else "直连",
+                    highlight = status.effectiveProxy.isNotBlank(),
+                )
                 SmallBadge("设备 ${status.connectedDevices}/${status.totalDevices}", highlight = status.connectedDevices > 0)
                 SmallBadge("插件 ${formatPluginSize(status.soSizeBytes)}")
             }
@@ -108,7 +114,23 @@ internal fun SyncthingControlCard(
     onRestart: () -> Unit,
     onOpenWebGui: () -> Unit,
     onSelectMode: (SyncthingControlMode) -> Unit,
+    onToggleProxy: (Boolean) -> Unit,
 ) {
+    val hasConfiguredProxy = status.configuredProxy.isNotBlank()
+    val canToggleProxy = !busy && (hasConfiguredProxy || status.proxyEnabled)
+    val proxyHint =
+        when {
+            !hasConfiguredProxy && !status.proxyEnabled ->
+                "未配置 syncthing.proxy（在 YAML 配置为 m2m 或代理地址后可手动开启）"
+            !hasConfiguredProxy && status.proxyEnabled ->
+                "开关已开启，但配置中未设置 syncthing.proxy，当前直连物理网络"
+            status.proxyEnabled && status.effectiveProxy.isNotBlank() ->
+                "已开启 · 生效代理: ${status.effectiveProxy}"
+            status.proxyEnabled && SyncthingEnvHelper.isM2mProxyTarget(status.configuredProxy) ->
+                "已开启 · 目标 m2m（内置代理未运行，暂走直连）"
+            else ->
+                "已关闭（默认直连）· 配置目标: ${status.configuredProxy}"
+        }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -134,6 +156,21 @@ internal fun SyncthingControlCard(
                         label = { Text(mode.label) },
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("代理开关", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(proxyHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = status.proxyEnabled,
+                    enabled = canToggleProxy,
+                    onCheckedChange = onToggleProxy,
+                )
             }
         }
     }

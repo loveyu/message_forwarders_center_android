@@ -151,6 +151,7 @@ internal fun buildInternalOutputStatus(
         InternalOutputType.notify -> "Notify"
         InternalOutputType.clipboardHistory -> "Clipboard History"
         InternalOutputType.shell -> "Shell"
+        InternalOutputType.syncthing -> "Syncthing"
     }
     val details = buildString {
         append("Type: $typeStr")

@@ -126,6 +126,9 @@ internal object SyncthingRuntimeProbe {
         context: Context,
         fallbackGuiPort: Int,
         controlMode: SyncthingControlMode,
+        proxyEnabled: Boolean,
+        configuredProxy: String,
+        targetEffectiveProxy: String,
         condition: NetworkChecker.EnableResult,
         includeRestSummary: Boolean,
     ): SyncthingStatus {
@@ -161,6 +164,13 @@ internal object SyncthingRuntimeProbe {
             snapshot?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
                 ?: if (runningFromSnapshot && !restAlive) "进程存活但本地 Web GUI 未就绪" else null
 
+        val snapshotProxy =
+            if (running && snapshot != null && snapshot.has("proxy") && !snapshot.isNull("proxy")) {
+                SyncthingEnvHelper.redactProxy(snapshot.optString("proxy", ""))
+            } else {
+                targetEffectiveProxy
+            }
+
         return SyncthingStatus(
             installed = installed,
             hasBackupSo = PluginManager.hasBackup(appCtx, SyncthingPaths.PLUGIN_NAME),
@@ -176,6 +186,9 @@ internal object SyncthingRuntimeProbe {
             homeDir = SyncthingPaths.homeDir(appCtx).absolutePath,
             logFile = SyncthingPaths.logFile(appCtx).absolutePath,
             controlMode = controlMode,
+            proxyEnabled = proxyEnabled,
+            configuredProxy = configuredProxy,
+            effectiveProxy = snapshotProxy,
             conditionMatched = condition.enabled,
             conditionReason = condition.reason,
             connectedDevices = connected,
