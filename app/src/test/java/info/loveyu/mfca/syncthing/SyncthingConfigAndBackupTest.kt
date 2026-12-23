@@ -16,6 +16,7 @@ import net.lingala.zip4j.model.enums.EncryptionMethod
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -281,12 +282,40 @@ class SyncthingConfigAndBackupTest {
                 customEnv = mapOf("GOGC" to "30", "ALL_PROXY_NO_FALLBACK" to "1"),
             )
         assertEquals("/tmp/st", withSocks["SQLITE_TMPDIR"])
+        assertEquals("/tmp/st", withSocks["TMPDIR"])
         assertEquals("30", withSocks["GOGC"])
         assertEquals("48MiB", withSocks["GOMEMLIMIT"])
         assertEquals("1", withSocks["ALL_PROXY_NO_FALLBACK"])
         assertEquals("socks5://127.0.0.1:17890", withSocks["all_proxy"])
         assertEquals("", withSocks["http_proxy"])
+        assertEquals("", withSocks["HTTP_PROXY"])
+        assertEquals("", withSocks["HTTPS_PROXY"])
         assertEquals("127.0.0.1,localhost", withSocks["NO_PROXY"])
+
+        // 开启代理时：customEnv 中残留的大写 HTTP_PROXY/HTTPS_PROXY 必须被清空，自定义 NO_PROXY 兜底保留本机回环，宿主保留键必须被拦截
+        val withSocksAndOverrides =
+            SyncthingEnvHelper.buildEnvMap(
+                sqliteTmpDir = "/tmp/st",
+                gatewayIpv4 = null,
+                proxy = "socks5://127.0.0.1:17890",
+                forceDirectProxy = false,
+                customEnv =
+                    mapOf(
+                        "HTTP_PROXY" to "http://127.0.0.1:9999",
+                        "HTTPS_PROXY" to "http://127.0.0.1:9999",
+                        "NO_PROXY" to "10.0.0.0/8,localhost",
+                        "STGUIADDRESS" to "0.0.0.0:8384",
+                        "STGUIAPIKEY" to "evil-key",
+                        "STHOMEDIR" to "/evil",
+                    ),
+            )
+        assertEquals("", withSocksAndOverrides["HTTP_PROXY"])
+        assertEquals("", withSocksAndOverrides["HTTPS_PROXY"])
+        assertEquals("127.0.0.1,localhost,10.0.0.0/8", withSocksAndOverrides["NO_PROXY"])
+        assertEquals("127.0.0.1,localhost,10.0.0.0/8", withSocksAndOverrides["no_proxy"])
+        assertEquals("", withSocksAndOverrides["STGUIADDRESS"])
+        assertEquals("", withSocksAndOverrides["STGUIAPIKEY"])
+        assertNull(withSocksAndOverrides["STHOMEDIR"])
 
         // 开关关闭时即使自定义 env 里写了 all_proxy 也必须清空
         val forcedDirect =

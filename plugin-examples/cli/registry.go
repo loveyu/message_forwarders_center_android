@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const pluginVersion = "flowgate-cli-1.0.0"
+
 // Invocation 描述单次命令行调用上下文（独立于主进程全局 stdin/stdout/cwd）。
 type Invocation struct {
 	Ctx     context.Context

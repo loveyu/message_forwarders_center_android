@@ -1,3 +1,5 @@
+//go:build android && cgo
+
 package main
 
 /*
@@ -22,8 +24,6 @@ import (
 	"encoding/json"
 	"unsafe"
 )
-
-const pluginVersion = "flowgate-cli-1.0.0"
 
 //export Java_info_loveyu_mfca_plugin_CliPluginCore_nativeGetVersion
 func Java_info_loveyu_mfca_plugin_CliPluginCore_nativeGetVersion(env *C.JNIEnv, obj C.jobject) C.jstring {

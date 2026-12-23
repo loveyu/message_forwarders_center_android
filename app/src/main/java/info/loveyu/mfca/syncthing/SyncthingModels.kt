@@ -25,6 +25,8 @@ internal object SyncthingEnvHelper {
     const val M2M_PROXY_KEYWORD = "m2m"
     private const val DEFAULT_NO_PROXY = "127.0.0.1,localhost"
     private val PROXY_ENV_KEYS = listOf("all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY")
+    private val HOST_MANAGED_ENV_KEYS = setOf("STGUIADDRESS", "STGUIAPIKEY", "STGUIAUTH", "STHOMEDIR", "STNOUPGRADE", "STMONITORED")
+    private val CLEAR_HOST_OVERRIDE_KEYS = listOf("STGUIADDRESS", "STGUIAPIKEY", "STGUIAUTH")
 
     /** 判断配置中的代理目标是否为动态跟随本机 m2m 代理。 */
     fun isM2mProxyTarget(configuredProxy: String): Boolean =
@@ -86,7 +88,7 @@ internal object SyncthingEnvHelper {
 
     /**
      * 合并最终传给 Syncthing Go 运行时的环境变量：
-     * 内置默认值 -> 用户自定义 `syncthing.env` -> 代理开关（关闭或未配置代理时强制清空全部代理变量，杜绝 `env` 夹带导致绕过或无限重启；开启且代理非空时覆盖代理地址，不覆写用户自定义 `NO_PROXY`）。
+     * 内置默认值 -> 用户自定义 `syncthing.env`（忽略宿主托管保留键）-> 代理开关（同步处理大小写代理变量，并为自定义 `NO_PROXY` 兜底本机回环）。
      */
     fun buildEnvMap(
         sqliteTmpDir: String,
@@ -97,7 +99,7 @@ internal object SyncthingEnvHelper {
     ): LinkedHashMap<String, String> {
         val env = linkedMapOf<String, String>()
         env["SQLITE_TMPDIR"] = sqliteTmpDir
-        env["STVERSIONEXTRA"] = "FlowGate"
+        env["TMPDIR"] = sqliteTmpDir
         // Go 插件侧在 applyEnv() 中通过 runtime/debug 显式应用 GOGC / GOMEMLIMIT
         env["GOGC"] = "50"
         env["GOMEMLIMIT"] = "48MiB"
@@ -107,10 +109,13 @@ internal object SyncthingEnvHelper {
 
         customEnv.forEach { (rawKey, value) ->
             val key = rawKey.trim()
-            if (key.isNotEmpty()) {
+            if (key.isNotEmpty() && key !in HOST_MANAGED_ENV_KEYS) {
                 env[key] = value
             }
         }
+
+        // 显式清空 GUI 覆盖键，防止自定义 env 劫持宿主管理的监听地址或 API Key
+        CLEAR_HOST_OVERRIDE_KEYS.forEach { env[it] = "" }
 
         val trimmedProxy = proxy.trim()
         if (forceDirectProxy || trimmedProxy.isEmpty()) {
@@ -123,16 +128,30 @@ internal object SyncthingEnvHelper {
             ) {
                 env["http_proxy"] = trimmedProxy
                 env["https_proxy"] = trimmedProxy
+                env["HTTP_PROXY"] = ""
+                env["HTTPS_PROXY"] = ""
             } else {
                 env["http_proxy"] = ""
                 env["https_proxy"] = ""
+                env["HTTP_PROXY"] = ""
+                env["HTTPS_PROXY"] = ""
             }
-            if (env["NO_PROXY"].isNullOrBlank() && env["no_proxy"].isNullOrBlank()) {
-                env["NO_PROXY"] = DEFAULT_NO_PROXY
-                env["no_proxy"] = DEFAULT_NO_PROXY
-            }
+            val mergedNoProxy = mergeLoopbackNoProxy(env["NO_PROXY"], env["no_proxy"])
+            env["NO_PROXY"] = mergedNoProxy
+            env["no_proxy"] = mergedNoProxy
         }
         return env
+    }
+
+    private fun mergeLoopbackNoProxy(upper: String?, lower: String?): String {
+        val raw = upper?.takeIf { it.isNotBlank() } ?: lower?.takeIf { it.isNotBlank() }
+        if (raw == null) return DEFAULT_NO_PROXY
+        val items = linkedSetOf("127.0.0.1", "localhost")
+        raw.split(',').forEach { part ->
+            val item = part.trim()
+            if (item.isNotEmpty()) items.add(item)
+        }
+        return items.joinToString(",")
     }
 }
 

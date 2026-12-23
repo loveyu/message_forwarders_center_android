@@ -169,10 +169,11 @@ func gitClone(inv *Invocation, repoDir string, args []string) int {
 		targetDir = filepath.Join(repoDir, base)
 	}
 	opts := &git.CloneOptions{
-		URL:      repoURL,
-		Depth:    depth,
-		Progress: inv.Stderr,
-		Auth:     resolveGitAuth(inv, repoURL),
+		URL:          repoURL,
+		Depth:        depth,
+		Progress:     inv.Stderr,
+		Auth:         resolveGitAuth(inv, repoURL),
+		ProxyOptions: inv.GitProxyOptions(repoURL),
 	}
 	if branch != "" {
 		opts.ReferenceName = plumbing.NewBranchReferenceName(branch)
@@ -429,10 +430,12 @@ func gitPull(inv *Invocation, repoDir string) int {
 		_, _ = fmt.Fprintf(inv.Stderr, "git pull: %v\n", err)
 		return 1
 	}
+	remoteURL := firstRemoteURL(r)
 	err = wt.PullContext(inv.Ctx, &git.PullOptions{
-		RemoteName: "origin",
-		Progress:   inv.Stderr,
-		Auth:       resolveGitAuth(inv, firstRemoteURL(r)),
+		RemoteName:   "origin",
+		Progress:     inv.Stderr,
+		Auth:         resolveGitAuth(inv, remoteURL),
+		ProxyOptions: inv.GitProxyOptions(remoteURL),
 	})
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		_, _ = fmt.Fprintln(inv.Stdout, "Already up to date.")
@@ -452,10 +455,12 @@ func gitPush(inv *Invocation, repoDir string) int {
 		_, _ = fmt.Fprintf(inv.Stderr, "git push: %v\n", err)
 		return 128
 	}
+	remoteURL := firstRemoteURL(r)
 	err = r.PushContext(inv.Ctx, &git.PushOptions{
-		RemoteName: "origin",
-		Progress:   inv.Stderr,
-		Auth:       resolveGitAuth(inv, firstRemoteURL(r)),
+		RemoteName:   "origin",
+		Progress:     inv.Stderr,
+		Auth:         resolveGitAuth(inv, remoteURL),
+		ProxyOptions: inv.GitProxyOptions(remoteURL),
 	})
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		_, _ = fmt.Fprintln(inv.Stdout, "Everything up-to-date")
@@ -475,10 +480,12 @@ func gitFetch(inv *Invocation, repoDir string) int {
 		_, _ = fmt.Fprintf(inv.Stderr, "git fetch: %v\n", err)
 		return 128
 	}
+	remoteURL := firstRemoteURL(r)
 	err = r.FetchContext(inv.Ctx, &git.FetchOptions{
-		RemoteName: "origin",
-		Progress:   inv.Stderr,
-		Auth:       resolveGitAuth(inv, firstRemoteURL(r)),
+		RemoteName:   "origin",
+		Progress:     inv.Stderr,
+		Auth:         resolveGitAuth(inv, remoteURL),
+		ProxyOptions: inv.GitProxyOptions(remoteURL),
 	})
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return 0

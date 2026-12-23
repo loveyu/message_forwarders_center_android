@@ -8,8 +8,15 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
+)
+
+const (
+	cliDefaultGoGCPercent     = 50
+	cliDefaultGoMemLimitBytes = int64(48 * 1024 * 1024)
 )
 
 type cliWireRequest struct {
@@ -38,6 +45,18 @@ func startCliServer(sockPath string) error {
 		serverListener = nil
 		serverRunning = false
 	}
+
+	// GOOS=android c-shared 启动入口固定传空 envv，在此显式初始化 GC 内存上限、时区与可写临时目录，
+	// 确保 CGO 版 sqlite3（SQLITE_TMPDIR）与 Go os.TempDir()（TMPDIR）在 Android 沙箱下均可写。
+	refreshAndroidTimezone()
+	debug.SetGCPercent(cliDefaultGoGCPercent)
+	debug.SetMemoryLimit(cliDefaultGoMemLimitBytes)
+	tmpDir := filepath.Join(filepath.Dir(sockPath), "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err == nil {
+		_ = os.Setenv("TMPDIR", tmpDir)
+		_ = os.Setenv("SQLITE_TMPDIR", tmpDir)
+	}
+
 	_ = os.Remove(sockPath)
 
 	addr, err := net.ResolveUnixAddr("unix", sockPath)
