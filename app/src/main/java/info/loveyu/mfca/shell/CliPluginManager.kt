@@ -142,17 +142,18 @@ internal object CliPluginManager {
                 var ready = false
                 val deadline = System.currentTimeMillis() + START_WAIT_MS
                 while (System.currentTimeMillis() < deadline) {
-                    if (isSocketAlive(socketFile(appCtx))) {
+                    if (isSocketAlive(socketFile(appCtx)) && readState(appCtx)?.running == true) {
                         ready = true
                         break
                     }
                     Thread.sleep(60)
                 }
                 if (!ready) {
-                    unbind(appCtx)
+                    // 同时清理已发出的 startService，避免冷启动慢时遗留脱离绑定生命周期的孤儿 :cli 进程
+                    stopAndWaitProcessExitLocked(appCtx)
                 }
             } catch (e: Exception) {
-                unbind(appCtx)
+                stopAndWaitProcessExitLocked(appCtx)
                 LogManager.logWarn(TAG, "启动 :cli 插件服务失败: ${e.message}")
             }
             return getStatus(appCtx)
@@ -258,7 +259,7 @@ internal object CliPluginManager {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.optString("name", "").trim()
-                if (name.isEmpty() || !CMD_NAME_REGEX.matches(name)) continue
+                if (name.isEmpty() || name == "." || name == ".." || name == "zsh" || !CMD_NAME_REGEX.matches(name)) continue
                 result.add(CliCommandSpec(name = name, summary = obj.optString("summary", "")))
             }
             result
@@ -279,6 +280,7 @@ internal object CliPluginManager {
             }
         }
         for (cmd in commands) {
+            if (cmd.name == "." || cmd.name == ".." || cmd.name == "zsh") continue
             val link = File(dir, cmd.name)
             val existingTarget = runCatching { Os.readlink(link.absolutePath) }.getOrNull()
             if (existingTarget == fgCmd.absolutePath) continue
@@ -337,6 +339,13 @@ internal object CliPluginManager {
                     if (!isCliProcessAlive(oldPid, appCtx.packageName)) break
                     Thread.sleep(40)
                 }
+            }
+        } else if (sockAlive) {
+            // cacheDir 中 cli_state.json 被清理导致 oldPid 未知时，按 socket 消失轮询等待旧进程退出
+            val deadline = System.currentTimeMillis() + STOP_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (!isSocketAlive(sock)) break
+                Thread.sleep(60)
             }
         }
         if (sock.exists() && !isSocketAlive(sock)) {
@@ -408,6 +417,7 @@ internal object CliPluginManager {
     private data class PersistedState(
         val pid: Int,
         val loaded: Boolean,
+        val running: Boolean,
         val version: String?,
         val commands: List<CliCommandSpec>,
         val error: String?,
@@ -422,6 +432,7 @@ internal object CliPluginManager {
             PersistedState(
                 pid = obj.optInt("pid", 0),
                 loaded = obj.optBoolean("loaded", false),
+                running = obj.optBoolean("running", false),
                 version = obj.optString("version", "").takeIf { it.isNotBlank() && it != "null" },
                 commands = parseCommandsJson(cmdsArr),
                 error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },

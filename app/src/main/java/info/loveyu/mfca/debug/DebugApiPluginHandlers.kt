@@ -217,10 +217,10 @@ internal class DebugApiPluginHandlers(
             },
         )
 
-        // syncthing 核心插件：独立进程 :syncthing 文件同步服务
+        // syncthing 核心插件：独立进程 :syncthing 文件同步服务（高频轮询使用只读轻量探针，避免写盘/XML解析/HTTP ping）
         val stFile = PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
         val stConfiguredUrl = config?.plugin?.syncthingCore?.trim().orEmpty()
-        val stStatus = SyncthingPluginManager.getStatus(context, includeRestSummary = false)
+        val stStatus = SyncthingPluginManager.getLightweightPluginSummary(context)
         val stRuntimeStatus =
             when {
                 stStatus.running -> "running"

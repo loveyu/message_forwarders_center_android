@@ -31,8 +31,18 @@ export function LogFilesPanel() {
   const viewerRef = useRef<HTMLDivElement | null>(null)
   const loadingMoreRef = useRef(false)
   const requestEpochRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
   const contentLenRef = useRef(0)
   const [contentTrimmed, setContentTrimmed] = useState(false)
+
+  useEffect(() => {
+    return () => {
+      requestEpochRef.current += 1
+      loadingMoreRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [])
 
   const listQuery = useQuery({
     queryKey: ["log-files"],
@@ -86,6 +96,9 @@ export function LogFilesPanel() {
   const loadTail = useCallback(
     async (id: string) => {
       const epoch = ++requestEpochRef.current
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
       loadingMoreRef.current = true
       setChunkLoading(true)
       setContent("")
@@ -97,7 +110,10 @@ export function LogFilesPanel() {
       setHasMoreBefore(false)
       setHasMoreAfter(false)
       try {
-        const res = await debugApi.getLogFileContent({ id, direction: "tail", limit: CHUNK_LIMIT })
+        const res = await debugApi.getLogFileContent(
+          { id, direction: "tail", limit: CHUNK_LIMIT },
+          { signal: controller.signal },
+        )
         if (requestEpochRef.current !== epoch) return
         contentLenRef.current = res.content.length
         setContent(res.content)
@@ -112,10 +128,14 @@ export function LogFilesPanel() {
           }
         })
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return
+        }
         if (requestEpochRef.current === epoch) {
           message.error(err instanceof Error ? err.message : "读取日志文件失败")
         }
       } finally {
+        if (abortRef.current === controller) abortRef.current = null
         if (requestEpochRef.current === epoch) {
           loadingMoreRef.current = false
           setChunkLoading(false)
@@ -139,7 +159,10 @@ export function LogFilesPanel() {
       void loadTail(selectedId)
     } else {
       requestEpochRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
       loadingMoreRef.current = false
+      setChunkLoading(false)
       contentLenRef.current = 0
       setContent("")
       setContentTrimmed(false)
@@ -154,6 +177,8 @@ export function LogFilesPanel() {
   const loadEarlier = useCallback(async () => {
     if (!selectedId || !hasMoreBefore || loadingMoreRef.current) return
     const epoch = requestEpochRef.current
+    const controller = new AbortController()
+    abortRef.current = controller
     loadingMoreRef.current = true
     setChunkLoading(true)
     const box = viewerRef.current
@@ -161,12 +186,15 @@ export function LogFilesPanel() {
     const prevTop = box?.scrollTop ?? 0
     let deferUnlock = false
     try {
-      const res = await debugApi.getLogFileContent({
-        id: selectedId,
-        direction: "backward",
-        offset: startOffset,
-        limit: CHUNK_LIMIT,
-      })
+      const res = await debugApi.getLogFileContent(
+        {
+          id: selectedId,
+          direction: "backward",
+          offset: startOffset,
+          limit: CHUNK_LIMIT,
+        },
+        { signal: controller.signal },
+      )
       if (requestEpochRef.current !== epoch) return
       const nextLen = contentLenRef.current + res.content.length
       const trimmed = nextLen > MAX_VIEWER_CHARS
@@ -190,10 +218,14 @@ export function LogFilesPanel() {
         }
       })
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return
+      }
       if (requestEpochRef.current === epoch) {
         message.error(err instanceof Error ? err.message : "向前加载失败")
       }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null
       if (!deferUnlock && requestEpochRef.current === epoch) {
         loadingMoreRef.current = false
         setChunkLoading(false)
@@ -209,15 +241,20 @@ export function LogFilesPanel() {
       return
     }
     const epoch = requestEpochRef.current
+    const controller = new AbortController()
+    abortRef.current = controller
     loadingMoreRef.current = true
     setChunkLoading(true)
     try {
-      const res = await debugApi.getLogFileContent({
-        id: selectedId,
-        direction: "forward",
-        offset: endOffset,
-        limit: CHUNK_LIMIT,
-      })
+      const res = await debugApi.getLogFileContent(
+        {
+          id: selectedId,
+          direction: "forward",
+          offset: endOffset,
+          limit: CHUNK_LIMIT,
+        },
+        { signal: controller.signal },
+      )
       if (requestEpochRef.current !== epoch) return
       if (res.content.length > 0) {
         const nextLen = contentLenRef.current + res.content.length
@@ -240,10 +277,14 @@ export function LogFilesPanel() {
         })
       }
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return
+      }
       if (requestEpochRef.current === epoch) {
         message.error(err instanceof Error ? err.message : "拉取新增内容失败")
       }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null
       if (requestEpochRef.current === epoch) {
         loadingMoreRef.current = false
         setChunkLoading(false)

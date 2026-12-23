@@ -290,6 +290,7 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
       inFlightRef.current = false
       abortRef.current?.abort()
       abortRef.current = null
+      setLoading(false)
       return
     }
     lastMetaRef.current = ""
@@ -324,6 +325,8 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
       epochRef.current += 1
       inFlightRef.current = false
       abortRef.current?.abort()
+      abortRef.current = null
+      setLoading(false)
       lastMetaRef.current = ""
       setLines([])
       setTotalCount(0)

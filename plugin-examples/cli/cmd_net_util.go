@@ -110,8 +110,10 @@ func runWs(inv *Invocation) int {
 		return 2
 	}
 
+	tr := inv.NewHTTPTransport(&tls.Config{InsecureSkipVerify: insecure})
+	defer tr.CloseIdleConnections()
 	httpClient := &http.Client{
-		Transport: inv.NewHTTPTransport(&tls.Config{InsecureSkipVerify: insecure}),
+		Transport: tr,
 	}
 	conn, _, err := websocket.Dial(inv.Ctx, wsURL, &websocket.DialOptions{
 		HTTPClient: httpClient,

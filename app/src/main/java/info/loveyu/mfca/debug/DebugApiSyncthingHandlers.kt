@@ -13,9 +13,13 @@ import info.loveyu.mfca.syncthing.SyncthingPaths
 import info.loveyu.mfca.syncthing.SyncthingPluginManager
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.Proxy
+import java.net.URI
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,9 +35,29 @@ internal class DebugApiSyncthingHandlers(
     companion object {
         const val UI_PROXY_PREFIX = "/api/debug/syncthing-ui"
         const val UI_COOKIE_NAME = "fg_syncthing_token"
+        private const val UI_COOKIE_HMAC_SCOPE = "flowgate:syncthing-ui-cookie:v1"
         private const val MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
         private const val MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024
         internal const val UI_TICKET_TTL_MS = 30_000L
+
+        /** 基于主调试 Token 派生仅用于 Syncthing Web GUI 代理的 Cookie 令牌，避免在代理 Cookie 中暴露全权限主 Token。 */
+        internal fun deriveUiCookieToken(authToken: String): String {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(authToken.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            val bytes = mac.doFinal(UI_COOKIE_HMAC_SCOPE.toByteArray(Charsets.UTF_8))
+            return buildString(bytes.size * 2) {
+                for (b in bytes) append(String.format("%02x", b))
+            }
+        }
+
+        internal fun toNanoStatus(code: Int, message: String?): Response.IStatus =
+            Status.lookup(code)
+                ?: object : Response.IStatus {
+                    override fun getDescription(): String =
+                        "$code ${message?.takeIf { it.isNotBlank() } ?: "Upstream"}"
+
+                    override fun getRequestStatus(): Int = code
+                }
     }
 
     private class ChunkedNotSupportedException : IllegalArgumentException("不支持 Transfer-Encoding: chunked，请提供 Content-Length")
@@ -47,7 +71,8 @@ internal class DebugApiSyncthingHandlers(
             .proxy(Proxy.NO_PROXY)
             .followRedirects(false)
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            // Syncthing /rest/events 默认 60s 长轮询，读超时需高于 60s 避免边界碰撞误报 503
+            .readTimeout(75, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
 
@@ -82,6 +107,9 @@ internal class DebugApiSyncthingHandlers(
     }
 
     internal fun consumeUiTicket(ticket: String?): Boolean = ticketStore.consume(ticket)
+
+    /** 主调试 Token 重置时清空全部未消费短效票据，防止旧票据换取新会话 Cookie。 */
+    internal fun clearUiTickets() = ticketStore.clear()
 
     fun handleAction(body: String): ApiResult {
         val json = parseJsonBody(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
@@ -183,25 +211,40 @@ internal class DebugApiSyncthingHandlers(
 
     /**
      * 透明反向代理到本机 Syncthing Web GUI (`http://127.0.0.1:<guiPort>`),
-     * 仅接受 Header Token、HttpOnly Cookie 或一次性短效票据 `?ticket=` 鉴权。
+     * 仅接受 Header Token、衍生 HttpOnly Cookie 或一次性短效票据 `?ticket=` 鉴权。
      */
-    fun handleProxyWebGui(session: IHTTPSession, authToken: String, ticketConsumed: Boolean): Response {
+    fun handleProxyWebGui(
+        session: IHTTPSession,
+        uiCookieToken: String,
+        ticketConsumed: Boolean,
+        authorizedByCookieOnly: Boolean = false,
+    ): Response {
         val rawUri = session.uri ?: UI_PROXY_PREFIX
+        // NanoHTTPD 2.3.1 Keep-Alive 复用连接时无 query 请求可能残留旧 queryParameterString，用重建的 parameters 判空防护
+        val queryStr = if (session.parameters.isNullOrEmpty()) "" else stripTicketFromQuery(session.queryParameterString)
         if (session.method == Method.GET && (rawUri == UI_PROXY_PREFIX || ticketConsumed)) {
-            val targetLocation = if (rawUri == UI_PROXY_PREFIX) "$UI_PROXY_PREFIX/" else rawUri
-            return NanoHTTPD.newFixedLengthResponse(Status.REDIRECT, "text/plain; charset=utf-8", "").apply {
+            val baseTarget = if (rawUri == UI_PROXY_PREFIX) "$UI_PROXY_PREFIX/" else rawUri
+            val targetLocation = if (queryStr.isNotEmpty()) "$baseTarget?$queryStr" else baseTarget
+            return NanoHTTPD.newFixedLengthResponse(Status.REDIRECT_SEE_OTHER, "text/plain; charset=utf-8", "").apply {
                 addHeader("Location", targetLocation)
                 addHeader("Cache-Control", "no-store")
                 addHeader(
                     "Set-Cookie",
-                    "$UI_COOKIE_NAME=$authToken; Path=$UI_PROXY_PREFIX/; HttpOnly; SameSite=Strict",
+                    "$UI_COOKIE_NAME=$uiCookieToken; Path=$UI_PROXY_PREFIX/; HttpOnly; SameSite=Strict",
                 )
             }
         }
 
+        val isWriteMethod = session.method in setOf(Method.POST, Method.PUT, Method.PATCH, Method.DELETE)
+        if (authorizedByCookieOnly && isWriteMethod && !isSameOriginRequest(session.headers)) {
+            return NanoHTTPD.newFixedLengthResponse(
+                Status.FORBIDDEN,
+                "text/plain; charset=utf-8",
+                "拒绝跨源写请求（Origin/Referer 与当前 Host 不一致）",
+            ).apply { addHeader("Connection", "close") }
+        }
+
         val subPath = rawUri.removePrefix(UI_PROXY_PREFIX).ifEmpty { "/" }
-        // NanoHTTPD 2.3.1 Keep-Alive 复用连接时无 query 请求可能残留旧 queryParameterString，用重建的 parameters 判空防护
-        val queryStr = if (session.parameters.isNullOrEmpty()) "" else stripTicketFromQuery(session.queryParameterString)
         val guiPort = SyncthingPluginManager.runningGuiPort(context)
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
         val targetUrl =
@@ -215,7 +258,19 @@ internal class DebugApiSyncthingHandlers(
         val reqBuilder = Request.Builder().url(targetUrl).header("X-API-Key", apiKey)
         session.headers.forEach { (k, v) ->
             val lower = k.lowercase()
-            if (lower in setOf("host", "authorization", "x-debug-token", "connection", "content-length", "accept-encoding", "transfer-encoding")) {
+            if (lower in setOf(
+                    "host",
+                    "authorization",
+                    "x-debug-token",
+                    "x-api-key",
+                    "origin",
+                    "referer",
+                    "connection",
+                    "content-length",
+                    "accept-encoding",
+                    "transfer-encoding",
+                )
+            ) {
                 return@forEach
             }
             if (lower == "cookie") {
@@ -231,7 +286,7 @@ internal class DebugApiSyncthingHandlers(
         }
 
         val reqBody =
-            if (session.method in setOf(Method.POST, Method.PUT, Method.PATCH, Method.DELETE)) {
+            if (isWriteMethod) {
                 val bytes =
                     try {
                         readBoundedBody(session)
@@ -240,6 +295,9 @@ internal class DebugApiSyncthingHandlers(
                             .apply { addHeader("Connection", "close") }
                     } catch (e: PayloadLimitExceededException) {
                         return NanoHTTPD.newFixedLengthResponse(Status.PAYLOAD_TOO_LARGE, "text/plain; charset=utf-8", e.message ?: "payload too large")
+                            .apply { addHeader("Connection", "close") }
+                    } catch (e: IOException) {
+                        return NanoHTTPD.newFixedLengthResponse(Status.BAD_REQUEST, "text/plain; charset=utf-8", "读取代理请求体超时或中断: ${e.message}")
                             .apply { addHeader("Connection", "close") }
                     } catch (e: IllegalArgumentException) {
                         return NanoHTTPD.newFixedLengthResponse(Status.BAD_REQUEST, "text/plain; charset=utf-8", e.message ?: "bad request")
@@ -256,7 +314,7 @@ internal class DebugApiSyncthingHandlers(
             proxyClient.newCall(reqBuilder.build()).execute().use { upstream ->
                 val respBytes = readBoundedUpstream(upstream.body.byteStream())
                 val mime = upstream.header("Content-Type") ?: "application/octet-stream"
-                val status = Status.lookup(upstream.code) ?: Status.OK
+                val status = toNanoStatus(upstream.code, upstream.message)
                 NanoHTTPD.newFixedLengthResponse(
                     status,
                     mime,
@@ -266,7 +324,13 @@ internal class DebugApiSyncthingHandlers(
                     upstream.headers.forEach { (name, value) ->
                         val lower = name.lowercase()
                         if (lower !in setOf("transfer-encoding", "connection", "content-length", "content-type")) {
-                            addHeader(name, value)
+                            val rewritten =
+                                if (lower == "location" && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("$UI_PROXY_PREFIX/")) {
+                                    "$UI_PROXY_PREFIX$value"
+                                } else {
+                                    value
+                                }
+                            addHeader(name, rewritten)
                         }
                     }
                 }
@@ -280,6 +344,24 @@ internal class DebugApiSyncthingHandlers(
                 "Syncthing Web GUI 不可达 (127.0.0.1:$guiPort): ${e.message}",
             )
         }
+    }
+
+    private fun isSameOriginRequest(headers: Map<String, String>): Boolean {
+        val host = headers["host"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val origin = headers["origin"]?.trim()?.takeIf { it.isNotEmpty() }
+        val referer = headers["referer"]?.trim()?.takeIf { it.isNotEmpty() }
+        val source = origin ?: referer ?: return false
+        val parsed = runCatching { URI(source) }.getOrNull() ?: return false
+        val srcHost = parsed.host?.lowercase() ?: return false
+        val srcAuthority = if (parsed.port > 0) "$srcHost:${parsed.port}" else srcHost
+        val expectedAuthority =
+            if (host.contains(":")) {
+                host
+            } else {
+                val defaultPort = if (parsed.scheme.equals("https", ignoreCase = true)) 443 else 80
+                if (parsed.port == defaultPort) "$host:$defaultPort" else host
+            }
+        return srcAuthority == expectedAuthority || (parsed.port == -1 && srcHost == host)
     }
 
     private fun readBoundedBody(session: IHTTPSession): ByteArray {
@@ -309,6 +391,9 @@ internal class DebugApiSyncthingHandlers(
             if (read <= 0) break
             out.write(buf, 0, read)
             remaining -= read
+        }
+        if (remaining > 0) {
+            throw IllegalArgumentException("代理请求体未完整传输（缺少 $remaining 字节）")
         }
         return out.toByteArray()
     }
@@ -370,6 +455,12 @@ internal class SyncthingUiTicketStore(
             pruneExpiredLocked(nowMs)
             val exp = tickets.remove(trimmed) ?: return false
             return exp >= nowMs
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            tickets.clear()
         }
     }
 

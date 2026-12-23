@@ -25,21 +25,25 @@ internal object SyncthingProcessController {
     private val bindGuard = Any()
     private var serviceBound = false
     private var boundContext: Context? = null
+
+    /** `:syncthing` 独立进程异常断连回调（由协调层订阅以推送运行态刷新信号）。 */
+    @Volatile var onUnexpectedDisconnect: (() -> Unit)? = null
+
     private val serviceConnection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 // BIND_AUTO_CREATE 在远端崩溃后 AMS 仍会维持绑定并尝试重建，显式解绑以交还主进程条件控制
-                unbindIfBound()
+                if (unbindIfBound()) onUnexpectedDisconnect?.invoke()
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                unbindIfBound()
+                if (unbindIfBound()) onUnexpectedDisconnect?.invoke()
             }
 
             override fun onNullBinding(name: ComponentName?) {
-                unbindIfBound()
+                if (unbindIfBound()) onUnexpectedDisconnect?.invoke()
             }
         }
 
@@ -214,15 +218,17 @@ internal object SyncthingProcessController {
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
-    private fun unbindIfBound() {
+    private fun unbindIfBound(): Boolean {
         synchronized(bindGuard) {
-            val ctx = boundContext
-            if (!serviceBound && ctx == null) return
+            if (!serviceBound && boundContext == null) return false
             serviceBound = false
+            val ctx = boundContext
             boundContext = null
+            // 必须在 bindGuard 内完成 unbindService，防止与并发 bind() 复用单例 serviceConnection 产生 TOCTOU 误解绑
             if (ctx != null) {
                 runCatching { ctx.unbindService(serviceConnection) }
             }
+            return true
         }
     }
 

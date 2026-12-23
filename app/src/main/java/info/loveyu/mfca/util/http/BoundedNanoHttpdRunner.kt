@@ -23,11 +23,12 @@ internal class BoundedNanoHttpdRunner(
     private val threadCounter = AtomicInteger(0)
     private val executor =
         ThreadPoolExecutor(
-            4.coerceAtMost(maxThreads.coerceAtLeast(4)),
+            // JDK ThreadPoolExecutor 需塞满队列才扩容，corePoolSize=maxThreads 配合 allowCoreThreadTimeOut 才能按需并发并在空闲后回收
+            maxThreads.coerceAtLeast(4),
             maxThreads.coerceAtLeast(4),
             60L,
             TimeUnit.SECONDS,
-            LinkedBlockingQueue(maxThreads * 4),
+            LinkedBlockingQueue(maxThreads.coerceAtLeast(4) * 2),
             { runnable ->
                 Thread(runnable, "$namePrefix-${threadCounter.incrementAndGet()}").apply {
                     isDaemon = true

@@ -108,7 +108,7 @@ internal object UnifiedLogDataSource {
                 if (fp == previousFingerprint) return running to null
                 val lines =
                     readTailLines(logFile).map { text ->
-                        val isErr = text.contains(" ERR ") || text.contains(" WRN ")
+                        val isErr = text.contains(" ERR ") || text.contains(" WRN ") || text.contains(" FTL ")
                         LogLine(text, isStderr = isErr)
                     }
                 running to FileLogSnapshot(lines, running, true, fp)

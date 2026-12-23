@@ -157,6 +157,7 @@ export default function LogsPage() {
       inFlightRef.current = false
       abortRef.current?.abort()
       abortRef.current = null
+      setLoading(false)
       return
     }
     lastIdRef.current = 0
@@ -193,6 +194,9 @@ export default function LogsPage() {
     onSuccess: () => {
       fetchEpochRef.current += 1
       inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+      setLoading(false)
       setItems([])
       setTotalBuffered(0)
       lastIdRef.current = 0

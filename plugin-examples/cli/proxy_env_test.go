@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 )
 
@@ -36,16 +37,39 @@ func TestInvocationProxyResolution(t *testing.T) {
 		t.Fatalf("expected direct for loopback, got %q", got)
 	}
 
-	// NewHTTPTransport HTTP 代理检查
-	invHTTP := &Invocation{
-		Env: []string{
-			"https_proxy=http://127.0.0.1:7890",
+	// NewHTTPTransport HTTP_PROXY + ALL_PROXY 并存时 HTTPS 与 WSS 均应回退 ALL_PROXY
+	trMixed := inv.NewHTTPTransport(nil)
+	for _, raw := range []string{"https://example.com/", "wss://echo.example.com/ws"} {
+		reqURL, _ := url.Parse(raw)
+		got, gErr := trMixed.Proxy(&http.Request{URL: reqURL})
+		if gErr != nil || got == nil || got.String() != "socks5://127.0.0.1:17890" {
+			t.Fatalf("expected ALL_PROXY fallback for %s, got url=%v err=%v", raw, got, gErr)
+		}
+	}
+	if trMixed.IdleConnTimeout <= 0 {
+		t.Fatalf("expected positive IdleConnTimeout, got %v", trMixed.IdleConnTimeout)
+	}
+}
+
+func TestDispatchCommandPanicReturnsNonZero(t *testing.T) {
+	const name = "__test_panic_cmd__"
+	commandRegistry[name] = registeredCommand{
+		Spec: CommandSpec{Name: name, Summary: "test panic"},
+		Handler: func(_ *Invocation) int {
+			panic("boom")
 		},
 	}
-	tr := invHTTP.NewHTTPTransport(nil)
-	reqURL, _ := url.Parse("https://example.com/")
-	gotURL, err := tr.Proxy(&http.Request{URL: reqURL})
-	if err != nil || gotURL == nil || gotURL.String() != "http://127.0.0.1:7890" {
-		t.Fatalf("unexpected transport proxy: url=%v err=%v", gotURL, err)
+	defer delete(commandRegistry, name)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	code := dispatchCommand(&Invocation{Cmd: name, Stderr: w})
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code on panic, got 0")
 	}
 }

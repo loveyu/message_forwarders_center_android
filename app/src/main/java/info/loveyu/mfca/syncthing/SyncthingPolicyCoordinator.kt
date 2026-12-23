@@ -1,11 +1,18 @@
 package info.loveyu.mfca.syncthing
 
 import android.content.Context
+import info.loveyu.mfca.config.models.SyncthingConfig
+import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Syncthing 持久化策略（运行模式 / 代理总开关）与联动重启防抖调度器：
@@ -27,6 +34,9 @@ internal class SyncthingPolicyCoordinator(
     val stopDebouncer = SyncthingConditionStopDebouncer(conditionStopDelayMs)
     val proxyChangeDebouncer = SyncthingValueChangeDebouncer<String>(proxyChangeDebounceMs)
 
+    private val _stateVersion = MutableStateFlow(0L)
+    val stateVersion: StateFlow<Long> = _stateVersion.asStateFlow()
+
     private val syncDebounceSeq = AtomicLong(0L)
     private var pendingSyncTask: ScheduledFuture<*>? = null
     private val syncScheduler =
@@ -42,12 +52,61 @@ internal class SyncthingPolicyCoordinator(
         return SyncthingControlMode.fromKey(raw)
     }
 
+    fun notifyStateChanged() {
+        _stateVersion.update { it + 1L }
+    }
+
+    fun evaluateConditions(context: Context, config: SyncthingConfig): NetworkChecker.EnableResult {
+        val whenCond = config.whenCondition?.trim()?.takeIf { it.isNotEmpty() }
+        val denyCond = config.denyCondition?.trim()?.takeIf { it.isNotEmpty() }
+        if (whenCond == null && denyCond == null) {
+            return NetworkChecker.EnableResult(enabled = true, reason = null)
+        }
+        return NetworkChecker.getEnableReason(context, whenCond, denyCond)
+    }
+
+    fun shouldRunNow(context: Context, config: SyncthingConfig): Boolean =
+        when (getControlMode(context)) {
+            SyncthingControlMode.FORCE_START -> true
+            SyncthingControlMode.FORCE_STOP -> false
+            SyncthingControlMode.AUTO -> config.enabled && evaluateConditions(context, config).enabled
+        }
+
+    fun resolvePendingAutoDownload(
+        context: Context,
+        config: SyncthingConfig,
+        coreUrl: String,
+        downloadProxy: String,
+    ): Pair<String, String?>? {
+        if (coreUrl.isEmpty() || !shouldRunNow(context, config)) return null
+        val soFile = info.loveyu.mfca.plugin.PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
+        return if (!soFile.exists() || soFile.length() == 0L) coreUrl to downloadProxy.ifBlank { null } else null
+    }
+
+    fun resolveLaunchOptions(context: Context, config: SyncthingConfig, guiPort: Int): SyncthingLaunchOptions {
+        val proxyEnabled = isProxyEnabled(context)
+        val effectiveProxy =
+            SyncthingEnvHelper.resolveEffectiveProxy(
+                proxyEnabled = proxyEnabled,
+                configuredProxy = config.proxy,
+                m2mLocalProxyPort = M2mManager.getLocalProxyPort(),
+            )
+        return SyncthingLaunchOptions(
+            guiPort = guiPort,
+            localDiscovery = config.localDiscovery,
+            proxy = effectiveProxy,
+            forceDirectProxy = !proxyEnabled,
+            env = config.env,
+        )
+    }
+
     fun setControlMode(context: Context, mode: SyncthingControlMode) {
         context.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_CONTROL_MODE, mode.key)
             .commit()
+        notifyStateChanged()
     }
 
     fun isProxyEnabled(context: Context): Boolean =
@@ -62,6 +121,7 @@ internal class SyncthingPolicyCoordinator(
             .edit()
             .putBoolean(KEY_PROXY_ENABLED, enabled)
             .commit()
+        notifyStateChanged()
     }
 
     /** 必须在 [lock] 内调用：重置所有防抖计时器并取消未执行的延迟同步任务。 */

@@ -156,3 +156,18 @@ internal fun SyncthingInstallDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
+/** 重置本地 Syncthing 索引库二次确认弹窗。 */
+@Composable
+internal fun SyncthingResetIndexDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("确认重置索引库") },
+        text = { Text("将删除本地 Syncthing 索引数据库（index-v2），下次启动会重新扫描全部同步目录，但不会删除用户文件。确定继续吗？") },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("确认重置") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}

@@ -4,8 +4,8 @@ import android.content.Context
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.StoragePathResolver
 import java.io.File
+import java.io.FileOutputStream
 import net.lingala.zip4j.ZipFile
-import net.lingala.zip4j.model.UnzipParameters
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.CompressionLevel
@@ -23,6 +23,8 @@ import net.lingala.zip4j.model.enums.EncryptionMethod
  */
 internal object SyncthingBackupManager {
     private const val TAG = "SYNCTHING_BACKUP"
+    private const val MAX_ZIP_ENTRIES = 10_000
+    internal const val MAX_EXTRACT_BYTES = 512L * 1024L * 1024L
     private val REQUIRED_FILES = listOf("config.xml", "cert.pem", "key.pem")
     private val OPTIONAL_FILES = listOf("https-cert.pem", "https-key.pem")
     private val INDEX_DIRS = listOf("index-v2", "index-v0.14.0.db")
@@ -127,9 +129,9 @@ internal object SyncthingBackupManager {
                     includedIndexDb = includedIndex,
                     fileCount = fileCount,
                 )
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 runCatching { staged.delete() }
-                throw e
+                throw t
             }
         }
 
@@ -181,9 +183,11 @@ internal object SyncthingBackupManager {
                     if (isEncrypted && password.isNullOrEmpty()) {
                         throw IllegalArgumentException("该备份包已加密，请输入解压密码")
                     }
-                    // 校验必需文件、拒绝符号链接并限制总解压体积（防路径穿越与 ZIP 炸弹）
-                    val maxExtractBytes = 512L * 1024L * 1024L
+                    // 校验必需文件、条目数上限、拒绝符号链接并预检声明体积（防路径穿越、Long 溢出与 ZIP 炸弹）
                     val headers = zf.fileHeaders
+                    require(headers.size <= MAX_ZIP_ENTRIES) {
+                        "备份包条目数超过 $MAX_ZIP_ENTRIES 安全上限"
+                    }
                     val normalizedNames = mutableSetOf<String>()
                     var totalUncompressedBytes = 0L
                     for (h in headers) {
@@ -198,12 +202,13 @@ internal object SyncthingBackupManager {
                         require(!name.startsWith("/") && !name.split('/').contains("..")) {
                             "备份包包含非法路径条目: $name"
                         }
-                        if (h.uncompressedSize > 0L) {
-                            totalUncompressedBytes += h.uncompressedSize
-                            require(totalUncompressedBytes <= maxExtractBytes) {
-                                "备份包解压体积超过 512MB 安全上限"
-                            }
+                        require(h.uncompressedSize >= 0L) {
+                            "备份包条目声明体积非法: $name"
                         }
+                        if (h.uncompressedSize > MAX_EXTRACT_BYTES - totalUncompressedBytes) {
+                            throw IllegalArgumentException("备份包解压体积超过 512MB 安全上限")
+                        }
+                        totalUncompressedBytes += h.uncompressedSize
                         normalizedNames.add(name.trimStart('.').trimStart('/'))
                     }
                     for (req in REQUIRED_FILES) {
@@ -213,6 +218,9 @@ internal object SyncthingBackupManager {
                     }
                 }
 
+                // 逐条目流式解压并按实际写入字节实时封顶，防止伪造 uncompressedSize=0 的 ZIP 炸弹绕过头部校验
+                val stagingCanonical = stagingDir.canonicalPath
+                val stagingPrefix = if (stagingCanonical.endsWith(File.separator)) stagingCanonical else "$stagingCanonical${File.separator}"
                 val extractZip =
                     if (!password.isNullOrEmpty()) {
                         ZipFile(srcFile, password.toCharArray())
@@ -220,26 +228,13 @@ internal object SyncthingBackupManager {
                         ZipFile(srcFile)
                     }
                 extractZip.use { zf ->
-                    val unzipParams = UnzipParameters().apply { isExtractSymbolicLinks = false }
-                    zf.extractAll(stagingDir.absolutePath, unzipParams)
+                    extractEntriesBounded(zf, stagingDir, stagingPrefix, MAX_EXTRACT_BYTES)
                 }
 
                 // 清理旧客户端私有偏好文件及锁文件，避免干扰
                 File(stagingDir, "sharedpreferences.dat").delete()
                 File(stagingDir, "syncthing.lock").delete()
                 File(stagingDir, "syncthing.log").delete()
-
-                // 校验所有解压落盘文件均严格位于 stagingDir 内，防止恶意 ZIP 软链或路径逃逸
-                val stagingCanonical = stagingDir.canonicalPath
-                val stagingPrefix = if (stagingCanonical.endsWith(File.separator)) stagingCanonical else "$stagingCanonical${File.separator}"
-                stagingDir.walkTopDown().forEach { entry ->
-                    if (entry != stagingDir) {
-                        val canon = entry.canonicalPath
-                        require(canon.startsWith(stagingPrefix)) {
-                            "检测到越界解压路径，已中止导入: ${entry.name}"
-                        }
-                    }
-                }
 
                 // 再次验证解压后的核心文件与接管 config.xml
                 for (req in REQUIRED_FILES) {
@@ -283,11 +278,49 @@ internal object SyncthingBackupManager {
                     guiPort = guiPort,
                     backupDir = if (backupCreated) backupDir.absolutePath else null,
                 )
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 runCatching { stagingDir.deleteRecursively() }
-                throw e
+                throw t
             }
         }
+
+    /** 逐条目流式解压并按真实写入字节实时校验上限（含目标路径规范化防穿越）。 */
+    internal fun extractEntriesBounded(
+        zf: ZipFile,
+        stagingDir: File,
+        stagingPrefix: String,
+        maxExtractBytes: Long = MAX_EXTRACT_BYTES,
+    ) {
+        val buf = ByteArray(16 * 1024)
+        var totalWritten = 0L
+        for (h in zf.fileHeaders) {
+            val relName = h.fileName.replace('\\', '/').trimStart('/')
+            if (relName.isEmpty()) continue
+            val outFile = File(stagingDir, relName)
+            val canon = outFile.canonicalPath
+            require(canon.startsWith(stagingPrefix)) {
+                "检测到越界解压路径，已中止导入: ${h.fileName}"
+            }
+            if (h.isDirectory) {
+                outFile.mkdirs()
+                continue
+            }
+            outFile.parentFile?.mkdirs()
+            zf.getInputStream(h).use { input ->
+                FileOutputStream(outFile).use { output ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        totalWritten += read
+                        if (totalWritten > maxExtractBytes) {
+                            throw IllegalArgumentException("备份包实际解压体积超过 ${maxExtractBytes / (1024 * 1024)}MB 安全上限")
+                        }
+                        output.write(buf, 0, read)
+                    }
+                }
+            }
+        }
+    }
 
     /** 停机状态下清理索引数据库（用于迁移版本不兼容或数据库损坏兜底重建）。 */
     fun resetIndexDatabase(context: Context): Result<Unit> =

@@ -267,9 +267,12 @@ internal class DebugApiTerminalHandlers(
         val json =
             parseJsonObjectOrNull(body)
                 ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是 JSON 对象")
-        val source = json.optString("source", "").trim()
+        val source =
+            json.optString("source", "").trim().ifEmpty {
+                ForwardService.currentConfig?.plugin?.cliCore?.trim().orEmpty()
+            }
         if (source.isEmpty()) {
-            return ApiResult.error(Status.BAD_REQUEST, "缺少参数 source（HTTPS URL 或本地 .so 路径）")
+            return ApiResult.error(Status.BAD_REQUEST, "缺少参数 source（HTTPS URL 或本地 .so 路径，且主配置未设置 plugin.cliCore）")
         }
         val proxy =
             json.optString("proxy", "").trim().takeIf { it.isNotEmpty() }

@@ -11,8 +11,21 @@ import org.json.JSONObject
  * Syncthing 独立进程运行态探针：封装状态快照读取/标记停止、`/proc/<pid>/cmdline` 存活检查与 `flock` 文件锁探测。
  */
 internal object SyncthingRuntimeProbe {
+    /** 只读轻量插件状态摘要（无磁盘写入、无 XML 解析、无 HTTP 探活，专供高频 `/api/debug/plugins` 轮询）。 */
+    data class LightweightPluginSummary(
+        val installed: Boolean,
+        val loaded: Boolean,
+        val running: Boolean,
+        val guiPort: Int,
+        val controlMode: SyncthingControlMode,
+        val version: String?,
+        val deviceId: String?,
+        val soSizeBytes: Long,
+        val error: String?,
+    )
+
     fun readStateJson(context: Context): JSONObject? {
-        val file = SyncthingPaths.stateFile(context)
+        val file = File(File(context.applicationContext.cacheDir, "syncthing"), "state.json")
         if (!file.exists() || !file.isFile) return null
         return runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull()
     }
@@ -119,6 +132,40 @@ internal object SyncthingRuntimeProbe {
         val loaded = snapshot.optBoolean("loaded", false) && pidAlive
         val running = snapshot.optBoolean("running", false) && pidAlive
         return running to loaded
+    }
+
+    /** 只读轻量插件摘要：仅查 `.so` 文件元信息、`state.json` 与 `/proc/<pid>/cmdline`，不写盘、不解析 XML、不发 HTTP 探活。 */
+    fun collectLightweightSummary(
+        context: Context,
+        fallbackGuiPort: Int,
+        controlMode: SyncthingControlMode,
+    ): LightweightPluginSummary {
+        val appCtx = context.applicationContext
+        val soFile = PluginManager.getInstalledPath(appCtx, SyncthingPaths.PLUGIN_NAME)
+        val installed = soFile.exists() && soFile.length() > 0L
+        val snapshot = readStateJson(appCtx)
+        val pid = snapshot?.optInt("pid", 0) ?: 0
+        val pidAlive = pid > 0 && isProcessAlive(pid, appCtx.packageName)
+        val loaded = (snapshot?.optBoolean("loaded", false) == true) && pidAlive
+        val running = (snapshot?.optBoolean("running", false) == true) && pidAlive
+        val guiPort =
+            if (pidAlive) {
+                snapshot?.optInt("guiPort", fallbackGuiPort)?.takeIf { it in 1024..65535 } ?: fallbackGuiPort
+            } else {
+                fallbackGuiPort
+            }
+        val error = snapshot?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+        return LightweightPluginSummary(
+            installed = installed,
+            loaded = loaded,
+            running = running,
+            guiPort = guiPort,
+            controlMode = controlMode,
+            version = snapshot?.optString("version")?.takeIf { it.isNotBlank() && it != "null" },
+            deviceId = snapshot?.optString("deviceId")?.takeIf { it.isNotBlank() && it != "null" },
+            soSizeBytes = if (installed) soFile.length() else 0L,
+            error = error,
+        )
     }
 
     /** 采集完整状态快照（可选通过本地 REST API 补全设备连接数和同步目录状态）。 */

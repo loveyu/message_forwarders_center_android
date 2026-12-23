@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"golang.org/x/net/http/httpproxy"
-	"golang.org/x/net/proxy"
 )
 
 func (inv *Invocation) getenvAny(keys ...string) string {
@@ -82,32 +80,18 @@ func (inv *Invocation) NewHTTPTransport(tlsCfg *tls.Config) *http.Transport {
 		DialContext:         baseDialer.DialContext,
 		TLSClientConfig:     tlsCfg,
 		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     30 * time.Second,
 	}
 
+	// 与 ResolveProxyURL 保持一致：httpProxy 与 httpsProxy 分别回退 allProxy（Go net/http 原生支持 socks5/socks5h URL）
 	httpProxy := inv.getenvAny("HTTP_PROXY", "http_proxy")
 	httpsProxy := inv.getenvAny("HTTPS_PROXY", "https_proxy")
 	allProxy := inv.getenvAny("ALL_PROXY", "all_proxy")
 	noProxy := inv.getenvAny("NO_PROXY", "no_proxy")
-
-	if httpProxy == "" && httpsProxy == "" && allProxy != "" {
-		if u, err := url.Parse(allProxy); err == nil && (u.Scheme == "socks5" || u.Scheme == "socks5h") {
-			if d, dErr := proxy.FromURL(u, baseDialer); dErr == nil {
-				if noProxy != "" {
-					perHost := proxy.NewPerHost(d, baseDialer)
-					perHost.AddFromString(noProxy)
-					d = perHost
-				}
-				if cd, ok := d.(proxy.ContextDialer); ok {
-					tr.DialContext = cd.DialContext
-				} else {
-					tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-						return d.Dial(network, addr)
-					}
-				}
-				return tr
-			}
-		}
+	if httpProxy == "" {
 		httpProxy = allProxy
+	}
+	if httpsProxy == "" {
 		httpsProxy = allProxy
 	}
 
@@ -119,7 +103,14 @@ func (inv *Invocation) NewHTTPTransport(tlsCfg *tls.Config) *http.Transport {
 		}
 		proxyFunc := cfg.ProxyFunc()
 		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			return proxyFunc(req.URL)
+			matchURL := *req.URL
+			switch strings.ToLower(matchURL.Scheme) {
+			case "ws":
+				matchURL.Scheme = "http"
+			case "wss":
+				matchURL.Scheme = "https"
+			}
+			return proxyFunc(&matchURL)
 		}
 	}
 	return tr

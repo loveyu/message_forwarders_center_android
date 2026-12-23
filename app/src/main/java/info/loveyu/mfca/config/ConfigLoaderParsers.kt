@@ -112,8 +112,8 @@ internal fun parsePlugin(plugin: Any?): PluginConfig {
         cliCore = map["cliCore"] as? String ?: "",
         syncthingCore = map["syncthingCore"] as? String ?: "",
         downloadProxy = map["downloadProxy"] as? String ?: "",
-        input = parsePluginSlotList(map["input"]),
-        output = parsePluginSlotList(map["output"]),
+        input = parsePluginSlotList(map["input"], "input"),
+        output = parsePluginSlotList(map["output"], "output"),
     )
 }
 
@@ -124,6 +124,9 @@ internal fun parseSyncthing(raw: Any?): SyncthingConfig {
     (map["env"] as? Map<*, *>)?.forEach { (k, v) ->
         val key = k?.toString()?.trim().orEmpty()
         if (key.isNotEmpty() && v != null) {
+            require(v is String || v is Number || v is Boolean) {
+                "syncthing.env.$key 仅支持标量值（字符串/数字/布尔），不支持集合或对象"
+            }
             envMap[key] = v.toString()
         }
     }
@@ -138,12 +141,15 @@ internal fun parseSyncthing(raw: Any?): SyncthingConfig {
     )
 }
 
-private fun parsePluginSlotList(list: Any?): List<PluginSlotConfig> {
+private fun parsePluginSlotList(list: Any?, kind: String): List<PluginSlotConfig> {
     if (list == null) return emptyList()
+    val seenSlots = hashSetOf<Int>()
     return (list as List<*>).mapNotNull { item ->
         (item as? Map<String, Any>)?.let { map ->
             val slot = (map["slot"] as? Number)?.toInt() ?: return@mapNotNull null
-            val url = map["url"] as? String ?: return@mapNotNull null
+            require(seenSlots.add(slot)) { "plugin.$kind 存在重复 slot: $slot" }
+            val url = (map["url"] as? String)?.trim() ?: return@mapNotNull null
+            require(url.isNotEmpty()) { "plugin.$kind slot $slot 的 url 不能为空" }
             val configUrl = (map["configUrl"] as? String)?.trim() ?: ""
             val configHeaders =
                 (map["configHeaders"] as? Map<*, *>)

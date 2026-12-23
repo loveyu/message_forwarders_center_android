@@ -96,7 +96,7 @@ func listCommandSpecs() []CommandSpec {
 	return res
 }
 
-func dispatchCommand(inv *Invocation) int {
+func dispatchCommand(inv *Invocation) (exitCode int) {
 	entry, ok := commandRegistry[inv.Cmd]
 	if !ok {
 		_, _ = fmt.Fprintf(inv.Stderr, "fg-cli: 未知命令 '%s'，运行 fg-cli 查看支持列表\n", inv.Cmd)
@@ -105,6 +105,7 @@ func dispatchCommand(inv *Invocation) int {
 	defer func() {
 		if r := recover(); r != nil {
 			_, _ = fmt.Fprintf(inv.Stderr, "%s: 内部异常: %v\n", inv.Cmd, r)
+			exitCode = 1
 		}
 	}()
 	return entry.Handler(inv)

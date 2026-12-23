@@ -27,8 +27,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,6 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.syncthing.SyncthingBackupManager
 import info.loveyu.mfca.syncthing.SyncthingPluginManager
 import info.loveyu.mfca.syncthing.SyncthingStatus
@@ -49,30 +57,86 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SyncthingToolScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val syncthingStateVersion by SyncthingPluginManager.stateVersion.collectAsState()
+    val networkStateVersion by LinkManager.networkStateVersion.collectAsState()
     var status by remember { mutableStateOf<SyncthingStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var actionInFlight by remember { mutableStateOf(false) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    var loadSeq by remember { mutableLongStateOf(0L) }
+    var lastAppliedSignal by remember { mutableStateOf<Triple<Long, Int, Int>?>(null) }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager())
+    }
     var showExportDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showInstallDialog by remember { mutableStateOf(false) }
+    var showResetIndexConfirm by remember { mutableStateOf(false) }
 
-    val hasAllFilesAccess =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+    // 从系统权限设置页或 Web GUI 返回前台时刷新存储权限与最新状态
+    DisposableEffect(lifecycleOwner) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    hasAllFilesAccess =
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+                    resumeTick++
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun refresh() {
+        if (busy || actionInFlight) return
         scope.launch {
             busy = true
-            status = withContext(Dispatchers.IO) { SyncthingPluginManager.getStatus(context, includeRestSummary = true) }
-            busy = false
+            actionInFlight = true
+            val mySeq = ++loadSeq
+            try {
+                val signal = Triple(SyncthingPluginManager.stateVersion.value, LinkManager.networkStateVersion.value, resumeTick)
+                val latest = withContext(Dispatchers.IO) { SyncthingPluginManager.getStatus(context, includeRestSummary = true) }
+                if (mySeq == loadSeq) {
+                    status = latest
+                    lastAppliedSignal = signal
+                }
+            } finally {
+                actionInFlight = false
+                busy = false
+            }
         }
     }
 
     fun runAction(msgPrefix: String, block: () -> Result<Any?>) {
+        if (busy || actionInFlight) return
         scope.launch {
             busy = true
-            val res = withContext(Dispatchers.IO) { block() }
-            status = withContext(Dispatchers.IO) { SyncthingPluginManager.getStatus(context, includeRestSummary = true) }
-            busy = false
+            actionInFlight = true
+            val mySeq = ++loadSeq
+            val res =
+                try {
+                    val actionRes = withContext(Dispatchers.IO) { block() }
+                    val signal = Triple(SyncthingPluginManager.stateVersion.value, LinkManager.networkStateVersion.value, resumeTick)
+                    val directStatus = actionRes.getOrNull() as? SyncthingStatus
+                    val latest =
+                        if (directStatus != null && (!directStatus.running || directStatus.folders.isNotEmpty())) {
+                            directStatus
+                        } else {
+                            withContext(Dispatchers.IO) { SyncthingPluginManager.getStatus(context, includeRestSummary = true) }
+                        }
+                    if (mySeq == loadSeq) {
+                        status = latest
+                        lastAppliedSignal = signal
+                    }
+                    actionRes
+                } catch (e: Exception) {
+                    Result.failure(e)
+                } finally {
+                    actionInFlight = false
+                    busy = false
+                }
             val toastText =
                 res.fold(
                     onSuccess = { "$msgPrefix 成功" },
@@ -82,7 +146,24 @@ internal fun SyncthingToolScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    // 首次加载与后台状态/网络/回前台信号变更时自动刷新；非首次变更静默更新，避免闪烁顶部进度条
+    LaunchedEffect(syncthingStateVersion, networkStateVersion, resumeTick, actionInFlight) {
+        if (actionInFlight) return@LaunchedEffect
+        val signal = Triple(syncthingStateVersion, networkStateVersion, resumeTick)
+        if (lastAppliedSignal == signal && status != null) return@LaunchedEffect
+        val isInitialLoad = status == null
+        val mySeq = ++loadSeq
+        if (isInitialLoad) busy = true
+        try {
+            val latest = withContext(Dispatchers.IO) { SyncthingPluginManager.getStatus(context, includeRestSummary = true) }
+            if (mySeq == loadSeq) {
+                status = latest
+                lastAppliedSignal = signal
+            }
+        } finally {
+            if (isInitialLoad) busy = false
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -159,9 +240,7 @@ internal fun SyncthingToolScreen(onBack: () -> Unit) {
                         onRollback = { runAction("回滚插件") { SyncthingPluginManager.rollbackPlugin(context) } },
                         onExport = { showExportDialog = true },
                         onImport = { showImportDialog = true },
-                        onResetIndex = {
-                            runAction("重置索引库") { SyncthingBackupManager.resetIndexDatabase(context) }
-                        },
+                        onResetIndex = { showResetIndexConfirm = true },
                         onViewLogs = {
                             context.startActivity(UnifiedLogActivity.intent(context, UnifiedLogSource.SYNCTHING))
                         },
@@ -202,6 +281,15 @@ internal fun SyncthingToolScreen(onBack: () -> Unit) {
             onConfirm = { src ->
                 showInstallDialog = false
                 runAction("安装插件") { SyncthingPluginManager.installOrUpdatePlugin(context, src) }
+            },
+        )
+    }
+    if (showResetIndexConfirm) {
+        SyncthingResetIndexDialog(
+            onDismiss = { showResetIndexConfirm = false },
+            onConfirm = {
+                showResetIndexConfirm = false
+                runAction("重置索引库") { SyncthingBackupManager.resetIndexDatabase(context) }
             },
         )
     }

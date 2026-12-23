@@ -194,7 +194,7 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
         ) : items.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="未安装或配置核心插件（m2m / udp2raw）"
+            description="未安装或配置核心插件（m2m / udp2raw / cli / syncthing）"
           />
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -209,9 +209,17 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <Tag
-              color={r.name === "m2m" ? "geekblue" : r.name === "cli" ? "cyan" : "volcano"}
-              className="!m-0 shrink-0"
-            >
+                        color={
+                          r.name === "m2m"
+                            ? "geekblue"
+                            : r.name === "cli"
+                              ? "cyan"
+                              : r.name === "syncthing"
+                                ? "purple"
+                                : "volcano"
+                        }
+                        className="!m-0 shrink-0"
+                      >
                         {r.name.toUpperCase()}
                       </Tag>
                       <Typography.Text strong className="truncate">

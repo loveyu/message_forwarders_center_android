@@ -21,30 +21,46 @@ internal object SyncthingConfigHelper {
     private const val API_KEY_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     private const val API_KEY_LENGTH = 32
     private val secureRandom = SecureRandom()
+    private val apiKeyLock = Any()
+
+    // 缓存 config.xml 的 (path, mtime, length) -> apiKey，避免代理/探活高频重复 DOM 解析
+    @Volatile private var cachedConfigKey: ConfigKeyCache? = null
+
+    private data class ConfigKeyCache(
+        val path: String,
+        val lastModified: Long,
+        val length: Long,
+        val apiKey: String?,
+    )
 
     /**
      * 获取当前有效的 GUI API Key：
      * 优先从 `home/config.xml` 读取，次选缓存文件，都不存在时生成 32 位随机 Key 并持久化。
      */
-    fun getOrCreateApiKey(context: Context): String {
-        val fromXml = readApiKeyFromConfig(File(SyncthingPaths.homeDir(context), "config.xml"))
-        if (!fromXml.isNullOrBlank()) {
-            persistApiKey(context, fromXml)
-            return fromXml
+    fun getOrCreateApiKey(context: Context): String =
+        synchronized(apiKeyLock) {
+            val fromXml = readApiKeyFromConfig(File(SyncthingPaths.homeDir(context), "config.xml"))
+            if (!fromXml.isNullOrBlank()) {
+                persistApiKeyLocked(context, fromXml)
+                return@synchronized fromXml
+            }
+            val keyFile = SyncthingPaths.apiKeyFile(context)
+            if (keyFile.exists()) {
+                val cached = runCatching { keyFile.readText(Charsets.UTF_8).trim() }.getOrNull()
+                if (!cached.isNullOrBlank()) return@synchronized cached
+            }
+            val generated = generateApiKey()
+            persistApiKeyLocked(context, generated)
+            generated
         }
-        val keyFile = SyncthingPaths.apiKeyFile(context)
-        if (keyFile.exists()) {
-            val cached = runCatching { keyFile.readText(Charsets.UTF_8).trim() }.getOrNull()
-            if (!cached.isNullOrBlank()) return cached
-        }
-        val generated = generateApiKey()
-        persistApiKey(context, generated)
-        return generated
-    }
 
-    fun persistApiKey(context: Context, apiKey: String) {
+    fun persistApiKey(context: Context, apiKey: String) =
+        synchronized(apiKeyLock) { persistApiKeyLocked(context, apiKey) }
+
+    private fun persistApiKeyLocked(context: Context, apiKey: String) {
         val trimmed = apiKey.trim()
         if (trimmed.isEmpty()) return
+        var tmp: File? = null
         runCatching {
             val file = SyncthingPaths.apiKeyFile(context)
             // 已存在且内容一致时跳过写盘，避免轮询等只读路径产生无谓磁盘写入
@@ -52,22 +68,35 @@ internal object SyncthingConfigHelper {
                 return
             }
             val parent = file.parentFile?.apply { mkdirs() } ?: return
-            val tmp = File(parent, ".api_key.${System.nanoTime()}.tmp")
-            tmp.writeText(trimmed, Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
+            val tmpFile = File(parent, ".api_key.${System.nanoTime()}.tmp")
+            tmp = tmpFile
+            tmpFile.writeText(trimmed, Charsets.UTF_8)
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
             }
+        }.onFailure {
+            tmp?.let { f -> runCatching { f.delete() } }
         }
     }
 
     fun readApiKeyFromConfig(configFile: File): String? {
         if (!configFile.exists() || !configFile.isFile) return null
-        return runCatching {
-            val doc = parseXml(configFile)
-            val gui = doc.getElementsByTagName("gui").item(0) as? Element ?: return@runCatching null
-            childText(gui, "apikey")?.trim()?.takeIf { it.isNotEmpty() }
-        }.getOrNull()
+        val path = configFile.absolutePath
+        val mod = configFile.lastModified()
+        val len = configFile.length()
+        val snap = cachedConfigKey
+        if (snap != null && snap.path == path && snap.lastModified == mod && snap.length == len) {
+            return snap.apiKey
+        }
+        val parsed =
+            runCatching {
+                val doc = parseXml(configFile)
+                val gui = doc.getElementsByTagName("gui").item(0) as? Element ?: return@runCatching null
+                childText(gui, "apikey")?.trim()?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        cachedConfigKey = ConfigKeyCache(path, mod, len, parsed)
+        return parsed
     }
 
     /** 读取 `config.xml` 中的 `localAnnounceEnabled`，解析失败默认返回 true。 */

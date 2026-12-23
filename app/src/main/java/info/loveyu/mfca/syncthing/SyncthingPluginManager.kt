@@ -8,7 +8,7 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.ui.log.UnifiedLogDataSource
 import info.loveyu.mfca.util.LogManager
-import info.loveyu.mfca.util.network.NetworkChecker
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Syncthing 插件主进程统一协调层：
@@ -38,6 +38,13 @@ internal object SyncthingPluginManager {
     @Volatile private var configuredCoreUrl: String = ""
     @Volatile private var configuredDownloadProxy: String = ""
 
+    /** 状态变更版本号信号：启停、模式/代理切换、插件更新、配置同步或远端进程异常断连时递增。 */
+    val stateVersion: StateFlow<Long> get() = policy.stateVersion
+
+    init {
+        SyncthingProcessController.onUnexpectedDisconnect = { policy.notifyStateChanged() }
+    }
+
     fun activeGuiPort(): Int = currentConfig.guiPort.takeIf { it in 1024..65535 } ?: SyncthingPaths.DEFAULT_GUI_PORT
 
     /** 返回当前 `:syncthing` 实际监听端口（进程存活且快照有效时优先快照，否则回退配置端口）。 */
@@ -60,7 +67,7 @@ internal object SyncthingPluginManager {
                 policy.setControlMode(appCtx, mode)
                 policy.proxyChangeDebouncer.reset()
                 policy.cancelDebouncedSyncLocked()
-                evaluateAndSyncLocked(appCtx, autoDownloadIfConfigured = false, immediateProxyChange = true)
+                evaluateAndSyncLocked(appCtx, immediateProxyChange = true)
             }
             getStatus(appCtx, includeRestSummary = true)
         }
@@ -85,14 +92,32 @@ internal object SyncthingPluginManager {
     /** 同步主配置中的 `plugin.syncthingCore` 与 `syncthing` 段，并按需触发条件评估。 */
     fun syncFromAppConfig(context: Context, appConfig: AppConfig?) {
         val appCtx = context.applicationContext
+        val pendingDownload: Pair<String, String?>? =
+            synchronized(lock) {
+                hostShuttingDown = false
+                currentConfig = appConfig?.syncthing ?: SyncthingConfig()
+                configuredCoreUrl = appConfig?.plugin?.syncthingCore?.trim().orEmpty()
+                configuredDownloadProxy = appConfig?.plugin?.downloadProxy?.trim().orEmpty()
+                policy.proxyChangeDebouncer.reset()
+                policy.cancelDebouncedSyncLocked()
+                policy.resolvePendingAutoDownload(appCtx, currentConfig, configuredCoreUrl, configuredDownloadProxy)
+            }
+        // 远程下载在 lock 外执行，避免弱网分钟级下载阻塞控制操作与宿主停服
+        if (pendingDownload != null) {
+            runCatching {
+                SyncthingProcessController.installCore(appCtx, pendingDownload.first, pendingDownload.second)
+            }.onFailure { e ->
+                LogManager.logWarn(TAG, "自动下载 syncthing 核心插件失败: ${e.message}")
+            }
+        }
         synchronized(lock) {
-            hostShuttingDown = false
-            currentConfig = appConfig?.syncthing ?: SyncthingConfig()
-            configuredCoreUrl = appConfig?.plugin?.syncthingCore?.trim().orEmpty()
-            configuredDownloadProxy = appConfig?.plugin?.downloadProxy?.trim().orEmpty()
-            policy.proxyChangeDebouncer.reset()
-            policy.cancelDebouncedSyncLocked()
-            evaluateAndSyncLocked(appCtx, autoDownloadIfConfigured = true, immediateProxyChange = true)
+            try {
+                if (!hostShuttingDown) {
+                    evaluateAndSyncLocked(appCtx, immediateProxyChange = true)
+                }
+            } finally {
+                policy.notifyStateChanged()
+            }
         }
     }
 
@@ -117,7 +142,7 @@ internal object SyncthingPluginManager {
     fun onTick(context: Context) {
         synchronized(lock) {
             if (hostShuttingDown) return
-            evaluateAndSyncLocked(context.applicationContext, autoDownloadIfConfigured = false, immediateProxyChange = false)
+            evaluateAndSyncLocked(context.applicationContext, immediateProxyChange = false)
         }
     }
 
@@ -134,7 +159,12 @@ internal object SyncthingPluginManager {
                 require(PluginManager.isInstalled(appCtx, SyncthingPaths.PLUGIN_NAME)) {
                     "尚未安装 Syncthing 核心插件（libsyncthing_plugin.so）"
                 }
-                startInternal(appCtx)
+                try {
+                    startInternal(appCtx)
+                } catch (t: Throwable) {
+                    policy.notifyStateChanged()
+                    throw t
+                }
             }
             getStatus(appCtx, includeRestSummary = true)
         }
@@ -153,6 +183,7 @@ internal object SyncthingPluginManager {
                     policy.setControlMode(appCtx, SyncthingControlMode.FORCE_STOP)
                 }
                 val stopped = stopAndWaitInternal(appCtx, timeoutMs)
+                if (!stopped) policy.notifyStateChanged()
                 check(stopped) { "等待 Syncthing 停止超时（${timeoutMs}ms），请稍后重试" }
             }
             getStatus(appCtx, includeRestSummary = false)
@@ -170,7 +201,7 @@ internal object SyncthingPluginManager {
             getStatus(appCtx, includeRestSummary = true)
         }
 
-    /** 安装或热更新 `libsyncthing_plugin.so`：停机杀旧进程 -> 原子替换 `.so` -> 可选恢复启动。 */
+    /** 安装或热更新 `libsyncthing_plugin.so`：锁外下载校验并原子替换磁盘文件 -> 持锁停旧进程并按需重启加载新 `.so`。 */
     fun installOrUpdatePlugin(
         context: Context,
         source: String,
@@ -182,6 +213,9 @@ internal object SyncthingPluginManager {
             val trimmed = source.trim()
             require(trimmed.isNotEmpty()) { "插件来源路径或 URL 不能为空" }
 
+            // 先在 lock 外完成下载、ELF 校验与原子 rename 替换（已运行的旧进程持旧 inode 不受影响，失败亦不中断服务）
+            SyncthingProcessController.installCore(appCtx, trimmed, proxyAddress)
+
             synchronized(lock) {
                 policy.resetAllLocked()
                 val wasRunning = isActuallyRunning(appCtx)
@@ -189,10 +223,10 @@ internal object SyncthingPluginManager {
                     check(stopAndWaitInternal(appCtx, STOP_WAIT_MS)) { "更新前停止 Syncthing 失败" }
                 }
                 SyncthingProcessController.ensureProcessExited(appCtx, activeGuiPort())
-                SyncthingProcessController.installCore(appCtx, trimmed, proxyAddress)
-                if (wasRunning && restartIfWasRunning) {
+                if (wasRunning && restartIfWasRunning && !hostShuttingDown) {
                     startInternal(appCtx)
                 }
+                policy.notifyStateChanged()
             }
             getStatus(appCtx, includeRestSummary = true)
         }
@@ -212,6 +246,7 @@ internal object SyncthingPluginManager {
                 if (wasRunning) {
                     startInternal(appCtx)
                 }
+                policy.notifyStateChanged()
             }
             getStatus(appCtx, includeRestSummary = true)
         }
@@ -225,7 +260,7 @@ internal object SyncthingPluginManager {
         return synchronized(lock) {
             policy.cancelDebouncedSyncLocked()
             assertStoppedForDataOp(appCtx)
-            block()
+            block().also { policy.notifyStateChanged() }
         }
     }
 
@@ -253,25 +288,22 @@ internal object SyncthingPluginManager {
     fun getLightweightRuntimeState(context: Context): Pair<Boolean, Boolean> =
         SyncthingRuntimeProbe.getLightweightRuntimeState(context)
 
+    /** 轻量只读插件状态摘要（供 3s `/api/debug/plugins` 轮询使用，无写盘/XML/HTTP 探活）。 */
+    fun getLightweightPluginSummary(context: Context): SyncthingRuntimeProbe.LightweightPluginSummary =
+        SyncthingRuntimeProbe.collectLightweightSummary(context, activeGuiPort(), policy.getControlMode(context))
+
     /** 获取完整状态快照（可选通过本地 REST API 补全设备连接数和同步目录状态）。 */
     fun getStatus(context: Context, includeRestSummary: Boolean = true): SyncthingStatus {
         val appCtx = context.applicationContext
-        val proxyEnabled = policy.isProxyEnabled(appCtx)
-        val configuredProxy = currentConfig.proxy.trim()
-        val targetEffectiveProxy =
-            SyncthingEnvHelper.resolveEffectiveProxy(
-                proxyEnabled = proxyEnabled,
-                configuredProxy = configuredProxy,
-                m2mLocalProxyPort = M2mManager.getLocalProxyPort(),
-            )
+        val opts = policy.resolveLaunchOptions(appCtx, currentConfig, activeGuiPort())
         return SyncthingRuntimeProbe.collectStatus(
             context = appCtx,
             fallbackGuiPort = activeGuiPort(),
             controlMode = policy.getControlMode(appCtx),
-            proxyEnabled = proxyEnabled,
-            configuredProxy = SyncthingEnvHelper.redactProxy(configuredProxy),
-            targetEffectiveProxy = SyncthingEnvHelper.redactProxy(targetEffectiveProxy),
-            condition = evaluateConditions(appCtx),
+            proxyEnabled = !opts.forceDirectProxy,
+            configuredProxy = SyncthingEnvHelper.redactProxy(currentConfig.proxy),
+            targetEffectiveProxy = SyncthingEnvHelper.redactProxy(opts.proxy),
+            condition = policy.evaluateConditions(appCtx, currentConfig),
             includeRestSummary = includeRestSummary,
         )
     }
@@ -306,11 +338,11 @@ internal object SyncthingPluginManager {
                 policy.proxyChangeDebouncer.reset()
                 if (debounced) {
                     policy.scheduleDebouncedSyncLocked(debounceMs) {
-                        evaluateAndSyncLocked(appCtx, autoDownloadIfConfigured = false, immediateProxyChange = true)
+                        if (!hostShuttingDown) evaluateAndSyncLocked(appCtx, immediateProxyChange = true)
                     }
                 } else {
                     policy.cancelDebouncedSyncLocked()
-                    evaluateAndSyncLocked(appCtx, autoDownloadIfConfigured = false, immediateProxyChange = true)
+                    evaluateAndSyncLocked(appCtx, immediateProxyChange = true)
                 }
             }
             getStatus(appCtx, includeRestSummary = !debounced)
@@ -318,27 +350,18 @@ internal object SyncthingPluginManager {
 
     private fun evaluateAndSyncLocked(
         context: Context,
-        autoDownloadIfConfigured: Boolean,
         immediateProxyChange: Boolean,
     ) {
+        if (hostShuttingDown) return
         val mode = policy.getControlMode(context)
         val condResult =
-            if (mode == SyncthingControlMode.AUTO && currentConfig.enabled) evaluateConditions(context) else null
+            if (mode == SyncthingControlMode.AUTO && currentConfig.enabled) policy.evaluateConditions(context, currentConfig) else null
         val shouldRun =
             when (mode) {
                 SyncthingControlMode.FORCE_START -> true
                 SyncthingControlMode.FORCE_STOP -> false
                 SyncthingControlMode.AUTO -> currentConfig.enabled && (condResult?.enabled == true)
             }
-
-        val soFile = PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
-        if (shouldRun && (!soFile.exists() || soFile.length() == 0L) && autoDownloadIfConfigured && configuredCoreUrl.isNotEmpty()) {
-            runCatching {
-                SyncthingProcessController.installCore(context, configuredCoreUrl, configuredDownloadProxy.ifBlank { null })
-            }.onFailure { e ->
-                LogManager.logWarn(TAG, "自动下载 syncthing 核心插件失败: ${e.message}")
-            }
-        }
 
         if (!PluginManager.isInstalled(context, SyncthingPaths.PLUGIN_NAME)) {
             policy.stopDebouncer.reset()
@@ -366,10 +389,11 @@ internal object SyncthingPluginManager {
                 if (decision.justEntered) {
                     val reason = condResult.reason ?: "条件不满足"
                     LogManager.logInfo(TAG, "Syncthing 条件暂不满足（$reason），将在 ${CONDITION_STOP_DELAY_MS / 1000}s 后停止并退出进程")
+                    policy.notifyStateChanged()
                 }
                 val remainingMs = (CONDITION_STOP_DELAY_MS - decision.elapsedMs).coerceAtLeast(200L) + 200L
                 policy.scheduleDebouncedSyncLocked(remainingMs) {
-                    evaluateAndSyncLocked(context, autoDownloadIfConfigured = false, immediateProxyChange = false)
+                    if (!hostShuttingDown) evaluateAndSyncLocked(context, immediateProxyChange = false)
                 }
                 return
             }
@@ -386,8 +410,9 @@ internal object SyncthingPluginManager {
     private fun syncWhileShouldRunLocked(context: Context, running: Boolean, immediateProxyChange: Boolean) {
         if (policy.stopDebouncer.reset()) {
             LogManager.logInfo(TAG, "Syncthing 运行条件已恢复，取消延迟停机")
+            policy.notifyStateChanged()
         }
-        val desiredOptions = currentLaunchOptions(context)
+        val desiredOptions = policy.resolveLaunchOptions(context, currentConfig, activeGuiPort())
         val snap = SyncthingRuntimeProbe.readStateJson(context)
         val runningGuiPort = snap?.optInt("guiPort", 0)?.takeIf { it > 0 }
         val runningLaunchHash =
@@ -428,11 +453,12 @@ internal object SyncthingPluginManager {
                     )
                     // 主动排程防抖到期复检，避免干等下一轮 40s 系统大 Tick
                     policy.scheduleDebouncedSyncLocked(PROXY_CHANGE_DEBOUNCE_MS + 200L) {
-                        evaluateAndSyncLocked(
-                            context = context.applicationContext,
-                            autoDownloadIfConfigured = false,
-                            immediateProxyChange = false,
-                        )
+                        if (!hostShuttingDown) {
+                            evaluateAndSyncLocked(
+                                context = context.applicationContext,
+                                immediateProxyChange = false,
+                            )
+                        }
                     }
                 }
                 return
@@ -451,46 +477,22 @@ internal object SyncthingPluginManager {
         }
     }
 
-    private fun currentLaunchOptions(context: Context): SyncthingLaunchOptions {
-        val proxyEnabled = policy.isProxyEnabled(context)
-        val effectiveProxy =
-            SyncthingEnvHelper.resolveEffectiveProxy(
-                proxyEnabled = proxyEnabled,
-                configuredProxy = currentConfig.proxy,
-                m2mLocalProxyPort = M2mManager.getLocalProxyPort(),
-            )
-        return SyncthingLaunchOptions(
-            guiPort = activeGuiPort(),
-            localDiscovery = currentConfig.localDiscovery,
-            proxy = effectiveProxy,
-            forceDirectProxy = !proxyEnabled,
-            env = currentConfig.env,
-        )
-    }
-
     private fun startInternal(context: Context) {
-        val options = currentLaunchOptions(context)
+        val options = policy.resolveLaunchOptions(context, currentConfig, activeGuiPort())
         SyncthingProcessController.start(context = context, options = options)
         appliedLaunchOptions = options
+        policy.notifyStateChanged()
     }
 
     private fun stopAndWaitInternal(context: Context, timeoutMs: Long): Boolean {
         val stopped = SyncthingProcessController.stopAndWait(context, activeGuiPort(), timeoutMs)
         if (stopped) {
             appliedLaunchOptions = null
+            policy.notifyStateChanged()
         }
         return stopped
     }
 
     private fun isActuallyRunning(context: Context): Boolean =
         SyncthingRuntimeProbe.isCoreRunning(context, activeGuiPort())
-
-    private fun evaluateConditions(context: Context): NetworkChecker.EnableResult {
-        val whenCond = currentConfig.whenCondition?.trim()?.takeIf { it.isNotEmpty() }
-        val denyCond = currentConfig.denyCondition?.trim()?.takeIf { it.isNotEmpty() }
-        if (whenCond == null && denyCond == null) {
-            return NetworkChecker.EnableResult(enabled = true, reason = null)
-        }
-        return NetworkChecker.getEnableReason(context, whenCond, denyCond)
-    }
 }

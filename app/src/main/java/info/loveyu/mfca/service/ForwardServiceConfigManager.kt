@@ -184,7 +184,7 @@ internal class ForwardServiceConfigManager(
         info.loveyu.mfca.syncthing.SyncthingPluginManager.syncFromAppConfigAsync(
             context = service.applicationContext,
             appConfig = config,
-            shouldProceed = { !service.isDestroyedFlag && ForwardService.serviceInstance === service },
+            shouldProceed = { !isSuperseded(applyGen) },
         )
         val m2mSyncAction =
             M2mManager.initialize(

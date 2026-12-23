@@ -6,9 +6,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -117,8 +119,10 @@ class SyncthingWebGuiActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
-                            factory = { ctx -> createWebView(ctx, targetUrl, isDark).also { webView = it } },
+                            factory = { ctx -> createWebView(ctx, targetUrl, guiPort, isDark).also { webView = it } },
                             onRelease = { view ->
+                                // 统一在 Compose 退出组合时先脱离父容器再销毁，避免与 Activity.onDestroy 重复销毁
+                                (view.parent as? ViewGroup)?.removeView(view)
                                 view.stopLoading()
                                 view.destroy()
                                 if (webView === view) webView = null
@@ -164,7 +168,7 @@ class SyncthingWebGuiActivity : ComponentActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(context: Context, url: String, isDark: Boolean): WebView =
+    private fun createWebView(context: Context, url: String, guiPort: Int, isDark: Boolean): WebView =
         WebView(context).apply {
             setBackgroundColor(if (isDark) Color.parseColor("#121212") else Color.WHITE)
             settings.javaScriptEnabled = true
@@ -179,6 +183,24 @@ class SyncthingWebGuiActivity : ComponentActivity() {
             }
             webViewClient =
                 object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val reqUri = request?.url ?: return false
+                        val scheme = reqUri.scheme?.lowercase().orEmpty()
+                        val isLocalGui =
+                            scheme == "http" &&
+                                (reqUri.host == "127.0.0.1" || reqUri.host.equals("localhost", ignoreCase = true)) &&
+                                reqUri.port == guiPort
+                        if (isLocalGui) return false
+                        if (scheme == "http" || scheme == "https") {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, reqUri)) }
+                        }
+                        return true
+                    }
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        loading = true
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         loading = false
                     }
@@ -197,9 +219,13 @@ class SyncthingWebGuiActivity : ComponentActivity() {
             loadUrl(url)
         }
 
-    override fun onDestroy() {
-        webView?.destroy()
-        webView = null
-        super.onDestroy()
+    override fun onPause() {
+        webView?.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView?.onResume()
     }
 }

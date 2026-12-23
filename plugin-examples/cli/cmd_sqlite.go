@@ -71,7 +71,9 @@ func runSqlite(inv *Invocation) int {
 		_, _ = fmt.Fprintf(inv.Stdout, "SQLite (%s) 输入 .tables / .schema / .mode json|csv|table|line / .quit\n", dsn)
 	}
 	scanner := bufio.NewScanner(inv.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	var sqlBuf strings.Builder
+	exitCode := 0
 	for {
 		if interactive {
 			if sqlBuf.Len() == 0 {
@@ -89,7 +91,7 @@ func runSqlite(inv *Invocation) int {
 		}
 		if sqlBuf.Len() == 0 && strings.HasPrefix(line, ".") {
 			if state.execDotCommand(line) {
-				return 0
+				return exitCode
 			}
 			continue
 		}
@@ -97,15 +99,23 @@ func runSqlite(inv *Invocation) int {
 		sqlBuf.WriteByte('\n')
 		if strings.HasSuffix(line, ";") || !interactive {
 			if strings.HasSuffix(line, ";") {
-				_ = state.execSQL(sqlBuf.String())
+				if rc := state.execSQL(sqlBuf.String()); rc != 0 {
+					exitCode = rc
+				}
 				sqlBuf.Reset()
 			}
 		}
 	}
-	if sqlBuf.Len() > 0 {
-		return state.execSQL(sqlBuf.String())
+	if err := scanner.Err(); err != nil {
+		_, _ = fmt.Fprintf(inv.Stderr, "sqlite3: 读取输入失败: %v\n", err)
+		return 1
 	}
-	return 0
+	if sqlBuf.Len() > 0 {
+		if rc := state.execSQL(sqlBuf.String()); rc != 0 {
+			exitCode = rc
+		}
+	}
+	return exitCode
 }
 
 type sqliteSession struct {
@@ -204,6 +214,10 @@ func (s *sqliteSession) execSQL(query string) int {
 			}
 		}
 		allRows = append(allRows, rawVals)
+	}
+	if err := rows.Err(); err != nil {
+		_, _ = fmt.Fprintf(s.inv.Stderr, "sqlite3: %v\n", err)
+		return 1
 	}
 
 	switch s.mode {

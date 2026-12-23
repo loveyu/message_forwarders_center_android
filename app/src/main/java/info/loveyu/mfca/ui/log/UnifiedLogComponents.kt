@@ -132,7 +132,7 @@ internal fun PlainLogRow(text: String, color: Color, context: Context = LocalCon
 
 internal fun syncthingLineColor(text: String, defaultColor: Color): Color =
     when {
-        text.contains(" ERR ") -> LogErrorColor
+        text.contains(" ERR ") || text.contains(" FTL ") -> LogErrorColor
         text.contains(" WRN ") -> LogWarnColor
         else -> defaultColor
     }
@@ -180,11 +180,28 @@ internal fun ClearLogConfirmDialog(
     )
 }
 
+private const val MAX_CLIPBOARD_UTF8_BYTES = 128 * 1024
+
 internal fun copyLogText(context: Context, label: String, text: String, toast: String) {
-    val clipped = if (text.length > 400_000) text.takeLast(400_000) else text
+    // 按 UTF-8 字节上限安全截断，防止大段中文日志超过 Android 1MB Binder 事务上限触发 TransactionTooLargeException
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    val truncated = bytes.size > MAX_CLIPBOARD_UTF8_BYTES
+    val clipped =
+        if (!truncated) {
+            text
+        } else {
+            var start = bytes.size - MAX_CLIPBOARD_UTF8_BYTES
+            // 跳过 UTF-8 多字节序列的延续字节（10xxxxxx），避免截断产生乱码
+            while (start < bytes.size && (bytes[start].toInt() and 0xC0) == 0x80) start++
+            String(bytes, start, bytes.size - start, Charsets.UTF_8)
+        }
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, clipped))
-    Toast.makeText(context, if (text.length > 400_000) "日志过长，已复制末尾约 400KB" else toast, Toast.LENGTH_SHORT).show()
+    runCatching {
+        cm.setPrimaryClip(ClipData.newPlainText(label, clipped))
+        Toast.makeText(context, if (truncated) "日志过长，已复制末尾约 128KB" else toast, Toast.LENGTH_SHORT).show()
+    }.onFailure {
+        Toast.makeText(context, "复制失败：内容超出系统剪贴板限制", Toast.LENGTH_SHORT).show()
+    }
 }
 
 @Composable

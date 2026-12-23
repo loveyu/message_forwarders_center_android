@@ -1,12 +1,19 @@
 package info.loveyu.mfca.syncthing
 
+import info.loveyu.mfca.config.ConfigLoadException
 import info.loveyu.mfca.config.ConfigLoader
 import info.loveyu.mfca.config.models.InternalOutputType
 import info.loveyu.mfca.debug.DebugApiServer
+import info.loveyu.mfca.debug.DebugApiSyncthingHandlers
 import info.loveyu.mfca.debug.SyncthingUiTicketStore
 import info.loveyu.mfca.output.internal.SyncthingOutput
+import info.loveyu.mfca.util.http.BoundedNanoHttpdRunner
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.AesKeyStrength
@@ -391,5 +398,111 @@ class SyncthingConfigAndBackupTest {
         )
         assertEquals(SyncthingOutput.Action.PROXY_ENABLE, SyncthingOutput.parseAction("enableProxy"))
         assertEquals(null, SyncthingOutput.parseAction("unknown"))
+    }
+
+    @Test
+    fun `bounded nanohttpd runner scales beyond 4 concurrent connections`() {
+        val runner = BoundedNanoHttpdRunner("test-nano", maxThreads = 8)
+        val entered = CountDownLatch(8)
+        val release = CountDownLatch(1)
+        val server =
+            object : fi.iki.elonen.NanoHTTPD("127.0.0.1", 0) {
+                fun makeHandler(): ClientHandler =
+                    object : ClientHandler(ByteArrayInputStream(ByteArray(0)), Socket()) {
+                        override fun run() {
+                            entered.countDown()
+                            release.await(3, TimeUnit.SECONDS)
+                        }
+                    }
+            }
+        try {
+            repeat(8) {
+                runner.exec(server.makeHandler())
+            }
+            assertTrue("BoundedNanoHttpdRunner 应支持超过 4 个并发连接", entered.await(2, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            runner.closeAll()
+        }
+    }
+
+    @Test
+    fun `syncthing ui ticket clear cookie derivation and non-enum status passthrough`() {
+        val store = SyncthingUiTicketStore(ttlMs = 30_000L)
+        val t1 = store.issue(nowMs = 1_000L)
+        val t2 = store.issue(nowMs = 1_000L)
+        store.clear()
+        assertFalse(store.consume(t1, nowMs = 1_500L))
+        assertFalse(store.consume(t2, nowMs = 1_500L))
+
+        val cookieA = DebugApiSyncthingHandlers.deriveUiCookieToken("master-token-A")
+        val cookieB = DebugApiSyncthingHandlers.deriveUiCookieToken("master-token-B")
+        assertNotEquals("master-token-A", cookieA)
+        assertNotEquals(cookieA, cookieB)
+
+        val status502 = DebugApiSyncthingHandlers.toNanoStatus(502, "Bad Gateway")
+        assertEquals(502, status502.requestStatus)
+        assertTrue(status502.description.startsWith("502"))
+    }
+
+    @Test
+    fun `extractEntriesBounded enforces real written byte ceiling`() {
+        val tmpDir = Files.createTempDirectory("st-bounded-zip").toFile()
+        try {
+            val payload = File(tmpDir, "config.xml").apply { writeBytes(ByteArray(2048) { 'A'.code.toByte() }) }
+            val zipFile = File(tmpDir, "test.zip")
+            ZipFile(zipFile).use { it.addFile(payload) }
+
+            val staging = File(tmpDir, "out").apply { mkdirs() }
+            val prefix = staging.canonicalPath + File.separator
+            var rejected = false
+            try {
+                ZipFile(zipFile).use { zf ->
+                    SyncthingBackupManager.extractEntriesBounded(zf, staging, prefix, maxExtractBytes = 1024L)
+                }
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("超过真实写入字节上限必须中止解压", rejected)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `config loader rejects duplicate plugin slot empty url and non-scalar syncthing env`() {
+        val dupSlotYaml =
+            """
+            version: "1.0"
+            plugin:
+              input:
+                - slot: 0
+                  url: "https://example.com/a.so"
+                - slot: 0
+                  url: "https://example.com/b.so"
+            """.trimIndent()
+        assertTrue(runCatching { ConfigLoader.loadConfig(dupSlotYaml) }.exceptionOrNull() is ConfigLoadException)
+
+        val emptyUrlYaml =
+            """
+            version: "1.0"
+            plugin:
+              output:
+                - slot: 1
+                  url: "   "
+            """.trimIndent()
+        assertTrue(runCatching { ConfigLoader.loadConfig(emptyUrlYaml) }.exceptionOrNull() is ConfigLoadException)
+
+        val badEnvYaml =
+            """
+            version: "1.0"
+            syncthing:
+              enabled: true
+              env:
+                BAD_LIST:
+                  - a
+                  - b
+            """.trimIndent()
+        assertTrue(runCatching { ConfigLoader.loadConfig(badEnvYaml) }.exceptionOrNull() is ConfigLoadException)
     }
 }

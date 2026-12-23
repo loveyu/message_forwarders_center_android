@@ -1,5 +1,7 @@
 package info.loveyu.mfca.syncthing
 
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,6 +17,8 @@ import org.json.JSONObject
 internal object SyncthingRestClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private const val FOLDER_SUMMARY_BUDGET_MS = 3_000L
+    private const val MAX_PING_BODY_BYTES = 4 * 1024
+    private const val MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
 
     private val client: OkHttpClient =
         OkHttpClient.Builder()
@@ -22,13 +26,16 @@ internal object SyncthingRestClient {
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .writeTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
             .build()
 
+    // 通过 newBuilder() 共享连接池与调度线程池，避免维护两套独立 OkHttpClient 资源
     private val pingClient: OkHttpClient =
-        OkHttpClient.Builder()
-            .proxy(Proxy.NO_PROXY)
+        client.newBuilder()
             .connectTimeout(800, TimeUnit.MILLISECONDS)
             .readTimeout(1200, TimeUnit.MILLISECONDS)
+            .writeTimeout(1200, TimeUnit.MILLISECONDS)
+            .callTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
 
     /** 检测本地 Syncthing REST API 是否可响应。 */
@@ -41,7 +48,9 @@ internal object SyncthingRestClient {
                 .build()
         return runCatching {
             pingClient.newCall(req).execute().use { resp ->
-                resp.isSuccessful && resp.body.string().contains("pong")
+                if (!resp.isSuccessful) return@use false
+                val text = readBoundedUtf8(resp.body.byteStream(), MAX_PING_BODY_BYTES) ?: return@use false
+                text.contains("pong")
             }
         }.getOrDefault(false)
     }
@@ -133,7 +142,7 @@ internal object SyncthingRestClient {
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val body = resp.body.string().trim()
+                val body = readBoundedUtf8(resp.body.byteStream(), MAX_JSON_BODY_BYTES)?.trim() ?: return@use null
                 if (body.startsWith("{")) JSONObject(body) else null
             }
         }.getOrNull()
@@ -149,10 +158,24 @@ internal object SyncthingRestClient {
         return runCatching {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val body = resp.body.string().trim()
+                val body = readBoundedUtf8(resp.body.byteStream(), MAX_JSON_BODY_BYTES)?.trim() ?: return@use null
                 if (body.startsWith("[")) JSONArray(body) else null
             }
         }.getOrNull()
+    }
+
+    private fun readBoundedUtf8(stream: InputStream, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun postEmpty(guiPort: Int, apiKey: String, path: String): Boolean {

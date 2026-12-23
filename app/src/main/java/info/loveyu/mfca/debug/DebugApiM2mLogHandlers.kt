@@ -270,7 +270,7 @@ internal class DebugApiM2mLogHandlers(
         var stderrCount = 0
         val filtered = mutableListOf<Pair<String, Boolean>>()
         for (line in allLines) {
-            val isErr = line.contains(" ERR ") || line.contains(" WRN ")
+            val isErr = line.contains(" ERR ") || line.contains(" WRN ") || line.contains(" FTL ")
             if (isErr) stderrCount++
             if (onlyStderr && !isErr) continue
             if (keyword != null && !line.lowercase().contains(keyword)) continue

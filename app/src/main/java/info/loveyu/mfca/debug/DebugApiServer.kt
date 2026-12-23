@@ -193,6 +193,7 @@ internal class DebugApiServer(
 
     fun updateToken(newToken: String) {
         authToken = newToken
+        syncthingHandlers.clearUiTickets()
     }
 
     @Throws(IOException::class)
@@ -219,28 +220,36 @@ internal class DebugApiServer(
             return jsonResponse(result.status, result.body)
         }
 
-        // Syncthing Web GUI 反向代理：支持 Header Token、HttpOnly Cookie 或一次性短效票据 ?ticket= 鉴权（禁止 URL 传长效主 Token）
+        // Syncthing Web GUI 反向代理：支持 Header Token、衍生 HttpOnly Cookie 或仅限 GET 的一次性短效票据 ?ticket= 鉴权
         if (uri == DebugApiSyncthingHandlers.UI_PROXY_PREFIX ||
             uri.startsWith("${DebugApiSyncthingHandlers.UI_PROXY_PREFIX}/")
         ) {
-            val query = extractQueryParams(session)
-            val cookieToken = extractCookie(session.headers["cookie"], DebugApiSyncthingHandlers.UI_COOKIE_NAME)
-            val headerOrCookieAuth =
-                isAuthorized(session.headers, authToken) || tokenMatches(cookieToken, authToken)
-            val ticketConsumed =
-                if (!headerOrCookieAuth) {
-                    syncthingHandlers.consumeUiTicket(query["ticket"])
-                } else {
-                    false
+            return try {
+                val currentToken = authToken
+                val uiCookieToken = DebugApiSyncthingHandlers.deriveUiCookieToken(currentToken)
+                val query = extractQueryParams(session)
+                val cookieToken = extractCookie(session.headers["cookie"], DebugApiSyncthingHandlers.UI_COOKIE_NAME)
+                val headerAuth = isAuthorized(session.headers, currentToken)
+                val cookieAuth = !headerAuth && tokenMatches(cookieToken, uiCookieToken)
+                val ticketConsumed =
+                    if (!headerAuth && !cookieAuth && method == Method.GET) {
+                        syncthingHandlers.consumeUiTicket(query["ticket"])
+                    } else {
+                        false
+                    }
+                if (!headerAuth && !cookieAuth && !ticketConsumed) {
+                    return jsonError(Response.Status.UNAUTHORIZED, "unauthorized", closeConnection = true)
                 }
-            if (!headerOrCookieAuth && !ticketConsumed) {
-                return jsonError(Response.Status.UNAUTHORIZED, "unauthorized", closeConnection = true)
+                syncthingHandlers.handleProxyWebGui(
+                    session = session,
+                    uiCookieToken = uiCookieToken,
+                    ticketConsumed = ticketConsumed,
+                    authorizedByCookieOnly = cookieAuth,
+                )
+            } catch (e: Exception) {
+                LogManager.logError(TAG, "处理 Syncthing 代理请求异常 ${method.name} $uri: ${e.message}")
+                jsonError(Response.Status.INTERNAL_ERROR, e.message ?: e::class.java.simpleName, closeConnection = true)
             }
-            return syncthingHandlers.handleProxyWebGui(
-                session = session,
-                authToken = authToken,
-                ticketConsumed = ticketConsumed,
-            )
         }
 
         if (!isAuthorized(session.headers, authToken)) {

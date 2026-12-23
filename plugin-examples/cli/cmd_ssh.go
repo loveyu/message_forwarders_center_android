@@ -106,11 +106,23 @@ func dialSSH(inv *Invocation, opts sshCommonOpts) (*ssh.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 手动 ssh.NewClientConn 不会自动应用 cfg.Timeout，须显式设置握手 deadline 并联动 ctx 取消关闭连接
+	_ = rawConn.SetDeadline(time.Now().Add(cfg.Timeout))
+	handshakeDone := make(chan struct{})
+	go func() {
+		select {
+		case <-inv.Ctx.Done():
+			_ = rawConn.Close()
+		case <-handshakeDone:
+		}
+	}()
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
+	close(handshakeDone)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, err
 	}
+	_ = rawConn.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
