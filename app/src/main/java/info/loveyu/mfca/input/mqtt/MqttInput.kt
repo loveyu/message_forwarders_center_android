@@ -18,9 +18,10 @@ class MqttInput(
     override val inputName: String = config.name
     override val inputType: InputType = InputType.mqtt
 
-    private var running = false
+    private val lifecycleLock = Any()
+    @Volatile private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
-    private var replaySupport: GotifyReplaySupport? = null
+    @Volatile private var replaySupport: GotifyReplaySupport? = null
 
     private val mqttLink: info.loveyu.mfca.link.MqttLink?
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.MqttLink
@@ -34,19 +35,26 @@ class MqttInput(
     }
 
     override fun start() {
-        val link = mqttLink
-        if (link == null) {
-            LogManager.logError("MQTT", "Link not found: ${config.linkId} for input: $inputName")
-            return
+        val link: info.loveyu.mfca.link.MqttLink
+        val topicsToSubscribe: List<String>
+        val qos: Int
+        val replay: GotifyReplaySupport?
+        synchronized(lifecycleLock) {
+            if (running) return
+            link = mqttLink ?: run {
+                LogManager.logError("MQTT", "Link not found: ${config.linkId} for input: $inputName")
+                return
+            }
+            topicsToSubscribe = getTopicsToSubscribe()
+            if (topicsToSubscribe.isEmpty()) {
+                LogManager.logWarn("MQTT", "No topics to subscribe for input: $inputName")
+                return
+            }
+            qos = config.qos ?: 1
+            // 在注册回调前先完成 replaySupport 初始化并置 running=true，防止并发双建或丢首包/retained
+            replay = getReplaySupportLocked()
+            running = true
         }
-
-        val topicsToSubscribe = getTopicsToSubscribe()
-        if (topicsToSubscribe.isEmpty()) {
-            LogManager.logWarn("MQTT", "No topics to subscribe for input: $inputName")
-            return
-        }
-
-        val qos = config.qos ?: 1
 
         link.setOnMqttMessageListener { topic, msg ->
             if (!running) return@setOnMqttMessageListener
@@ -61,7 +69,6 @@ class MqttInput(
                 "mqtt_qos" to msg.qos.toString(),
                 "mqtt_retained" to msg.isRetained.toString()
             )
-            val replay = getReplaySupport()
             if (replay != null) {
                 replay.handleRealtimeMessage(
                     data = msg.payload.copyOf(),
@@ -82,7 +89,7 @@ class MqttInput(
             }
         }
 
-        getReplaySupport()?.start()
+        replay?.start()
 
         if (!link.isConnected()) {
             link.connect()
@@ -91,13 +98,14 @@ class MqttInput(
         topicsToSubscribe.forEach { topic ->
             link.subscribe(topic, qos)
         }
-        running = true
         LogManager.logDebug("MQTT", "MQTT input started: $inputName (topics: $topicsToSubscribe, qos: $qos)")
     }
 
     override fun stop() {
-        replaySupport?.stop()
-        running = false
+        synchronized(lifecycleLock) {
+            running = false
+            replaySupport?.stop()
+        }
         LogManager.logDebug("MQTT", "MQTT input stopped: $inputName")
     }
 
@@ -107,7 +115,7 @@ class MqttInput(
         messageListener = listener
     }
 
-    private fun getReplaySupport(): GotifyReplaySupport? {
+    private fun getReplaySupportLocked(): GotifyReplaySupport? {
         if (!GotifyReplaySupport.isEnabled(config)) return null
         val context = LinkManager.getContext() ?: return null
         if (replaySupport == null) {

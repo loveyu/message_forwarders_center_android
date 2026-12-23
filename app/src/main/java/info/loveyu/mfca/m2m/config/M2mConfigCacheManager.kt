@@ -94,18 +94,22 @@ object M2mConfigCacheManager {
             }
             val configuredRuleMode = resolveYamlRuleMode(parsedYaml)
             val newHash = sha256(content)
-            val oldMeta = loadMeta(context, config.name)
-            val changed = oldMeta?.contentHash != newHash
-            writeTextAtomically(sourceFile(context, config.name), content)
-            saveMeta(
-                context,
-                config.name,
-                CacheMeta(
-                    lastUpdatedMs = System.currentTimeMillis(),
-                    contentHash = newHash,
-                    configuredRuleMode = configuredRuleMode,
-                ),
-            )
+            val changed =
+                withCandidateLock(config.name) {
+                    val oldMeta = loadMeta(context, config.name)
+                    val isChanged = oldMeta?.contentHash != newHash
+                    writeTextAtomically(sourceFile(context, config.name), content)
+                    saveMeta(
+                        context,
+                        config.name,
+                        CacheMeta(
+                            lastUpdatedMs = System.currentTimeMillis(),
+                            contentHash = newHash,
+                            configuredRuleMode = configuredRuleMode,
+                        ),
+                    )
+                    isChanged
+                }
             if (changed) {
                 LogManager.logInfo("VPN", "Config cache updated for ${config.name}: hash=$newHash")
             } else {
@@ -115,41 +119,56 @@ object M2mConfigCacheManager {
         }
     }
 
+    private val candidateLocks = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>()
+
+    private inline fun <T> withCandidateLock(candidateName: String, block: () -> T): T {
+        val key = candidateName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val lock = candidateLocks.computeIfAbsent(key) { java.util.concurrent.locks.ReentrantLock() }
+        lock.lock()
+        return try {
+            block()
+        } finally {
+            lock.unlock()
+        }
+    }
+
     /** 将当前已成功启动并就绪的候选配置快照保存为 Last-Known-Good 备份。 */
     fun markLastGood(context: Context, candidateName: String): Boolean {
-        val source = sourceFile(context, candidateName)
-        if (!source.exists() || source.length() == 0L) return false
-        return runCatching {
-            val currentMeta = loadMeta(context, candidateName)
-            val prevLastGoodMeta = loadLastGoodMeta(context, candidateName)
-            val lastGoodFile = lastGoodSourceFile(context, candidateName)
-            // 先按元数据哈希快速短路，避免每轮运行态巡检全量 readText() 读取大订阅 YAML
-            if (currentMeta != null &&
-                lastGoodFile.exists() &&
-                prevLastGoodMeta?.contentHash == currentMeta.contentHash
-            ) {
-                return@runCatching false
+        return withCandidateLock(candidateName) {
+            val source = sourceFile(context, candidateName)
+            if (!source.exists() || source.length() == 0L) return@withCandidateLock false
+            runCatching {
+                val currentMeta = loadMeta(context, candidateName)
+                val prevLastGoodMeta = loadLastGoodMeta(context, candidateName)
+                val lastGoodFile = lastGoodSourceFile(context, candidateName)
+                // 先按元数据哈希快速短路，避免每轮运行态巡检全量 readText() 读取大订阅 YAML
+                if (currentMeta != null &&
+                    lastGoodFile.exists() &&
+                    prevLastGoodMeta?.contentHash == currentMeta.contentHash
+                ) {
+                    return@runCatching false
+                }
+                val content = source.readText()
+                val hash = sha256(content)
+                val configuredRuleMode = currentMeta?.configuredRuleMode ?: extractRuleModeFromYamlText(content)
+                if (lastGoodFile.exists() && prevLastGoodMeta?.contentHash == hash) {
+                    return@runCatching false
+                }
+                writeTextAtomically(lastGoodFile, content)
+                saveMetaToFile(
+                    lastGoodMetaFile(context, candidateName),
+                    CacheMeta(
+                        lastUpdatedMs = System.currentTimeMillis(),
+                        contentHash = hash,
+                        configuredRuleMode = configuredRuleMode,
+                    ),
+                )
+                LogManager.logInfo("VPN", "Saved last-known-good config snapshot for $candidateName: hash=$hash")
+                true
+            }.getOrElse { e ->
+                LogManager.logWarn("VPN", "Failed to save last-good snapshot for $candidateName: ${e.message}")
+                false
             }
-            val content = source.readText()
-            val hash = currentMeta?.contentHash ?: sha256(content)
-            val configuredRuleMode = currentMeta?.configuredRuleMode ?: extractRuleModeFromYamlText(content)
-            if (lastGoodFile.exists() && prevLastGoodMeta?.contentHash == hash) {
-                return@runCatching false
-            }
-            writeTextAtomically(lastGoodFile, content)
-            saveMetaToFile(
-                lastGoodMetaFile(context, candidateName),
-                CacheMeta(
-                    lastUpdatedMs = System.currentTimeMillis(),
-                    contentHash = hash,
-                    configuredRuleMode = configuredRuleMode,
-                ),
-            )
-            LogManager.logInfo("VPN", "Saved last-known-good config snapshot for $candidateName: hash=$hash")
-            true
-        }.getOrElse { e ->
-            LogManager.logWarn("VPN", "Failed to save last-good snapshot for $candidateName: ${e.message}")
-            false
         }
     }
 

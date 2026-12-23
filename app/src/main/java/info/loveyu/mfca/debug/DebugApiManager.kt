@@ -118,6 +118,8 @@ object DebugApiManager {
     private var appContext: Context? = null
     private var server: DebugApiServer? = null
     private var autoStopFuture: ScheduledFuture<*>? = null
+    private var pendingDisableFuture: ScheduledFuture<*>? = null
+    private var sessionEpoch: Long = 0L
 
     private val _state = MutableStateFlow(DebugApiState())
     val state: StateFlow<DebugApiState> = _state.asStateFlow()
@@ -176,7 +178,12 @@ object DebugApiManager {
 
     /** 手动或超时关闭调试 API（保留端口与 Token 供下次复用）。 */
     fun disable(reason: String = "manual") {
+        disableIfEpochMatches(expectedEpoch = null, reason = reason)
+    }
+
+    private fun disableIfEpochMatches(expectedEpoch: Long?, reason: String) {
         synchronized(lock) {
+            if (expectedEpoch != null && sessionEpoch != expectedEpoch) return
             stopServerLocked()
             val ctx = appContext
             val prefs = ctx?.let { Preferences(it) }
@@ -196,7 +203,16 @@ object DebugApiManager {
 
     /** 延迟一小段时间后异步关闭（用于 HTTP API 响应写回客户端后再断开监听）。 */
     fun disableAsync(delayMs: Long = 150L, reason: String = "api_request") {
-        scheduler.schedule({ disable(reason = reason) }, delayMs.coerceAtLeast(10L), TimeUnit.MILLISECONDS)
+        synchronized(lock) {
+            val expectedEpoch = sessionEpoch
+            pendingDisableFuture?.cancel(false)
+            pendingDisableFuture =
+                scheduler.schedule(
+                    { disableIfEpochMatches(expectedEpoch = expectedEpoch, reason = reason) },
+                    delayMs.coerceAtLeast(10L),
+                    TimeUnit.MILLISECONDS,
+                )
+        }
     }
 
     /** 将自动关闭时间重置为当前时间起 [durationMs]（默认 1 小时）。 */
@@ -327,16 +343,22 @@ object DebugApiManager {
     }
 
     private fun scheduleAutoStopLocked(delayMs: Long) {
+        val expectedEpoch = ++sessionEpoch
+        pendingDisableFuture?.cancel(false)
+        pendingDisableFuture = null
         autoStopFuture?.cancel(false)
         autoStopFuture =
             scheduler.schedule(
-                { disable(reason = "timeout") },
+                { disableIfEpochMatches(expectedEpoch = expectedEpoch, reason = "timeout") },
                 delayMs.coerceAtLeast(1_000L),
                 TimeUnit.MILLISECONDS,
             )
     }
 
     private fun stopServerLocked() {
+        sessionEpoch++
+        pendingDisableFuture?.cancel(false)
+        pendingDisableFuture = null
         autoStopFuture?.cancel(false)
         autoStopFuture = null
         try {

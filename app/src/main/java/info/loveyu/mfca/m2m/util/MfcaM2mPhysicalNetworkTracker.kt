@@ -29,7 +29,8 @@ internal class MfcaM2mPhysicalNetworkTracker(
     @Volatile var currentNetwork: Network? = null
         private set
 
-    private var callback: ConnectivityManager.NetworkCallback? = null
+    private val registerLock = Any()
+    @Volatile private var callback: ConnectivityManager.NetworkCallback? = null
     private val losingUntilMs = ConcurrentHashMap<Network, Long>()
     private val linkSignatures = ConcurrentHashMap<Network, String>()
     private val cleanupLock = Any()
@@ -37,64 +38,72 @@ internal class MfcaM2mPhysicalNetworkTracker(
     @Volatile private var hasObservedNetwork: Boolean = false
 
     fun register() {
-        if (callback != null) return
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val request =
-            NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
+        synchronized(registerLock) {
+            if (callback != null) return
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val request =
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
 
-        val initial = selectBestPhysicalNetwork(cm)
-        currentNetwork = initial
-        if (initial != null) {
-            hasObservedNetwork = true
-            runCatching { cm.getLinkProperties(initial) }.getOrNull()?.let { lp ->
-                linkSignatures[initial] = formatLinkSignature(lp)
+            val initial = selectBestPhysicalNetwork(cm)
+            currentNetwork = initial
+            if (initial != null) {
+                hasObservedNetwork = true
+                runCatching { cm.getLinkProperties(initial) }.getOrNull()?.let { lp ->
+                    linkSignatures[initial] = formatLinkSignature(lp)
+                }
             }
-        }
 
-        val cb =
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    losingUntilMs.remove(network)
-                    refreshSelection(cm, reason = "available")
-                }
+            val cb =
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (callback !== this) return
+                        losingUntilMs.remove(network)
+                        refreshSelection(cm, reason = "available")
+                    }
 
-                override fun onLosing(network: Network, maxMsToLive: Int) {
-                    val ttlMs = maxMsToLive.toLong().coerceAtLeast(1_000L)
-                    losingUntilMs[network] = System.currentTimeMillis() + ttlMs
-                    refreshSelection(cm, reason = "losing")
-                }
+                    override fun onLosing(network: Network, maxMsToLive: Int) {
+                        if (callback !== this) return
+                        val ttlMs = maxMsToLive.toLong().coerceAtLeast(1_000L)
+                        losingUntilMs[network] = System.currentTimeMillis() + ttlMs
+                        refreshSelection(cm, reason = "losing")
+                    }
 
-                override fun onLost(network: Network) {
-                    losingUntilMs.remove(network)
-                    linkSignatures.remove(network)
-                    refreshSelection(cm, reason = "lost")
-                }
+                    override fun onLost(network: Network) {
+                        if (callback !== this) return
+                        losingUntilMs.remove(network)
+                        linkSignatures.remove(network)
+                        refreshSelection(cm, reason = "lost")
+                    }
 
-                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    refreshSelection(cm, reason = "capabilities")
-                }
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        if (callback !== this) return
+                        refreshSelection(cm, reason = "capabilities")
+                    }
 
-                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                    val newSig = formatLinkSignature(linkProperties)
-                    val prevSig = linkSignatures.put(network, newSig)
-                    if (prevSig != null && prevSig != newSig && network == currentNetwork) {
-                        LogManager.logInfo(
-                            "VPN",
-                            "Physical network link changed on $network, scheduling connection/DNS cleanup",
-                        )
-                        scheduleConnectionCleanup("link_properties_changed")
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        if (callback !== this) return
+                        val newSig = formatLinkSignature(linkProperties)
+                        val prevSig = linkSignatures.put(network, newSig)
+                        if (prevSig != null && prevSig != newSig && network == currentNetwork) {
+                            LogManager.logInfo(
+                                "VPN",
+                                "Physical network link changed on $network, scheduling connection/DNS cleanup",
+                            )
+                            scheduleConnectionCleanup("link_properties_changed")
+                        }
                     }
                 }
-            }
 
-        runCatching {
-            cm.registerNetworkCallback(request, cb)
-            callback = cb
-        }.onFailure { e ->
-            LogManager.logWarn("VPN", "Failed to register physical network callback: ${e.message}")
+            runCatching {
+                callback = cb
+                cm.registerNetworkCallback(request, cb)
+            }.onFailure { e ->
+                callback = null
+                LogManager.logWarn("VPN", "Failed to register physical network callback: ${e.message}")
+            }
         }
     }
 
@@ -115,16 +124,18 @@ internal class MfcaM2mPhysicalNetworkTracker(
     }
 
     fun unregister() {
-        cancelPendingCleanup()
-        val cb = callback
-        callback = null
-        currentNetwork = null
-        hasObservedNetwork = false
-        losingUntilMs.clear()
-        linkSignatures.clear()
-        if (cb != null) {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            runCatching { cm.unregisterNetworkCallback(cb) }
+        synchronized(registerLock) {
+            cancelPendingCleanup()
+            val cb = callback
+            callback = null
+            currentNetwork = null
+            hasObservedNetwork = false
+            losingUntilMs.clear()
+            linkSignatures.clear()
+            if (cb != null) {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                runCatching { cm.unregisterNetworkCallback(cb) }
+            }
         }
     }
 

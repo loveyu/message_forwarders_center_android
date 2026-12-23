@@ -23,8 +23,8 @@ internal class ForwardServiceConfigManager(
     private val lockController: ForwardServiceLockController,
     private val appScheduler: ScheduledExecutorService
 ) {
-    private val isApplyingConfig = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pendingLock = Any()
+    private var applying = false
     private var pendingConfig: AppConfig? = null
     private var pendingReloadStored = false
     private var httpServer: HttpServer? = null
@@ -67,42 +67,91 @@ internal class ForwardServiceConfigManager(
         if (service.isDestroyedFlag) {
             return false
         }
-        if (!isApplyingConfig.compareAndSet(false, true)) {
-            if (onComplete == null) {
-                synchronized(pendingLock) {
+        synchronized(pendingLock) {
+            if (applying) {
+                if (onComplete == null) {
                     pendingConfig = config
                     pendingReloadStored = false
+                    LogManager.logDebug("CONFIG", "Config application in progress, queued latest config for replay")
+                    return true
                 }
-                LogManager.logDebug("CONFIG", "Config application in progress, queued latest config for replay")
-                return true
+                LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
+                return false
             }
-            LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
-            return false
+            applying = true
+            ForwardService.isStarting = true
         }
-        ForwardService.isStarting = true
         ForwardService.notifyStatsChanged()
+        return scheduleApplyTask(config = config, reloadStored = false, onComplete = onComplete)
+    }
 
+    private fun scheduleApplyTask(
+        config: AppConfig?,
+        reloadStored: Boolean,
+        onComplete: ((String?) -> Unit)?,
+    ): Boolean {
         try {
             appScheduler.execute {
                 var error: String? = null
                 try {
-                    error = applyConfigInternal(config)
+                    if (config != null) {
+                        error = applyConfigInternal(config)
+                    } else if (reloadStored) {
+                        val savedConfig = preferences.loadFullConfig()
+                        if (savedConfig != null && savedConfig.isNotBlank()) {
+                            applyConfigInternal(ConfigLoader.loadConfig(savedConfig))
+                        } else {
+                            ForwardService.isRunning = false
+                            LogManager.logInfo("SERVICE", "No valid config found, service not started")
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (reloadStored) {
+                        ForwardService.isRunning = false
+                        LogManager.logWarn("CONFIG", "Failed to load saved config: ${e.message}")
+                    } else {
+                        error = e.message ?: e::class.java.simpleName
+                    }
                 } finally {
-                    isApplyingConfig.set(false)
-                    ForwardService.isStarting = false
+                    val nextTask: Pair<AppConfig?, Boolean>? =
+                        synchronized(pendingLock) {
+                            if (service.isDestroyedFlag) {
+                                applying = false
+                                pendingConfig = null
+                                pendingReloadStored = false
+                                ForwardService.isStarting = false
+                                null
+                            } else {
+                                val nextCfg = pendingConfig
+                                val nextReload = pendingReloadStored
+                                pendingConfig = null
+                                pendingReloadStored = false
+                                if (nextCfg != null || nextReload) {
+                                    nextCfg to nextReload
+                                } else {
+                                    applying = false
+                                    ForwardService.isStarting = false
+                                    null
+                                }
+                            }
+                        }
                     ForwardService.notifyStatsChanged()
                     onComplete?.invoke(error)
-                    replayPendingConfigIfAny()
+                    if (nextTask != null) {
+                        scheduleApplyTask(config = nextTask.first, reloadStored = nextTask.second, onComplete = null)
+                    }
                 }
             }
+            return true
         } catch (e: java.util.concurrent.RejectedExecutionException) {
-            isApplyingConfig.set(false)
-            ForwardService.isStarting = false
+            synchronized(pendingLock) {
+                applying = false
+                ForwardService.isStarting = false
+            }
             ForwardService.notifyStatsChanged()
             LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting config apply")
             return false
         }
-        return true
     }
 
     private fun isSuperseded(applyGen: Long): Boolean {
@@ -111,17 +160,17 @@ internal class ForwardServiceConfigManager(
             ForwardService.lifecycleGeneration.get() != applyGen
     }
 
-    private fun applyConfigInternal(config: AppConfig): String? {
+    private fun applyConfigInternal(config: AppConfig): String? = synchronized(ForwardService.configApplyLock) {
         LogManager.logInfo("CONFIG", "Applying new configuration...")
 
         if (service.isDestroyedFlag || ForwardService.serviceInstance !== service) {
-            return "服务已停止"
+            return@synchronized "服务已停止"
         }
 
         val applyGen = service.stopAll(preserveM2mRuntime = true)
         if (isSuperseded(applyGen)) {
             LogManager.logWarn("CONFIG", "Service superseded before initializing components, aborting config apply")
-            return "服务已停止"
+            return@synchronized "服务已停止"
         }
 
         ForwardService.currentConfig = config
@@ -191,7 +240,7 @@ internal class ForwardServiceConfigManager(
                 if (ForwardService.serviceInstance == null) {
                     service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
                 }
-                return "服务已停止"
+                return@synchronized "服务已停止"
             }
 
             LinkManager.connectAll()
@@ -200,7 +249,7 @@ internal class ForwardServiceConfigManager(
                 if (ForwardService.serviceInstance == null) {
                     service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
                 }
-                return "服务已停止"
+                return@synchronized "服务已停止"
             }
 
             QueueManager.startAll()
@@ -211,7 +260,7 @@ internal class ForwardServiceConfigManager(
                 if (ForwardService.serviceInstance == null) {
                     service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
                 }
-                return "服务已停止"
+                return@synchronized "服务已停止"
             }
 
             tickController.updateConfigIntervals(
@@ -228,7 +277,7 @@ internal class ForwardServiceConfigManager(
             acquireLocks()
             LogManager.logInfo("CONFIG", "Configuration applied successfully. Service started.")
             service.updateNotification()
-            return null
+            null
         } catch (e: Exception) {
             LogManager.logError("CONFIG", "Failed to apply config: ${e.message}")
             e.printStackTrace()
@@ -240,66 +289,23 @@ internal class ForwardServiceConfigManager(
                 ForwardService.isRunning = false
                 ForwardService.onStartFailed?.invoke("启动失败: ${e.message}")
             }
-            return e.message ?: e::class.java.simpleName
+            e.message ?: e::class.java.simpleName
         }
     }
 
     fun startWithStoredConfig(): Boolean {
         if (service.isDestroyedFlag) return false
-        if (!isApplyingConfig.compareAndSet(false, true)) {
-            synchronized(pendingLock) {
-                if (pendingConfig == null) pendingReloadStored = true
-            }
-            LogManager.logDebug("CONFIG", "Config application in progress, queued stored config reload")
-            return true
-        }
-        ForwardService.isStarting = true
-        ForwardService.notifyStatsChanged()
-        try {
-            appScheduler.execute {
-                try {
-                    val savedConfig = preferences.loadFullConfig()
-                    if (savedConfig != null && savedConfig.isNotBlank()) {
-                        val config = ConfigLoader.loadConfig(savedConfig)
-                        applyConfigInternal(config)
-                    } else {
-                        ForwardService.isRunning = false
-                        LogManager.logInfo("SERVICE", "No valid config found, service not started")
-                    }
-                } catch (e: Exception) {
-                    ForwardService.isRunning = false
-                    LogManager.logWarn("CONFIG", "Failed to load saved config: ${e.message}")
-                } finally {
-                    isApplyingConfig.set(false)
-                    ForwardService.isStarting = false
-                    ForwardService.notifyStatsChanged()
-                    replayPendingConfigIfAny()
-                }
-            }
-            return true
-        } catch (e: java.util.concurrent.RejectedExecutionException) {
-            isApplyingConfig.set(false)
-            ForwardService.isStarting = false
-            ForwardService.notifyStatsChanged()
-            LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting stored config load")
-            return false
-        }
-    }
-
-    private fun replayPendingConfigIfAny() {
-        if (service.isDestroyedFlag) return
-        val nextCfg: AppConfig?
-        val reloadStored: Boolean
         synchronized(pendingLock) {
-            nextCfg = pendingConfig
-            reloadStored = pendingReloadStored
-            pendingConfig = null
-            pendingReloadStored = false
+            if (applying) {
+                if (pendingConfig == null) pendingReloadStored = true
+                LogManager.logDebug("CONFIG", "Config application in progress, queued stored config reload")
+                return true
+            }
+            applying = true
+            ForwardService.isStarting = true
         }
-        when {
-            nextCfg != null -> applyConfigInternalAsync(nextCfg, onComplete = null)
-            reloadStored -> startWithStoredConfig()
-        }
+        ForwardService.notifyStatsChanged()
+        return scheduleApplyTask(config = null, reloadStored = true, onComplete = null)
     }
 
     fun startLegacyMode() {
@@ -312,14 +318,14 @@ internal class ForwardServiceConfigManager(
         httpServer = HttpServer(port) { body ->
             if (!ForwardService.isReceivingEnabled) return@HttpServer
 
-            ForwardService.receivedCount++
+            ForwardService.incrementReceived()
             ForwardService.notifyStatsChanged()
 
             val target = preferences.forwardTarget
             if (target.isNotEmpty() && ForwardService.isForwardingEnabled) {
                 MessageForwarder.forward(target, body) { success ->
                     if (success) {
-                        ForwardService.forwardedCount++
+                        ForwardService.incrementForwarded()
                         ForwardService.notifyStatsChanged()
                     }
                 }

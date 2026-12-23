@@ -73,7 +73,7 @@ class NotificationCaptureService : NotificationListenerService() {
         private val appIconCache = ConcurrentHashMap<String, Pair<String, String>>()
 
         fun addListener(listener: (CapturedNotificationEvent, Boolean, Int) -> Unit) {
-            listeners.add(listener)
+            listeners.addIfAbsent(listener)
         }
 
         fun removeListener(listener: (CapturedNotificationEvent, Boolean, Int) -> Unit) {

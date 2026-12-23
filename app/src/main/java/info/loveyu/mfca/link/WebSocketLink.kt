@@ -46,7 +46,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
 
     override val id: String = config.id
 
-    private var webSocket: WebSocket? = null
+    @Volatile private var webSocket: WebSocket? = null
     @Volatile private var connected = false
     @Volatile private var connecting = false
     private var messageListener: ((ByteArray) -> Unit)? = null
@@ -293,11 +293,16 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     }
 
     override fun disconnect() {
-        connecting = false
-        consecutiveFailures = 0
         synchronized(connectionLock) {
+            val wasConnected = connected
+            connecting = false
+            consecutiveFailures = 0
             try {
-                webSocket?.close(1000, "Disconnect requested")
+                if (wasConnected) {
+                    webSocket?.close(1000, "Disconnect requested")
+                } else {
+                    webSocket?.cancel()
+                }
             } catch (_: Exception) {}
             webSocket = null
             connected = false

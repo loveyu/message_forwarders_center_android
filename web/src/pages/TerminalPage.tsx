@@ -19,6 +19,7 @@ export default function TerminalPage() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const viewportRef = useRef<XtermViewportHandle | null>(null)
   const initializedRef = useRef(false)
+  const loadSeqRef = useRef(0)
 
   const createSession = useCallback(async () => {
     setCreating(true)
@@ -39,12 +40,14 @@ export default function TerminalPage() {
 
   const loadAll = useCallback(
     async (autoCreateIfEmpty: boolean) => {
+      const seq = ++loadSeqRef.current
       setLoading(true)
       try {
         const [envData, listData] = await Promise.all([
           debugApi.getTerminalEnv(),
           debugApi.listTerminalSessions(),
         ])
+        if (seq !== loadSeqRef.current) return
         setEnv(envData)
         setSessions(listData.sessions)
         if (listData.sessions.length > 0) {
@@ -59,9 +62,11 @@ export default function TerminalPage() {
           setActiveId("")
         }
       } catch (err) {
-        message.error(err instanceof Error ? err.message : "加载终端状态失败")
+        if (seq === loadSeqRef.current) {
+          message.error(err instanceof Error ? err.message : "加载终端状态失败")
+        }
       } finally {
-        setLoading(false)
+        if (seq === loadSeqRef.current) setLoading(false)
       }
     },
     [createSession],
@@ -76,13 +81,13 @@ export default function TerminalPage() {
   const handleCloseSession = async (targetKey: string) => {
     try {
       await debugApi.closeTerminalSession(targetKey)
+      let fallbackId = ""
       setSessions((prev) => {
         const next = prev.filter((s) => s.id !== targetKey)
-        if (activeId === targetKey) {
-          setActiveId(next[next.length - 1]?.id ?? "")
-        }
+        fallbackId = next[next.length - 1]?.id ?? ""
         return next
       })
+      setActiveId((prev) => (prev === targetKey ? fallbackId : prev))
     } catch (err) {
       message.error(err instanceof Error ? err.message : "关闭会话失败")
     }

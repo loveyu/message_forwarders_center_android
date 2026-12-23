@@ -190,51 +190,56 @@ class PluginEngine(
 
         return targets.map { cfg ->
             val pluginName = pluginNameForSlot(cfg.slot)
-            val refreshed =
-                runBlocking(Dispatchers.IO) {
-                    PluginManager.refreshPluginConfig(
-                        context = context,
-                        pluginName = pluginName,
-                        configUrl = cfg.configUrl,
-                        headers = cfg.configHeaders,
-                        proxyAddress = configuredDownloadProxy,
-                    )
-                }
-            refreshed.fold(
-                onSuccess = { text ->
-                    val pushed = pushSlotConfig(cfg.slot, text)
-                    if (pushed || plugins[cfg.slot] == null) {
-                        slotConfigErrors[cfg.slot] = null
+            val refreshLock = configRefreshLocks.computeIfAbsent(cfg.slot) { Any() }
+            synchronized(refreshLock) {
+                val refreshed =
+                    runBlocking(Dispatchers.IO) {
+                        PluginManager.refreshPluginConfig(
+                            context = context,
+                            pluginName = pluginName,
+                            configUrl = cfg.configUrl,
+                            headers = cfg.configHeaders,
+                            proxyAddress = configuredDownloadProxy,
+                        )
                     }
-                    val file = PluginManager.getConfigPath(context, pluginName)
-                    SlotConfigRefreshResult(
-                        slot = cfg.slot,
-                        pluginName = pluginName,
-                        success = pushed || plugins[cfg.slot] == null,
-                        pushed = pushed,
-                        sizeBytes = if (file.exists()) file.length() else text.toByteArray(Charsets.UTF_8).size.toLong(),
-                        updatedMs = if (file.exists()) file.lastModified() else System.currentTimeMillis(),
-                        error = slotConfigErrors[cfg.slot],
-                    )
-                },
-                onFailure = { err ->
-                    val msg = "配置拉取失败: ${err.message}"
-                    slotConfigErrors[cfg.slot] = msg
-                    LogManager.logError("$prefix.Plugin", "Manual config refresh failed for slot ${cfg.slot}: ${err.message}")
-                    val file = PluginManager.getConfigPath(context, pluginName)
-                    SlotConfigRefreshResult(
-                        slot = cfg.slot,
-                        pluginName = pluginName,
-                        success = false,
-                        pushed = false,
-                        sizeBytes = if (file.exists()) file.length() else 0L,
-                        updatedMs = if (file.exists()) file.lastModified() else 0L,
-                        error = msg,
-                    )
-                },
-            )
+                refreshed.fold(
+                    onSuccess = { text ->
+                        val pushed = pushSlotConfig(cfg.slot, text)
+                        if (pushed || plugins[cfg.slot] == null) {
+                            slotConfigErrors[cfg.slot] = null
+                        }
+                        val file = PluginManager.getConfigPath(context, pluginName)
+                        SlotConfigRefreshResult(
+                            slot = cfg.slot,
+                            pluginName = pluginName,
+                            success = pushed || plugins[cfg.slot] == null,
+                            pushed = pushed,
+                            sizeBytes = if (file.exists()) file.length() else text.toByteArray(Charsets.UTF_8).size.toLong(),
+                            updatedMs = if (file.exists()) file.lastModified() else System.currentTimeMillis(),
+                            error = slotConfigErrors[cfg.slot],
+                        )
+                    },
+                    onFailure = { err ->
+                        val msg = "配置拉取失败: ${err.message}"
+                        slotConfigErrors[cfg.slot] = msg
+                        LogManager.logError("$prefix.Plugin", "Manual config refresh failed for slot ${cfg.slot}: ${err.message}")
+                        val file = PluginManager.getConfigPath(context, pluginName)
+                        SlotConfigRefreshResult(
+                            slot = cfg.slot,
+                            pluginName = pluginName,
+                            success = false,
+                            pushed = false,
+                            sizeBytes = if (file.exists()) file.length() else 0L,
+                            updatedMs = if (file.exists()) file.lastModified() else 0L,
+                            error = msg,
+                        )
+                    },
+                )
+            }
         }
     }
+
+    private val configRefreshLocks = java.util.concurrent.ConcurrentHashMap<Int, Any>()
 
     /**
      * 通过统一 JSON 协议向已加载槽位发送 `type: "config"` 控制消息（不计入业务统计）。

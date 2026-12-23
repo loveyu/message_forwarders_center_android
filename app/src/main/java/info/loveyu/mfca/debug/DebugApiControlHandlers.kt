@@ -35,6 +35,11 @@ internal class DebugApiControlHandlers(private val context: Context) {
     private val loadSettings = LoadSettings.builder().build()
     private val m2mHandlers = DebugApiM2mControlHandlers(context)
 
+    companion object {
+        // 串行化并发配置热加载与持久化落盘，防止运行时配置与磁盘配置乱序错配
+        private val configApplyMutex = Any()
+    }
+
     // ── 配置校验与热加载 ──
 
     fun handleGetConfig(): ApiResult {
@@ -73,27 +78,30 @@ internal class DebugApiControlHandlers(private val context: Context) {
         }
 
         val startNs = System.nanoTime()
-        val service =
-            ensureForwardServiceAlive()
-                ?: return ApiResult.error(
-                    Status.INTERNAL_ERROR,
-                    "无法启动 ForwardService（请确认应用前台服务权限正常）",
-                )
-        val applyError = service.applyConfigAndAwait(parsedConfig)
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-
-        val persisted = applyError == null && persist
-        if (applyError == null) {
-            if (persist) {
-                preferences.saveFullConfig(yamlText)
+        val applyError: String?
+        val persisted: Boolean
+        synchronized(configApplyMutex) {
+            val service =
+                ensureForwardServiceAlive()
+                    ?: return ApiResult.error(
+                        Status.INTERNAL_ERROR,
+                        "无法启动 ForwardService（请确认应用前台服务权限正常）",
+                    )
+            applyError = service.applyConfigAndAwait(parsedConfig)
+            persisted = applyError == null && persist
+            if (applyError == null) {
+                if (persist) {
+                    preferences.saveFullConfig(yamlText)
+                    if (!configUrl.isNullOrBlank()) {
+                        preferences.configFilePath = configUrl
+                    }
+                }
                 if (!configUrl.isNullOrBlank()) {
-                    preferences.configFilePath = configUrl
+                    ForwardService.currentConfigUrl = configUrl
                 }
             }
-            if (!configUrl.isNullOrBlank()) {
-                ForwardService.currentConfigUrl = configUrl
-            }
         }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
         val components = getAllComponentStatuses(context)
         val errorComponents = components.filter { !it.error.isNullOrBlank() }

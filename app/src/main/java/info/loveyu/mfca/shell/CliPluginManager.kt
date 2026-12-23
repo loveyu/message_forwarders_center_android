@@ -73,6 +73,7 @@ internal object CliPluginManager {
     private val CMD_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+$")
 
     private val lock = Any()
+    private val lifecycleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val bindGuard = Any()
     private var serviceBound = false
     private var boundContext: Context? = null
@@ -128,19 +129,27 @@ internal object CliPluginManager {
                 return status
             }
 
+            lifecycleEpoch.incrementAndGet()
             try {
+                // 若旧进程已死但主线程尚未收到 onServiceDisconnected，先解绑清理残留 serviceBound
+                unbind(appCtx)
                 val intent =
                     Intent(appCtx, CliPluginService::class.java).apply {
                         action = CliPluginService.ACTION_START
                     }
                 bind(appCtx, intent)
                 runCatching { appCtx.startService(intent) }
+                var ready = false
                 val deadline = System.currentTimeMillis() + START_WAIT_MS
                 while (System.currentTimeMillis() < deadline) {
                     if (isSocketAlive(socketFile(appCtx))) {
+                        ready = true
                         break
                     }
                     Thread.sleep(60)
+                }
+                if (!ready) {
+                    unbind(appCtx)
                 }
             } catch (e: Exception) {
                 unbind(appCtx)
@@ -227,11 +236,13 @@ internal object CliPluginManager {
         }
     }
 
-    /** 宿主停服时异步联动停止 `:cli` 并解绑，防止孤儿进程驻留内存。 */
+    /** 宿主停服时异步联动停止 `:cli` 并解绑，带代次防误杀并发新启动的 `:cli`。 */
     fun stopOnHostServiceShutdown(context: Context) {
         val appCtx = context.applicationContext
+        val stopEpoch = lifecycleEpoch.incrementAndGet()
         Thread({
             synchronized(lock) {
+                if (lifecycleEpoch.get() != stopEpoch) return@synchronized
                 stopAndWaitProcessExitLocked(appCtx)
             }
         }, "cli-host-stop").apply {
@@ -271,11 +282,15 @@ internal object CliPluginManager {
             val link = File(dir, cmd.name)
             val existingTarget = runCatching { Os.readlink(link.absolutePath) }.getOrNull()
             if (existingTarget == fgCmd.absolutePath) continue
-            runCatching { link.delete() }
-            runCatching { Os.symlink(fgCmd.absolutePath, link.absolutePath) }
-                .onFailure { err ->
-                    LogManager.logWarn(TAG, "创建命令链接 [${cmd.name}] 失败: ${err.message}")
-                }
+            // 使用临时软链 + Os.rename 原子替换，消除双进程并发 syncCommandSymlinks 的 ENOENT/EEXIST 竞态
+            val tmpLink = File(dir, ".${cmd.name}.${System.nanoTime()}.tmp")
+            runCatching {
+                Os.symlink(fgCmd.absolutePath, tmpLink.absolutePath)
+                Os.rename(tmpLink.absolutePath, link.absolutePath)
+            }.onFailure { err ->
+                runCatching { tmpLink.delete() }
+                LogManager.logWarn(TAG, "创建命令链接 [${cmd.name}] 失败: ${err.message}")
+            }
         }
     }
 

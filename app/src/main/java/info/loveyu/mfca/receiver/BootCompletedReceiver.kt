@@ -10,6 +10,8 @@ import info.loveyu.mfca.util.LogManager
 class BootCompletedReceiver : BroadcastReceiver() {
     companion object {
         internal const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
+        private const val BOOT_START_DEDUP_MS = 5_000L
+        private val lastStartDispatchAtMs = java.util.concurrent.atomic.AtomicLong(0L)
 
         internal fun shouldStartOnBootBroadcast(
             autoStart: Boolean,
@@ -70,6 +72,13 @@ class BootCompletedReceiver : BroadcastReceiver() {
     }
 
     private fun startServiceWithFallback(context: Context, action: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prev = lastStartDispatchAtMs.get()
+        if (prev != 0L && now - prev in 0 until BOOT_START_DEDUP_MS) {
+            LogManager.logDebug("BOOT", "Boot start ($action) deduplicated within ${BOOT_START_DEDUP_MS}ms")
+            return
+        }
+        if (!lastStartDispatchAtMs.compareAndSet(prev, now)) return
         val serviceIntent =
             Intent(context, ForwardService::class.java).apply {
                 this.action = ForwardService.ACTION_START

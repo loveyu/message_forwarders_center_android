@@ -74,6 +74,8 @@ object GeoFileManager {
         return GeoFileType.all.associateWith { deleteCache(context, it) }
     }
 
+    private val typeLocks = java.util.concurrent.ConcurrentHashMap<GeoFileType, java.util.concurrent.locks.ReentrantLock>()
+
     suspend fun downloadFile(
         context: Context,
         type: GeoFileType,
@@ -81,87 +83,86 @@ object GeoFileManager {
         downloadProxy: String? = null,
         onProgress: ((Long, Long) -> Unit)? = null,
     ): Result<GeoCacheState> = withContext(Dispatchers.IO) {
-        val destFile = getGeoFile(context, type)
-        val tmpFile = File(destFile.parentFile, "${type.fileName}.tmp")
-        destFile.parentFile?.mkdirs()
+        val typeLock = typeLocks.computeIfAbsent(type) { java.util.concurrent.locks.ReentrantLock() }
+        typeLock.lock()
+        try {
+            val destFile = getGeoFile(context, type)
+            val tmpFile = File(destFile.parentFile, "${type.fileName}.${System.nanoTime()}.tmp")
+            destFile.parentFile?.mkdirs()
 
-        // Clean up stale temp file from previous interrupted download
-        if (tmpFile.exists()) {
-            tmpFile.delete()
-        }
+            runCatching {
+                if (url.isBlank()) throw IOException("URL is empty")
 
-        runCatching {
-            if (url.isBlank()) throw IOException("URL is empty")
-
-            when {
-                url.startsWith("http://") || url.startsWith("https://") -> {
-                    val config = HttpDownloader.Config(
-                        tag = TAG,
-                        proxyAddress = downloadProxy,
-                        connectTimeoutMs = 30_000L,
-                        readTimeoutMs = 120_000L,
-                        sslRetryCount = 2,
-                        progressIntervalMs = 1000L,
-                    )
-                    val callback = onProgress?.let { callback ->
-                        HttpDownloader.ProgressCallback { downloaded, total ->
-                            callback(downloaded, total)
+                when {
+                    url.startsWith("http://") || url.startsWith("https://") -> {
+                        val config = HttpDownloader.Config(
+                            tag = TAG,
+                            proxyAddress = downloadProxy,
+                            connectTimeoutMs = 30_000L,
+                            readTimeoutMs = 120_000L,
+                            sslRetryCount = 2,
+                            progressIntervalMs = 1000L,
+                        )
+                        val callback = onProgress?.let { callback ->
+                            HttpDownloader.ProgressCallback { downloaded, total ->
+                                callback(downloaded, total)
+                            }
                         }
+                        // Download to unique temp file first, then atomically rename
+                        HttpDownloader.downloadToFile(url, tmpFile, config, callback)
+                        if (!tmpFile.renameTo(destFile)) {
+                            tmpFile.copyTo(destFile, overwrite = true)
+                            tmpFile.delete()
+                        }
+                        LogManager.logInfo(TAG, "Downloaded ${type.fileName} (${destFile.length()} bytes)")
                     }
-                    // Download to temp file first, then atomically rename
-                    HttpDownloader.downloadToFile(url, tmpFile, config, callback)
-                    if (!tmpFile.renameTo(destFile)) {
-                        // Fallback: copy if rename fails (cross-filesystem)
-                        tmpFile.copyTo(destFile, overwrite = true)
-                        tmpFile.delete()
+
+                    url.startsWith("data://") -> {
+                        val relativePath = url.removePrefix("data://")
+                        val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(context.filesDir, relativePath)
+                        if (!srcFile.exists()) throw IOException("Source file not found: $url")
+                        copyAtomically(srcFile, destFile, tmpFile)
+                        LogManager.logInfo(TAG, "Copied from data://: $relativePath")
                     }
-                    LogManager.logInfo(TAG, "Downloaded ${type.fileName} (${destFile.length()} bytes)")
+
+                    url.startsWith("cache://") -> {
+                        val relativePath = url.removePrefix("cache://")
+                        val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(context.cacheDir, relativePath)
+                        if (!srcFile.exists()) throw IOException("Source file not found: $url")
+                        copyAtomically(srcFile, destFile, tmpFile)
+                        LogManager.logInfo(TAG, "Copied from cache://: $relativePath")
+                    }
+
+                    url.startsWith("sdcard://") -> {
+                        val relativePath = url.removePrefix("sdcard://")
+                        val extBase = context.getExternalFilesDir(null)
+                            ?: throw IOException("External files directory unavailable")
+                        val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(extBase, relativePath)
+                        if (!srcFile.exists()) throw IOException("Source file not found: $url")
+                        copyAtomically(srcFile, destFile, tmpFile)
+                        LogManager.logInfo(TAG, "Copied from sdcard://: $relativePath")
+                    }
+
+                    url.startsWith("file://") -> {
+                        val absolutePath = url.removePrefix("file://")
+                        val srcFile = File(absolutePath)
+                        if (!srcFile.exists()) throw IOException("Source file not found: $url")
+                        copyAtomically(srcFile, destFile, tmpFile)
+                        LogManager.logInfo(TAG, "Copied from file://: $absolutePath")
+                    }
+
+                    else -> throw IOException("Unsupported protocol in URL: $url")
                 }
 
-                url.startsWith("data://") -> {
-                    val relativePath = url.removePrefix("data://")
-                    val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(context.filesDir, relativePath)
-                    if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    copyAtomically(srcFile, destFile, tmpFile)
-                    LogManager.logInfo(TAG, "Copied from data://: $relativePath")
-                }
-
-                url.startsWith("cache://") -> {
-                    val relativePath = url.removePrefix("cache://")
-                    val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(context.cacheDir, relativePath)
-                    if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    copyAtomically(srcFile, destFile, tmpFile)
-                    LogManager.logInfo(TAG, "Copied from cache://: $relativePath")
-                }
-
-                url.startsWith("sdcard://") -> {
-                    val relativePath = url.removePrefix("sdcard://")
-                    val extBase = context.getExternalFilesDir(null)
-                        ?: throw IOException("External files directory unavailable")
-                    val srcFile = info.loveyu.mfca.util.StoragePathResolver.resolveChildSafely(extBase, relativePath)
-                    if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    copyAtomically(srcFile, destFile, tmpFile)
-                    LogManager.logInfo(TAG, "Copied from sdcard://: $relativePath")
-                }
-
-                url.startsWith("file://") -> {
-                    val absolutePath = url.removePrefix("file://")
-                    val srcFile = File(absolutePath)
-                    if (!srcFile.exists()) throw IOException("Source file not found: $url")
-                    copyAtomically(srcFile, destFile, tmpFile)
-                    LogManager.logInfo(TAG, "Copied from file://: $absolutePath")
-                }
-
-                else -> throw IOException("Unsupported protocol in URL: $url")
+                onProgress?.invoke(destFile.length(), destFile.length())
+                // Compute and cache MD5 hash for fast startup comparison
+                computeAndSaveHash(destFile)
+                getCacheState(context, type)
+            }.onFailure {
+                runCatching { tmpFile.delete() }
             }
-
-            onProgress?.invoke(destFile.length(), destFile.length())
-            // Compute and cache MD5 hash for fast startup comparison
-            computeAndSaveHash(destFile)
-            getCacheState(context, type)
-        }.onFailure {
-            // Clean up temp file on failure
-            runCatching { tmpFile.delete() }
+        } finally {
+            typeLock.unlock()
         }
     }
 

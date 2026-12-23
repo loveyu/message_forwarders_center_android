@@ -34,6 +34,7 @@ export default function M2mProxiesPage() {
   const [polling, setPolling] = useState(true)
   const authRequired = useAppStore((s) => s.authRequired)
   const abortRef = useRef<AbortController | null>(null)
+  const connAbortRef = useRef<AbortController | null>(null)
   const connInFlightRef = useRef(false)
 
   const setActiveTab = useCallback(
@@ -121,23 +122,26 @@ export default function M2mProxiesPage() {
     async (showLoading = false) => {
       if (authRequired) return
       if (!showLoading && connInFlightRef.current) return
-      const ctrl = showLoading ? nextController() : new AbortController()
-      if (!showLoading) abortRef.current = ctrl
+      connAbortRef.current?.abort()
+      const ctrl = new AbortController()
+      connAbortRef.current = ctrl
       connInFlightRef.current = true
       if (showLoading) setConnectionsLoading(true)
       try {
         setConnections(await debugApi.getM2mConnections({ signal: ctrl.signal }))
-        setError(null)
+        if (connAbortRef.current === ctrl) setError(null)
       } catch (err) {
-        if (!isAbortError(err)) {
+        if (!isAbortError(err) && connAbortRef.current === ctrl) {
           setError(err instanceof Error ? err.message : "读取连接列表失败")
         }
       } finally {
-        connInFlightRef.current = false
-        if (showLoading && abortRef.current === ctrl) setConnectionsLoading(false)
+        if (connAbortRef.current === ctrl) {
+          connInFlightRef.current = false
+          if (showLoading) setConnectionsLoading(false)
+        }
       }
     },
-    [authRequired, nextController],
+    [authRequired],
   )
 
   useEffect(() => {
@@ -147,6 +151,7 @@ export default function M2mProxiesPage() {
     else if (activeTab === "connections") void loadConnections(true)
     return () => {
       abortRef.current?.abort()
+      connAbortRef.current?.abort()
     }
   }, [activeTab, authRequired, loadProxies, loadProviders, loadConnections])
 
@@ -166,7 +171,7 @@ export default function M2mProxiesPage() {
     return () => {
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisible)
-      abortRef.current?.abort()
+      connAbortRef.current?.abort()
     }
   }, [activeTab, polling, authRequired, loadConnections])
 

@@ -137,15 +137,23 @@ fun M2mRuntimeCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                var toggling by remember { mutableStateOf(false) }
                 Switch(
                     checked = uiState.isEnabled,
+                    enabled = !toggling,
                     onCheckedChange = { enabled ->
+                        if (toggling) return@Switch
                         if (enabled) {
                             startOrRestartM2m(forceRestart = false)
                         } else {
+                            toggling = true
                             scope.launch {
-                                withContext(Dispatchers.IO) { M2mManager.setEnabled(false) }
-                                context.stopService(Intent(context, MfcaM2mService::class.java))
+                                try {
+                                    withContext(Dispatchers.IO) { M2mManager.setEnabled(false) }
+                                    context.stopService(Intent(context, MfcaM2mService::class.java))
+                                } finally {
+                                    toggling = false
+                                }
                             }
                         }
                     },

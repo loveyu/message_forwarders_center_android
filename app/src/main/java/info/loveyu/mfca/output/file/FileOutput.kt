@@ -52,6 +52,7 @@ class FileOutput(
 
     // 缓冲句柄映射：key = resolved file path
     private val handles = ConcurrentHashMap<String, BufferedFileHandle>()
+    @Volatile private var closed = false
 
     // 缓冲配置（send 时从 options 解析，相同 output 的配置固定）
     @Volatile private var configuredBufferSize: Int? = null
@@ -116,7 +117,7 @@ class FileOutput(
                 else -> null
             }
 
-            if (writeMode == WriteMode.APPEND && effectiveBufferSize != null) {
+            if (!closed && writeMode == WriteMode.APPEND && effectiveBufferSize != null) {
                 // 更新类级别的缓冲配置（首次写入时确定）
                 if (configuredBufferSize == null) configuredBufferSize = effectiveBufferSize
                 if (configuredMaxIdleMs == 5 * 60 * 1000L) configuredMaxIdleMs = maxIdleMs
@@ -125,11 +126,22 @@ class FileOutput(
                 // 若获取到的句柄恰巧已被 flushAll 关闭回收，则重建新句柄，避免脱管 FD 泄漏
                 var written = false
                 for (attempt in 0 until 3) {
+                    if (closed) break
                     val handle = handles.computeIfAbsent(resolvedPath) {
                         BufferedFileHandle(resolvedPath, effectiveBufferSize, name)
                     }
+                    if (closed) {
+                        if (handles.remove(resolvedPath, handle)) {
+                            handle.close()
+                        }
+                        break
+                    }
                     if (handle.writeIfOpen(dataToWrite)) {
                         written = true
+                        // 写入后若实例已关闭，立即落盘关闭该游离句柄防止 8KB 缓冲永久丢失
+                        if (closed && handles.remove(resolvedPath, handle)) {
+                            handle.close()
+                        }
                         break
                     }
                     handles.remove(resolvedPath, handle)
@@ -312,6 +324,7 @@ class FileOutput(
 
     /** 关闭并释放所有缓冲句柄（供 OutputManager.clear 调用）。 */
     fun closeAll() {
+        closed = true
         val snapshot = handles.values.toList()
         handles.clear()
         snapshot.forEach { it.close() }

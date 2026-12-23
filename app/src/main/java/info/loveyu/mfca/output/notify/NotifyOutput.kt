@@ -121,41 +121,54 @@ class NotifyOutput(
             val id = notifyOptions.id?.let { expandTemplate(it, item, channelId) }?.toIntOrNull()
                 ?: generateDefaultId()
 
-            // 去重检查并立即占位，防止异步拉取图标窗口内并发相同消息穿透去重
-            val lastEntry = lastNotify[name]
-            if (lastEntry != null && lastEntry.first == text && now - lastEntry.second < DEDUP_INTERVAL_MS) {
+            // 去重检查并立即原子占位，防止异步拉取图标窗口内并发相同消息穿透去重
+            var isDup = false
+            lastNotify.compute(name) { _, prev ->
+                if (prev != null && prev.first == text && now - prev.second < DEDUP_INTERVAL_MS) {
+                    isDup = true
+                    prev
+                } else {
+                    text to now
+                }
+            }
+            if (isDup) {
                 LogManager.logWarn("INTERNAL", "Notify skipped (duplicated): $name")
                 callback?.invoke(true)
                 return
             }
-            lastNotify[name] = text to now
 
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("NOTIFY", "[$name] sending - tag=$tag, group=$group, id=$id, title=$title, hasIcon=${iconUrl != null}, popup=$popup")
             }
 
-            // 异步获取图标并发送通知
-            scope.launch {
-                try {
-                    val iconBitmap = iconCacheManager.getIcon(iconUrl, fixedIconId)
-                    showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
-                    // 记录通知到历史数据库
-                    saveNotifyHistory(
-                        notifyId = id, title = title, content = content,
-                        rawData = item.text, channelId = channelId,
-                        tag = tag, group = group, iconUrl = iconUrl,
-                        sourceRule = item.metadata["rule"],
-                        sourceInput = item.metadata["source"],
-                        popup = popup, persistent = persistent
-                    )
-                    callback?.invoke(true)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    LogManager.logError("INTERNAL", "Notify failed: $name - ${e.message}")
-                    callback?.invoke(false)
-                }
+            // 异步获取图标并发送通知；用 AtomicBoolean + invokeOnCompletion 确保 shutdown 取消时回调也能按时结束
+            val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun deliverOnce(ok: Boolean) {
+                if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
             }
+            val job =
+                scope.launch {
+                    try {
+                        val iconBitmap = iconCacheManager.getIcon(iconUrl, fixedIconId)
+                        showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
+                        // 记录通知到历史数据库
+                        saveNotifyHistory(
+                            notifyId = id, title = title, content = content,
+                            rawData = item.text, channelId = channelId,
+                            tag = tag, group = group, iconUrl = iconUrl,
+                            sourceRule = item.metadata["rule"],
+                            sourceInput = item.metadata["source"],
+                            popup = popup, persistent = persistent
+                        )
+                        deliverOnce(true)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        LogManager.logError("INTERNAL", "Notify failed: $name - ${e.message}")
+                        deliverOnce(false)
+                    }
+                }
+            job.invokeOnCompletion { cause -> if (cause != null) deliverOnce(false) }
         } catch (e: Exception) {
             LogManager.logError("INTERNAL", "Notify error: $name - ${e.message}")
             callback?.invoke(false)

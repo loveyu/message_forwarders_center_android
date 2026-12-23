@@ -31,6 +31,7 @@ internal class SyncthingPluginService : Service() {
         const val ACTION_STOP = "info.loveyu.mfca.syncthing.STOP"
 
         const val EXTRA_GUI_PORT = "gui_port"
+        const val EXTRA_API_KEY = "api_key"
         const val EXTRA_LOCAL_DISCOVERY = "local_discovery"
         const val EXTRA_PROXY = "proxy"
         const val EXTRA_FORCE_DIRECT_PROXY = "force_direct_proxy"
@@ -79,12 +80,13 @@ internal class SyncthingPluginService : Service() {
             intent?.getIntExtra(EXTRA_GUI_PORT, SyncthingPaths.DEFAULT_GUI_PORT)
                 ?.takeIf { it in 1024..65535 }
                 ?: SyncthingPaths.DEFAULT_GUI_PORT
+        val apiKeyOverride = intent?.getStringExtra(EXTRA_API_KEY)?.trim()?.takeIf { it.isNotEmpty() }
         val localDiscovery = intent?.getBooleanExtra(EXTRA_LOCAL_DISCOVERY, true) ?: true
         val proxy = intent?.getStringExtra(EXTRA_PROXY).orEmpty().trim()
         val forceDirectProxy = intent?.getBooleanExtra(EXTRA_FORCE_DIRECT_PROXY, false) ?: false
         val customEnv = parseEnvJson(intent?.getStringExtra(EXTRA_ENV_JSON))
         startSeq.incrementAndGet()
-        worker.execute { startPlugin(guiPort, localDiscovery, proxy, forceDirectProxy, customEnv) }
+        worker.execute { startPlugin(guiPort, apiKeyOverride, localDiscovery, proxy, forceDirectProxy, customEnv) }
     }
 
     override fun onDestroy() {
@@ -97,6 +99,7 @@ internal class SyncthingPluginService : Service() {
 
     private fun startPlugin(
         guiPort: Int,
+        apiKeyOverride: String?,
         localDiscovery: Boolean,
         proxy: String,
         forceDirectProxy: Boolean,
@@ -145,7 +148,10 @@ internal class SyncthingPluginService : Service() {
                 val homeDir = SyncthingPaths.homeDir(appCtx)
                 val sqliteTmp = SyncthingPaths.sqliteTmpDir(appCtx)
                 val logFile = SyncthingPaths.logFile(appCtx)
-                val apiKey = SyncthingConfigHelper.getOrCreateApiKey(appCtx)
+                val apiKey = apiKeyOverride ?: SyncthingConfigHelper.getOrCreateApiKey(appCtx)
+                if (apiKeyOverride != null) {
+                    SyncthingConfigHelper.persistApiKey(appCtx, apiKeyOverride)
+                }
 
                 // Android 11+ 本地发现需要持有 MulticastLock
                 val configFile = File(homeDir, "config.xml")

@@ -23,12 +23,14 @@ internal class CoalescingTicker(
     private var tickPending = false
 
     fun start(intervalMs: Long) {
-        tickFuture?.cancel(false)
-        try {
-            tickFuture = scheduler.scheduleAtFixedRate({
-                request()
-            }, intervalMs, intervalMs, TimeUnit.MILLISECONDS)
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        synchronized(tickLock) {
+            tickFuture?.cancel(false)
+            try {
+                tickFuture = scheduler.scheduleAtFixedRate({
+                    request()
+                }, intervalMs, intervalMs, TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+            }
         }
     }
 
@@ -51,7 +53,10 @@ internal class CoalescingTicker(
     }
 
     fun stop() {
-        tickFuture?.cancel(false)
+        synchronized(tickLock) {
+            tickFuture?.cancel(false)
+            tickFuture = null
+        }
     }
 
     private fun runWorker() {

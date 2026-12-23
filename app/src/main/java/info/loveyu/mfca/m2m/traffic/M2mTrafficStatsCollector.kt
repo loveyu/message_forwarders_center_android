@@ -36,21 +36,23 @@ internal class M2mTrafficStatsCollector {
     val trafficStats: StateFlow<M2mTrafficStats?> = trafficStatsFlow.asStateFlow()
 
     fun onTunEstablished(ifaceName: String?) {
-        tunInterfaceName = ifaceName
         val pair = ifaceName?.let { readTrafficFromProcNetDev(it) }
-        if (pair != null) {
-            baselineRxBytes = pair.first
-            baselineTxBytes = pair.second
-            LogManager.logInfo("VPN", "TUN established: $ifaceName, baseline rx=${formatBytes(baselineRxBytes)} tx=${formatBytes(baselineTxBytes)}")
-        } else {
-            baselineRxBytes = 0L
-            baselineTxBytes = 0L
-            LogManager.logDebug("VPN", "TUN established: $ifaceName, /proc/net/dev not readable (expected on API 34+), bridge stats will be used")
+        synchronized(stateLock) {
+            tunInterfaceName = ifaceName
+            if (pair != null) {
+                baselineRxBytes = pair.first
+                baselineTxBytes = pair.second
+                LogManager.logInfo("VPN", "TUN established: $ifaceName, baseline rx=${formatBytes(baselineRxBytes)} tx=${formatBytes(baselineTxBytes)}")
+            } else {
+                baselineRxBytes = 0L
+                baselineTxBytes = 0L
+                LogManager.logDebug("VPN", "TUN established: $ifaceName, /proc/net/dev not readable (expected on API 34+), bridge stats will be used")
+            }
+            prevRxBytes = baselineRxBytes
+            prevTxBytes = baselineTxBytes
+            prevTimestampMs = System.currentTimeMillis()
+            trafficStatsFlow.value = null
         }
-        prevRxBytes = baselineRxBytes
-        prevTxBytes = baselineTxBytes
-        prevTimestampMs = System.currentTimeMillis()
-        trafficStatsFlow.value = null
     }
 
     fun onApiReady(port: Int, secret: String, scope: CoroutineScope) {
@@ -78,15 +80,17 @@ internal class M2mTrafficStatsCollector {
 
     fun onTunDestroyed() {
         stopTrafficPolling()
-        tunInterfaceName = null
-        apiPort = 0
-        apiSecret = ""
-        baselineRxBytes = 0L
-        baselineTxBytes = 0L
-        prevRxBytes = 0L
-        prevTxBytes = 0L
-        prevTimestampMs = 0L
-        trafficStatsFlow.value = null
+        synchronized(stateLock) {
+            tunInterfaceName = null
+            apiPort = 0
+            apiSecret = ""
+            baselineRxBytes = 0L
+            baselineTxBytes = 0L
+            prevRxBytes = 0L
+            prevTxBytes = 0L
+            prevTimestampMs = 0L
+            trafficStatsFlow.value = null
+        }
     }
 
     fun refreshTrafficStats() {

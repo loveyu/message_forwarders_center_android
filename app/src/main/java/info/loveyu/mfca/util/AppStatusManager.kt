@@ -85,6 +85,15 @@ object AppStatusManager {
         }
     }
 
+    /** 在 fileLock 内原子执行读-改-写，避免并发修改不同开关互相覆盖丢更新。 */
+    fun updateStatus(context: Context, transform: (AppStatusConfig) -> AppStatusConfig): AppStatusConfig {
+        return synchronized(fileLock) {
+            val next = transform(loadStatus(context))
+            saveStatusToFile(File(context.filesDir, STATUS_FILE_NAME), next)
+            next
+        }
+    }
+
     internal fun saveStatusToFile(file: File, status: AppStatusConfig): Boolean {
         return try {
             val saveYaml = Dump(dumpSettings)

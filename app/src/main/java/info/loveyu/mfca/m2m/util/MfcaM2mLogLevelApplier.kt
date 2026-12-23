@@ -13,28 +13,29 @@ import java.net.URL
  * 负责在 m2m 启动完成后通过本地 REST API (`PATCH /configs`) 补同步待生效的 log-level。
  */
 internal object MfcaM2mLogLevelApplier {
-    @Volatile private var pendingApiPort: Int = 0
-    @Volatile private var pendingApiSecret: String? = null
-    @Volatile private var pendingLogLevel: M2mLogLevel? = null
+    private data class PendingTarget(
+        val apiPort: Int,
+        val apiSecret: String?,
+        val logLevel: M2mLogLevel,
+    )
+
+    private val pendingRef = java.util.concurrent.atomic.AtomicReference<PendingTarget?>(null)
 
     fun setPending(apiPort: Int, apiSecret: String?, logLevel: M2mLogLevel?) {
-        pendingApiPort = apiPort
-        pendingApiSecret = apiSecret
-        pendingLogLevel = logLevel
+        pendingRef.set(
+            if (apiPort > 0 && logLevel != null) PendingTarget(apiPort, apiSecret, logLevel) else null,
+        )
     }
 
     fun clearPending() {
-        pendingApiPort = 0
-        pendingApiSecret = null
-        pendingLogLevel = null
+        pendingRef.set(null)
     }
 
     fun tryApplyPending() {
-        val port = pendingApiPort
-        val secret = pendingApiSecret
-        val level = pendingLogLevel ?: return
-        if (port == 0) return
-        clearPending()
+        val target = pendingRef.getAndSet(null) ?: return
+        val port = target.apiPort
+        val secret = target.apiSecret
+        val level = target.logLevel
         CoroutineScope(Dispatchers.IO).launch {
             val maxAttempts = 5
             val delayMs = 1000L

@@ -12,6 +12,7 @@ import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 internal class LinkNetworkMonitor(
     private val onResetAllFailureCounts: () -> Unit,
@@ -38,7 +39,7 @@ internal class LinkNetworkMonitor(
     val networkStateVersion: StateFlow<Int> = _networkStateVersion.asStateFlow()
 
     fun signalStateChange() {
-        _networkStateVersion.value++
+        _networkStateVersion.update { it + 1 }
     }
 
     fun startMonitoring(ctx: Context) {
@@ -140,12 +141,13 @@ internal class LinkNetworkMonitor(
     }
 
     fun updateNetworkType(ctx: Context) {
-        val now = System.currentTimeMillis()
-        if (now - lastNetworkTypeUpdateTime < 1_000L) return
-        lastNetworkTypeUpdateTime = now
-
         val connectivityManager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = connectivityManager.activeNetwork
+        val availabilityFlipped = (network == null) != (currentNetworkType == LinkManager.NetworkType.UNKNOWN)
+        val now = System.currentTimeMillis()
+        if (!availabilityFlipped && now - lastNetworkTypeUpdateTime < 1_000L) return
+        lastNetworkTypeUpdateTime = now
+
         val capabilities = network?.let { connectivityManager.getNetworkCapabilities(it) }
 
         currentNetworkType = if (capabilities != null) {
@@ -164,31 +166,23 @@ internal class LinkNetworkMonitor(
         LogManager.logDebug("LINK", "Network type: $currentNetworkType")
         LogManager.logDebug("NETWORK", NetworkChecker.getDetailedNetworkInfo(ctx))
 
-        _networkStateVersion.value++
+        _networkStateVersion.update { it + 1 }
 
         ForwardService.refreshStats()
 
-        if (!isInitialized()) return
+        if (!isInitialized() || !ForwardService.isRunning) return
 
-        // 将阻塞式断连/重连移出 Android 系统 ConnectivityThread
-        networkActionExecutor.execute {
-            try {
-                if (network == null) {
-                    onDisconnectAll()
-                    return@execute
-                }
-                onCheckAllLinkConditions()
-                InputManager.checkAllInputConditions()
-            } catch (e: Exception) {
-                LogManager.logWarn("LINK", "Async network condition check error: ${e.message}")
+        // 统一复用 LinkManager.refreshExecutor 单队列保序，避免断网清理与复网重连在两条执行器上乱序互踩
+        onRunAsync {
+            if (!isInitialized() || !ForwardService.isRunning) return@onRunAsync
+            if (network == null) {
+                onDisconnectAll()
+                return@onRunAsync
             }
+            onCheckAllLinkConditions()
+            InputManager.checkAllInputConditions()
         }
     }
-
-    private val networkActionExecutor =
-        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-            Thread(r, "link-net-monitor").apply { isDaemon = true }
-        }
 
     fun unregisterCallback(ctx: Context) {
         try {

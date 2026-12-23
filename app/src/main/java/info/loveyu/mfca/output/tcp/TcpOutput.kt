@@ -46,35 +46,41 @@ class TcpOutput(
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.TcpLink
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
-        scope.launch {
-            val maxAttempts = (config.retry?.maxAttempts ?: 1).coerceAtLeast(1)
-            var attempt = 0
-
-            while (attempt < maxAttempts) {
-                when (doSend(item)) {
-                    SendResult.SUCCESS -> {
-                        callback?.invoke(true)
-                        return@launch
-                    }
-                    SendResult.SKIP -> {
-                        callback?.invoke(false)
-                        return@launch
-                    }
-                    SendResult.RETRY -> {}
-                }
-
-                attempt++
-                if (attempt < maxAttempts) {
-                    val intervalMs = config.retry?.interval?.millis ?: 1_000L
-                    LogManager.logDebug("TCP", "[$name] Retry $attempt/$maxAttempts after ${intervalMs}ms")
-                    delay(intervalMs)
-                }
-            }
-
-            LogManager.logWarn("TCP", "[$name] Exhausted all $maxAttempts attempt(s)")
-            handleOnFailureQueue(item)
-            callback?.invoke(false)
+        val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun deliverOnce(ok: Boolean) {
+            if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
         }
+        val job =
+            scope.launch {
+                val maxAttempts = (config.retry?.maxAttempts ?: 1).coerceAtLeast(1)
+                var attempt = 0
+
+                while (attempt < maxAttempts) {
+                    when (doSend(item)) {
+                        SendResult.SUCCESS -> {
+                            deliverOnce(true)
+                            return@launch
+                        }
+                        SendResult.SKIP -> {
+                            deliverOnce(false)
+                            return@launch
+                        }
+                        SendResult.RETRY -> {}
+                    }
+
+                    attempt++
+                    if (attempt < maxAttempts) {
+                        val intervalMs = config.retry?.interval?.millis ?: 1_000L
+                        LogManager.logDebug("TCP", "[$name] Retry $attempt/$maxAttempts after ${intervalMs}ms")
+                        delay(intervalMs)
+                    }
+                }
+
+                LogManager.logWarn("TCP", "[$name] Exhausted all $maxAttempts attempt(s)")
+                handleOnFailureQueue(item)
+                deliverOnce(false)
+            }
+        job.invokeOnCompletion { cause -> if (cause != null) deliverOnce(false) }
     }
 
     private fun doSend(item: QueueItem): SendResult {

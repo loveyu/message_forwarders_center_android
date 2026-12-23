@@ -31,6 +31,8 @@ internal class SystemSmsCallCollector(
     private val callConfig: SystemCallConfig,
     private val onEvent: (JSONObject) -> Unit,
 ) {
+    private val observerLock = Any()
+    private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var started: Boolean = false
     private var contactHelper: SystemCallContactHelper? = null
     private var contactExecutor: ExecutorService? = null
@@ -45,21 +47,31 @@ internal class SystemSmsCallCollector(
     private var lastCallLogId: Long = -1L
 
     fun start() {
-        stop()
-        started = true
-        val thread = HandlerThread("SystemSmsCallCollector").apply { start() }
-        val handler = Handler(thread.looper)
-        workerThread = thread
-        workerHandler = handler
-        contactHelper = SystemCallContactHelper(context)
-        contactExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } }
+        synchronized(observerLock) {
+            stopLocked()
+            val myGen = sessionGen.incrementAndGet()
+            started = true
+            val thread = HandlerThread("SystemSmsCallCollector").apply { start() }
+            val handler = Handler(thread.looper)
+            workerThread = thread
+            workerHandler = handler
+            contactHelper = SystemCallContactHelper(context)
+            contactExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } }
 
-        if (smsConfig.received) registerSmsReceived()
-        if (smsConfig.sent) registerSmsSentObserver(handler)
-        if (callConfig.incoming || callConfig.outgoing) registerCallLogObserver(handler)
+            if (smsConfig.received) registerSmsReceived()
+            if (smsConfig.sent) registerSmsSentObserver(handler, myGen)
+            if (callConfig.incoming || callConfig.outgoing) registerCallLogObserver(handler, myGen)
+        }
     }
 
     fun stop() {
+        synchronized(observerLock) {
+            stopLocked()
+        }
+    }
+
+    private fun stopLocked() {
+        sessionGen.incrementAndGet()
         started = false
         val handler = workerHandler
         val thread = workerThread
@@ -146,28 +158,35 @@ internal class SystemSmsCallCollector(
 
     // ── SMS Sent ──
 
-    private fun registerSmsSentObserver(handler: Handler) {
+    private fun registerSmsSentObserver(handler: Handler, myGen: Long) {
         if (!hasPermission(Manifest.permission.READ_SMS)) {
             LogManager.logWarn("SYS_INPUT", "缺少 READ_SMS 权限，跳过发短信监听")
             return
         }
         handler.post {
-            if (!started) return@post
-            lastSentSmsId = queryLatestSentSmsId()
-            if (!started) return@post
+            if (!started || sessionGen.get() != myGen) return@post
+            val latestId = queryLatestSentSmsId()
             val observer =
                 object : ContentObserver(handler) {
                     override fun onChange(selfChange: Boolean) {
-                        if (!started) return
+                        if (!started || sessionGen.get() != myGen) return
                         checkNewSentSms()
                     }
                 }
             try {
                 context.contentResolver.registerContentObserver(Uri.parse("content://sms"), true, observer)
-                if (!started) {
-                    context.contentResolver.unregisterContentObserver(observer)
-                } else {
-                    sentSmsObserver = observer
+                val stale =
+                    synchronized(observerLock) {
+                        if (!started || sessionGen.get() != myGen) {
+                            true
+                        } else {
+                            lastSentSmsId = latestId
+                            sentSmsObserver = observer
+                            false
+                        }
+                    }
+                if (stale) {
+                    runCatching { context.contentResolver.unregisterContentObserver(observer) }
                 }
             } catch (e: Exception) {
                 LogManager.logWarn("SYS_INPUT", "Register sent SMS observer failed: ${e.message}")
@@ -238,30 +257,37 @@ internal class SystemSmsCallCollector(
 
     // ── Calls ──
 
-    private fun registerCallLogObserver(handler: Handler) {
+    private fun registerCallLogObserver(handler: Handler, myGen: Long) {
         if (!hasPermission(Manifest.permission.READ_CALL_LOG)) {
             LogManager.logWarn("SYS_INPUT", "缺少 READ_CALL_LOG 权限，跳过通话监听")
             return
         }
         handler.post {
-            if (!started) return@post
+            if (!started || sessionGen.get() != myGen) return@post
             // Android 15 对动态注册的 ACTION_PHONE_STATE_CHANGED 广播施加 READ_PRIVILEGED_PHONE_STATE 拦截，
             // 直接监听 CallLog 内容变化可在无特权权限下可靠获取来/去电号码与发生时间。
-            lastCallLogId = queryLatestCallLogId()
-            if (!started) return@post
+            val latestId = queryLatestCallLogId()
             val observer =
                 object : ContentObserver(handler) {
                     override fun onChange(selfChange: Boolean) {
-                        if (!started) return
+                        if (!started || sessionGen.get() != myGen) return
                         checkNewCallLogs()
                     }
                 }
             try {
                 context.contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, observer)
-                if (!started) {
-                    context.contentResolver.unregisterContentObserver(observer)
-                } else {
-                    callLogObserver = observer
+                val stale =
+                    synchronized(observerLock) {
+                        if (!started || sessionGen.get() != myGen) {
+                            true
+                        } else {
+                            lastCallLogId = latestId
+                            callLogObserver = observer
+                            false
+                        }
+                    }
+                if (stale) {
+                    runCatching { context.contentResolver.unregisterContentObserver(observer) }
                 }
             } catch (e: Exception) {
                 LogManager.logWarn("SYS_INPUT", "Register CallLog observer failed: ${e.message}")

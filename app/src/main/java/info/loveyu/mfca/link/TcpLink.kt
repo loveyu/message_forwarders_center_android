@@ -53,7 +53,9 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     private val isSsl = config.dsn?.startsWith("ssl://") == true
     private val connectionLock = Any()
     private val sendLock = Any()
+    private val connectEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var socket: Socket? = null
+    @Volatile private var inFlightSocket: Socket? = null
     private var connected = AtomicBoolean(false)
     private var connecting = AtomicBoolean(false)
     private var messageListener: ((ByteArray) -> Unit)? = null
@@ -128,41 +130,50 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
 
     // ---- Connection lifecycle ----
 
-    override fun connect(): Boolean = synchronized(connectionLock) {
+    override fun connect(): Boolean {
         if (connected.get()) return true
+        if (!connecting.compareAndSet(false, true)) return false
 
-        // Backoff: too many consecutive failures
-        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            LogManager.logWarn("TCP", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
-            return false
-        }
-
-        // Backoff: exponential backoff based on consecutive failures
-        val now = System.currentTimeMillis()
-        val currentInterval = minOf(
-            retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
-            maxReconnectDelay * 1000
-        )
-        if (now - lastConnectAttempt < currentInterval) {
-            return false
-        }
-        lastConnectAttempt = now
-        connecting.set(true)
-
-        closeSocketQuietly(socket)
-        socket = null
-        readerJob?.cancel()
-        readerJob = null
-
+        var myEpoch = 0L
         var rawSocket: Socket? = null
         try {
+            synchronized(connectionLock) {
+                if (connected.get()) return true
+                // Backoff: too many consecutive failures
+                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    LogManager.logWarn("TCP", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
+                    return false
+                }
+                val now = System.currentTimeMillis()
+                val currentInterval = minOf(
+                    retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
+                    maxReconnectDelay * 1000
+                )
+                if (now - lastConnectAttempt < currentInterval) {
+                    return false
+                }
+                lastConnectAttempt = now
+                myEpoch = connectEpoch.incrementAndGet()
+                closeSocketQuietly(socket)
+                socket = null
+                readerJob?.cancel()
+                readerJob = null
+            }
+
             val connectTimeout = params["connectTimeout"]?.toIntOrNull() ?: 10
             val keepAlive = params["keepAlive"]?.toBoolean() ?: true
             val noDelay = params["noDelay"]?.toBoolean() ?: true
 
             LogManager.logDebug("TCP", "Connecting to $host:$port for $id (protocol=${frameProtocol.name}, ssl=$isSsl)")
 
-            rawSocket = Socket().apply {
+            // 在锁外执行 TCP 建连与 TLS 握手，并通过 inFlightSocket 允许 disconnect() 立即打断阻塞
+            rawSocket = Socket()
+            inFlightSocket = rawSocket
+            if (connectEpoch.get() != myEpoch) {
+                closeSocketQuietly(rawSocket)
+                return false
+            }
+            rawSocket.apply {
                 connect(java.net.InetSocketAddress(host, port), connectTimeout * 1000)
                 this.soTimeout = readTimeoutMs.toInt()
                 this.keepAlive = keepAlive
@@ -175,6 +186,11 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 val factory = sslConfig?.socketFactory
                     ?: (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
                 val sslSocket = factory.createSocket(rawSocket, host, port, true) as javax.net.ssl.SSLSocket
+                inFlightSocket = sslSocket
+                if (connectEpoch.get() != myEpoch) {
+                    closeSocketQuietly(sslSocket)
+                    return false
+                }
                 if (!isInsecure) {
                     val sslParams = sslSocket.sslParameters
                     sslParams.endpointIdentificationAlgorithm = "HTTPS"
@@ -185,36 +201,50 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             } else {
                 rawSocket
             }
-            socket = activeSocket
 
-            connected.set(true)
+            val shouldNotify: Boolean
+            synchronized(connectionLock) {
+                if (connectEpoch.get() != myEpoch) {
+                    closeSocketQuietly(activeSocket)
+                    return false
+                }
+                socket = activeSocket
+                connected.set(true)
+                shouldNotify = hadMaxFailure && consecutiveFailures > 0
+                consecutiveFailures = 0
+                hadMaxFailure = false
+                resolvedIp = (activeSocket.remoteSocketAddress as? java.net.InetSocketAddress)?.address?.hostAddress
+                startReading(activeSocket)
+            }
+
             LinkManager.notifyLinkStateChanged(id, connected = true)
-            val shouldNotify = hadMaxFailure && consecutiveFailures > 0
-            consecutiveFailures = 0
-            hadMaxFailure = false
-            resolvedIp = (activeSocket.remoteSocketAddress as? java.net.InetSocketAddress)?.address?.hostAddress
             LogManager.logInfo("TCP", "Connected: $id (${frameProtocol.name})")
-
             if (shouldNotify) {
                 recoveredCallback?.invoke()
             }
-
-            startReading(activeSocket)
-            true
+            return true
         } catch (e: Exception) {
-            closeSocketQuietly(socket)
-            if (socket !== rawSocket) closeSocketQuietly(rawSocket)
-            socket = null
-            consecutiveFailures++
-            if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) {
-                hadMaxFailure = true
+            closeSocketQuietly(rawSocket)
+            if (myEpoch != 0L && connectEpoch.get() != myEpoch) {
+                return false
+            }
+            var invokeMaxFailure = false
+            synchronized(connectionLock) {
+                if (connected.get()) return false
+                consecutiveFailures++
+                if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) {
+                    hadMaxFailure = true
+                    invokeMaxFailure = true
+                }
+            }
+            if (invokeMaxFailure) {
                 maxFailureCallback?.invoke()
             }
             LogManager.logError("TCP", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e.message}")
             errorListener?.invoke(e)
-            connected.set(false)
-            false
+            return false
         } finally {
+            if (inFlightSocket === rawSocket) inFlightSocket = null
             connecting.set(false)
         }
     }
@@ -224,20 +254,25 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     }
 
     override fun disconnect() {
-        consecutiveFailures = 0
-        readerJob?.cancel()
-        readerJob = null
+        connectEpoch.incrementAndGet()
+        // 先关闭在途握手 socket，立即解除 connect()/startHandshake() 阻塞
+        val pending = inFlightSocket
+        inFlightSocket = null
+        closeSocketQuietly(pending)
         synchronized(connectionLock) {
+            consecutiveFailures = 0
+            readerJob?.cancel()
+            readerJob = null
             try {
                 connected.set(false)
                 closeSocketQuietly(socket)
                 socket = null
-                LinkManager.notifyLinkStateChanged(id, connected = false)
                 LogManager.logDebug("TCP", "Disconnected: $id")
             } catch (e: Exception) {
                 LogManager.logWarn("TCP", "Disconnect error for $id: ${e.message}")
             }
         }
+        LinkManager.notifyLinkStateChanged(id, connected = false)
     }
 
     override fun isConnected(): Boolean = connected.get()

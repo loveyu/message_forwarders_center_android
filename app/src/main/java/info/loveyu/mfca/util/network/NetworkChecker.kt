@@ -41,17 +41,21 @@ object NetworkChecker {
 
     @Volatile
     private var cachedSnapshot: NetworkSnapshot? = null
+    private val cacheEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
-     * 获取网络状态快照（纯事件驱动，无 TTL 过期）
+     * 获取网络状态快照（纯事件驱动，无 TTL 过期；用纪元号防慢查询回写覆盖最新失效通知）
      */
     private fun getSnapshot(context: Context, forceRefresh: Boolean = false): NetworkSnapshot {
         if (!forceRefresh) {
             cachedSnapshot?.let { return it }
         }
 
+        val epochBefore = cacheEpoch.get()
         val snapshot = querySnapshot(context)
-        cachedSnapshot = snapshot
+        if (cacheEpoch.get() == epochBefore) {
+            cachedSnapshot = snapshot
+        }
         return snapshot
     }
 
@@ -68,6 +72,7 @@ object NetworkChecker {
      * 强制刷新快照（网络变更事件时调用）
      */
     fun invalidateCache() {
+        cacheEpoch.incrementAndGet()
         cachedSnapshot = null
     }
 

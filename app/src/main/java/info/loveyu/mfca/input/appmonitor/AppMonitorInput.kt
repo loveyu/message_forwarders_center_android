@@ -49,7 +49,7 @@ internal class AppMonitorInput(
     private val lifecycleLock = Any()
     private var messageListener: ((InputMessage) -> Unit)? = null
     private var scheduler: ScheduledExecutorService? = null
-    private var popupExecutor: ExecutorService? = null
+    @Volatile private var popupExecutor: ExecutorService? = null
     private val states = ConcurrentHashMap<String, AppMonitorTargetState>()
     private val popupInFlight = ConcurrentHashMap<String, AtomicBoolean>()
 
@@ -243,19 +243,23 @@ internal class AppMonitorInput(
             return
         }
         val req = AppMonitorPolicy.buildPopupRequest(inputName, target, popup, result, kind)
-        exec.execute {
-            try {
-                LogManager.logInfo(
-                    TAG,
-                    "[$inputName/${target.id}] 触发弹窗 kind=${kind.wireValue} status=${result.status} summary=${result.summary}",
-                )
-                val popupResult = PopupManager.show(context, req)
-                handlePopupAction(target, popup, popupResult.actionId, recordPopupState)
-            } catch (e: Exception) {
-                LogManager.logWarn(TAG, "[$inputName/${target.id}] 弹窗执行失败: ${e.message}")
-            } finally {
-                guard.set(false)
+        try {
+            exec.execute {
+                try {
+                    LogManager.logInfo(
+                        TAG,
+                        "[$inputName/${target.id}] 触发弹窗 kind=${kind.wireValue} status=${result.status} summary=${result.summary}",
+                    )
+                    val popupResult = PopupManager.show(context, req)
+                    handlePopupAction(target, popup, popupResult.actionId, recordPopupState)
+                } catch (e: Exception) {
+                    LogManager.logWarn(TAG, "[$inputName/${target.id}] 弹窗执行失败: ${e.message}")
+                } finally {
+                    guard.set(false)
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            guard.set(false)
         }
     }
 

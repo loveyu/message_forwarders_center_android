@@ -27,29 +27,34 @@ class Udp2RawInput(
     @Volatile private var nextRetryAllowedMs = 0L
     @Volatile private var consecutiveFailures = 0
     private val starting = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val stopRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val lifecycleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val lock = Any()
 
     private val plugin: PluginCore = Udp2RawPluginCore()
 
     override fun start() {
-        if (running) return
-        val now = System.currentTimeMillis()
-        if (now < nextRetryAllowedMs) return
-        if (!starting.compareAndSet(false, true)) return
-        stopRequested.set(false)
+        val myEpoch: Long
+        synchronized(lock) {
+            if (running) return
+            val now = System.currentTimeMillis()
+            if (now < nextRetryAllowedMs) return
+            if (!starting.compareAndSet(false, true)) return
+            myEpoch = lifecycleEpoch.incrementAndGet()
+        }
         // 异步执行 DNS、.so 下载与 1.2s 就绪探测，绝不阻塞 ForwardService.appScheduler 单线程
         Thread({
             try {
-                startInternal()
+                startInternal(myEpoch)
             } catch (t: Throwable) {
-                consecutiveFailures++
-                val backoffMs = (30_000L * (1L shl (consecutiveFailures - 1).coerceAtMost(2))).coerceAtMost(120_000L)
-                nextRetryAllowedMs = System.currentTimeMillis() + backoffMs
-                if (lastError == null && fatalError == null) {
-                    lastError = t.message ?: t::class.java.simpleName
+                if (lifecycleEpoch.get() == myEpoch) {
+                    consecutiveFailures++
+                    val backoffMs = (30_000L * (1L shl (consecutiveFailures - 1).coerceAtMost(2))).coerceAtMost(120_000L)
+                    nextRetryAllowedMs = System.currentTimeMillis() + backoffMs
+                    if (lastError == null && fatalError == null) {
+                        lastError = t.message ?: t::class.java.simpleName
+                    }
+                    LogManager.logWarn("UDP2RAW", "udp2raw '${config.name}' 启动失败（${backoffMs / 1000}s 后重试）: ${getError()}")
                 }
-                LogManager.logWarn("UDP2RAW", "udp2raw '${config.name}' 启动失败（${backoffMs / 1000}s 后重试）: ${getError()}")
             } finally {
                 starting.set(false)
             }
@@ -59,7 +64,7 @@ class Udp2RawInput(
         }
     }
 
-    private fun startInternal() {
+    private fun startInternal(myEpoch: Long) {
         val effectiveArgs = resolveEffectiveArgs()
         if (effectiveArgs.isEmpty()) {
             fatalError = "udp2raw: no args and no valid dsn configured"
@@ -75,7 +80,7 @@ class Udp2RawInput(
             }
 
         synchronized(lock) {
-            if (running || stopRequested.get()) return
+            if (running || lifecycleEpoch.get() != myEpoch) return
             if (!plugin.isLoaded()) {
                 try {
                     plugin.load(soFile.absolutePath)
@@ -105,11 +110,11 @@ class Udp2RawInput(
 
             // 短探测启动稳定态；若期间收到 stop() 则立即退出
             val probeEnd = System.currentTimeMillis() + 1200L
-            while (System.currentTimeMillis() < probeEnd && !stopRequested.get()) {
+            while (System.currentTimeMillis() < probeEnd && lifecycleEpoch.get() == myEpoch) {
                 Thread.sleep(100)
                 if (!plugin.isRunning()) break
             }
-            if (stopRequested.get()) {
+            if (lifecycleEpoch.get() != myEpoch) {
                 plugin.stop()
                 return
             }
@@ -159,7 +164,7 @@ class Udp2RawInput(
     private var currentRunStopped: java.util.concurrent.atomic.AtomicBoolean? = null
 
     override fun stop() {
-        stopRequested.set(true)
+        lifecycleEpoch.incrementAndGet()
         synchronized(lock) {
             currentRunStopped?.set(true)
             running = false

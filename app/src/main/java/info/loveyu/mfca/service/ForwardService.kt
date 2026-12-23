@@ -47,6 +47,9 @@ class ForwardService : Service() {
             serviceInstance?.doTriggerTick()
         }
 
+        // 进程级配置应用串行锁，避免 onDestroy 自重启时新旧 ForwardService 实例并发篡改全局单例
+        internal val configApplyLock = Any()
+
         @Volatile
         var isRunning = false
             internal set
@@ -419,9 +422,9 @@ class ForwardService : Service() {
                 return lifecycleGeneration.get()
             }
             val newGen = lifecycleGeneration.incrementAndGet()
-            InputManager.stopAll()
+            InputManager.clear()
             QueueManager.stopAll()
-            LinkManager.disconnectAll()
+            LinkManager.clear()
             OutputManager.clear()
             if (!preserveM2mRuntime) {
                 M2mManager.clear()

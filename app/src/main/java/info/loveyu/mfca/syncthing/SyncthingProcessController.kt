@@ -55,12 +55,17 @@ internal object SyncthingProcessController {
             Intent(context, SyncthingPluginService::class.java).apply {
                 action = SyncthingPluginService.ACTION_START
                 putExtra(SyncthingPluginService.EXTRA_GUI_PORT, guiPort)
+                putExtra(SyncthingPluginService.EXTRA_API_KEY, apiKey)
                 putExtra(SyncthingPluginService.EXTRA_LOCAL_DISCOVERY, options.localDiscovery)
                 putExtra(SyncthingPluginService.EXTRA_PROXY, options.proxy)
                 putExtra(SyncthingPluginService.EXTRA_FORCE_DIRECT_PROXY, options.forceDirectProxy)
                 putExtra(SyncthingPluginService.EXTRA_ENV_JSON, JSONObject(options.env).toString())
             }
         try {
+            // 若旧进程已异常退出但主线程尚未收到 onServiceDisconnected，先解绑清理残留 serviceBound 标志
+            if (!SyncthingRuntimeProbe.isCoreRunning(context, guiPort)) {
+                unbind(context)
+            }
             // 先绑定服务以继承宿主前台优先级并绕开 Android 8+ 后台 startService 限制
             bind(context, intent)
             // 已绑定时再发一次 startService 以传递最新的 guiPort/proxy 等参数；若后台受限被拒由 onBind 启动链路兜底

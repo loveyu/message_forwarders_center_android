@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import { Alert, Button, Card, Input, Segmented, Space, Table, Tag, Typography, message } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
@@ -27,18 +27,24 @@ export function M2mDnsTab() {
 
   const isDebug = logLevel === "debug"
 
+  const reqIdRef = useRef(0)
+
   const handleQuery = async () => {
     const target = domain.trim()
-    if (!target) return
+    if (!target || querying) return
+    const reqId = ++reqIdRef.current
     setQuerying(true)
     setError(null)
     try {
-      setResult(await debugApi.queryM2mDns(target, recordType))
+      const next = await debugApi.queryM2mDns(target, recordType)
+      if (reqId === reqIdRef.current) setResult(next)
     } catch (err) {
-      setResult(null)
-      setError(err instanceof Error ? err.message : "DNS 查询失败")
+      if (reqId === reqIdRef.current) {
+        setResult(null)
+        setError(err instanceof Error ? err.message : "DNS 查询失败")
+      }
     } finally {
-      setQuerying(false)
+      if (reqId === reqIdRef.current) setQuerying(false)
     }
   }
 

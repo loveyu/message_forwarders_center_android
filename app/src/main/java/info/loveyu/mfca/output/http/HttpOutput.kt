@@ -86,52 +86,71 @@ class HttpOutput(
     }
 
     internal fun sendWithResult(item: QueueItem, callback: ((OutputResult) -> Unit)?) {
-        scope.launch {
-            var attempt = 0
-            val maxAttempts = config.retry?.maxAttempts ?: 1
-            var lastFailure = OutputResult.Failure("Unknown error")
-
-            if (LogManager.isDebugEnabled()) {
-                LogManager.logDebug("HTTP", "send() - name=$name, ${config.method} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.url)}, dataLen=${item.data.size}, maxAttempts=$maxAttempts")
+        val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun deliverOnce(result: OutputResult) {
+            if (delivered.compareAndSet(false, true)) {
+                callback?.invoke(result)
             }
+        }
+        val job =
+            scope.launch {
+                var attempt = 0
+                val maxAttempts = config.retry?.maxAttempts ?: 1
+                var lastFailure = OutputResult.Failure("Unknown error")
 
-            while (attempt < maxAttempts) {
-                try {
-                    val result = doSend(item)
-                    if (result is OutputResult.Success) {
-                        LogManager.logDebug("HTTP", "HTTP output $name succeeded (${result.responseCode})")
-                        callback?.invoke(result)
-                        return@launch
-                    } else if (result is OutputResult.Failure) {
-                        lastFailure = result
-                        if (!result.retryable) {
-                            LogManager.logError("HTTP", "HTTP output $name non-retryable failure: ${result.error}")
-                            callback?.invoke(result)
+                if (LogManager.isDebugEnabled()) {
+                    LogManager.logDebug("HTTP", "send() - name=$name, ${config.method} ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.url)}, dataLen=${item.data.size}, maxAttempts=$maxAttempts")
+                }
+
+                while (attempt < maxAttempts) {
+                    try {
+                        val result = doSend(item)
+                        if (result is OutputResult.Success) {
+                            LogManager.logDebug("HTTP", "HTTP output $name succeeded (${result.responseCode})")
+                            deliverOnce(result)
                             return@launch
+                        } else if (result is OutputResult.Failure) {
+                            lastFailure = result
+                            if (!result.retryable) {
+                                LogManager.logError("HTTP", "HTTP output $name non-retryable failure: ${result.error}")
+                                deliverOnce(result)
+                                return@launch
+                            }
+                            LogManager.logWarn("HTTP", "HTTP output $name failed: ${result.error}")
+                        } else {
+                            lastFailure = OutputResult.Failure("output unavailable")
+                            LogManager.logWarn("HTTP", "HTTP output $name failed: output unavailable")
                         }
-                        LogManager.logWarn("HTTP", "HTTP output $name failed: ${result.error}")
-                    } else {
-                        lastFailure = OutputResult.Failure("output unavailable")
-                        LogManager.logWarn("HTTP", "HTTP output $name failed: output unavailable")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastFailure = OutputResult.Failure(e.message ?: "Unknown error", e)
+                        LogManager.logError("HTTP", "HTTP output $name error: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    lastFailure = OutputResult.Failure(e.message ?: "Unknown error", e)
-                    LogManager.logError("HTTP", "HTTP output $name error: ${e.message}")
+
+                    attempt++
+                    if (attempt < maxAttempts) {
+                        val interval = config.retry?.interval?.millis ?: 1000
+                        if (LogManager.isDebugEnabled()) {
+                            LogManager.logDebug("HTTP", "[$name] Retry $attempt/$maxAttempts after ${interval}ms")
+                        }
+                        delay(interval)
+                    }
                 }
 
-                attempt++
-                if (attempt < maxAttempts) {
-                    val interval = config.retry?.interval?.millis ?: 1000
-                    if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("HTTP", "[$name] Retry $attempt/$maxAttempts after ${interval}ms")
-                    }
-                    delay(interval)
-                }
+                LogManager.logError("HTTP", "HTTP output $name exhausted all $maxAttempts attempts")
+                handleOnFailureQueue(item)
+                deliverOnce(lastFailure)
             }
-
-            LogManager.logError("HTTP", "HTTP output $name exhausted all $maxAttempts attempts")
-            handleOnFailureQueue(item)
-            callback?.invoke(lastFailure)
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                deliverOnce(
+                    OutputResult.Failure(
+                        "Output cancelled: ${cause.message ?: cause::class.java.simpleName}",
+                        cause as? Exception,
+                    ),
+                )
+            }
         }
     }
 

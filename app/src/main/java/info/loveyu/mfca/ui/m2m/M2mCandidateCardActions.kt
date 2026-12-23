@@ -81,13 +81,16 @@ internal fun M2mCandidateCardActionRow(
             val onSelectManual: () -> Unit = {
                 val candidateName = candidate.config.name
                 val m2mEnabled = uiState.isEnabled
+                val appCtx = context.applicationContext
                 scope.launch {
-                    val result = withContext(Dispatchers.IO) { M2mManager.selectManualCandidate(candidateName) }
-                    if (result.isSuccess && m2mEnabled) {
-                        ContextCompat.startForegroundService(
-                            context,
-                            MfcaM2mService.refreshIntent(context, forceRestart = true),
-                        )
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        val result = withContext(Dispatchers.IO) { M2mManager.selectManualCandidate(candidateName) }
+                        if (result.isSuccess && m2mEnabled) {
+                            ContextCompat.startForegroundService(
+                                appCtx,
+                                MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
+                            )
+                        }
                     }
                 }
             }
@@ -150,19 +153,22 @@ internal fun M2mCandidateCardActionRow(
                             showMenu = false
                             val candidateName = candidate.config.name
                             val shouldRestart = uiState.isEnabled && (isRunning || uiState.activeCandidateName == candidateName)
+                            val appCtx = context.applicationContext
                             scope.launch {
-                                val res =
-                                    withContext(Dispatchers.IO) {
-                                        M2mManager.rollbackCandidateConfig(context, candidateName)
+                                withContext(kotlinx.coroutines.NonCancellable) {
+                                    val res =
+                                        withContext(Dispatchers.IO) {
+                                            M2mManager.rollbackCandidateConfig(appCtx, candidateName)
+                                        }
+                                    res.onFailure { e ->
+                                        LogManager.logWarn("VPN", "Manual config rollback failed for $candidateName: ${e.message}")
                                     }
-                                res.onFailure { e ->
-                                    LogManager.logWarn("VPN", "Manual config rollback failed for $candidateName: ${e.message}")
-                                }
-                                if (res.getOrDefault(false) && shouldRestart) {
-                                    ContextCompat.startForegroundService(
-                                        context,
-                                        MfcaM2mService.refreshIntent(context, forceRestart = true),
-                                    )
+                                    if (res.getOrDefault(false) && shouldRestart) {
+                                        ContextCompat.startForegroundService(
+                                            appCtx,
+                                            MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
+                                        )
+                                    }
                                 }
                             }
                         },

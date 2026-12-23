@@ -57,6 +57,9 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
     const onErrorRef = useRef(onError)
 
     useEffect(() => {
+      if (sessionIdRef.current !== sessionId) {
+        inputBufferRef.current = ""
+      }
       sessionIdRef.current = sessionId
     }, [sessionId])
 
@@ -71,10 +74,11 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
       flushingRef.current = true
       try {
         while (inputBufferRef.current.length > 0) {
+          const targetId = sessionIdRef.current
           const chunk = inputBufferRef.current
           inputBufferRef.current = ""
           await debugApi.writeTerminalInput({
-            id: sessionIdRef.current,
+            id: targetId,
             dataBase64: encodeBase64(chunk),
           })
         }
@@ -82,6 +86,9 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
         onErrorRef.current?.(err instanceof Error ? err.message : "发送终端输入失败")
       } finally {
         flushingRef.current = false
+        if (inputBufferRef.current.length > 0) {
+          void flushInput()
+        }
       }
     }, [])
 
@@ -290,6 +297,7 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
               },
               { signal: controller.signal },
             )
+            if (controller.signal.aborted) break
             firstLoad = false
             cursor = chunk.nextOffset
             if (chunk.dataBase64) {

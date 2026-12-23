@@ -18,24 +18,31 @@ class WebSocketInput(
     override val inputName: String = config.name
     override val inputType: InputType = InputType.websocket
 
-    private var running = false
+    private val lifecycleLock = Any()
+    @Volatile private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
-    private var replaySupport: GotifyReplaySupport? = null
+    @Volatile private var replaySupport: GotifyReplaySupport? = null
 
     private val wsLink: info.loveyu.mfca.link.WebSocketLink?
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.WebSocketLink
 
     override fun start() {
         LogManager.logDebug("WSINPUT", "WebSocketInput.start called: inputName=$inputName, linkId=${config.linkId}")
-        val link = wsLink
-        if (link == null) {
-            LogManager.logError("WS", "Link not found: ${config.linkId} for input: $inputName")
-            return
+        val link: info.loveyu.mfca.link.WebSocketLink
+        val replay: GotifyReplaySupport?
+        synchronized(lifecycleLock) {
+            if (running) return
+            link = wsLink ?: run {
+                LogManager.logError("WS", "Link not found: ${config.linkId} for input: $inputName")
+                return
+            }
+            replay = getReplaySupportLocked()
+            running = true
         }
 
         link.setOnMessageListener { data ->
+            if (!running) return@setOnMessageListener
             LogManager.logDebug("WSINPUT", "listener invoked: inputName=$inputName")
-            val replay = getReplaySupport()
             if (replay != null) {
                 replay.handleRealtimeMessage(data, emptyMap())
             } else {
@@ -53,19 +60,20 @@ class WebSocketInput(
             }
         }
 
-        getReplaySupport()?.start()
+        replay?.start()
 
         if (!link.isConnected()) {
             link.connect()
         }
 
-        running = true
         LogManager.logDebug("WS", "WebSocket input started: $inputName")
     }
 
     override fun stop() {
-        replaySupport?.stop()
-        running = false
+        synchronized(lifecycleLock) {
+            running = false
+            replaySupport?.stop()
+        }
         LogManager.logDebug("WS", "WebSocket input stopped: $inputName")
     }
 
@@ -76,7 +84,7 @@ class WebSocketInput(
         messageListener = listener
     }
 
-    private fun getReplaySupport(): GotifyReplaySupport? {
+    private fun getReplaySupportLocked(): GotifyReplaySupport? {
         if (!GotifyReplaySupport.isEnabled(config)) return null
         val context = LinkManager.getContext() ?: return null
         if (replaySupport == null) {

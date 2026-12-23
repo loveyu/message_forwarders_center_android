@@ -47,28 +47,38 @@ internal class ScriptRuntime private constructor(
             hostApi.install(quickJs, execCtx, logs)
         }
 
+    private val remoteRefreshExecutor =
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "fg-script-remote").apply { isDaemon = true }
+        }
+    private val scriptExecLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val remoteRefreshLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val configGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
     /** 同步主 YAML 配置中声明的 `scripts` 列表到内存运行时，并后台预热未缓存的 `contentUrl` 脚本。 */
     fun syncConfigScripts(
         scripts: List<ScriptItemConfig>,
         downloadProxy: String? = null,
     ) {
+        val myGen = configGeneration.incrementAndGet()
         val nextMap = scripts.associateBy { it.name }
         configScripts = nextMap
         configuredDownloadProxy = downloadProxy?.trim()?.takeIf { it.isNotEmpty() }
         remoteErrors.keys.retainAll(nextMap.keys)
         LogManager.logInfo("SCRIPT", "Synced ${nextMap.size} scripts from AppConfig")
 
-        // 对未缓存或 URL 发生变更的 contentUrl 脚本在后台异步预热，不阻塞主配置启动
+        // 对未缓存或 URL 发生变更的 contentUrl 脚本在独立下载线程异步预热，避免占满事件执行线程池
         val pendingRemote =
             scripts.filter { cfg ->
                 cfg.content.isBlank() &&
-                    cfg.contentUrl.isNotBlank() &&
+                    cfg.contentUrl.isBlank().not() &&
                     !registry.isRemoteCachedFor(cfg.name, cfg.contentUrl)
             }
         if (pendingRemote.isNotEmpty()) {
-            executor.submit {
+            remoteRefreshExecutor.submit {
                 pendingRemote.forEach { cfg ->
-                    fetchAndCacheRemoteScript(cfg)
+                    if (configGeneration.get() != myGen) return@submit
+                    fetchAndCacheRemoteScript(cfg, expectedGen = myGen)
                 }
             }
         }
@@ -156,100 +166,126 @@ internal class ScriptRuntime private constructor(
             if (matchedSummaries.isEmpty()) return@submit
 
             matchedSummaries.forEach { summary ->
-                val script = getEffectiveScript(summary.name) ?: return@forEach
-                if (script.content.isBlank()) {
-                    LogManager.logWarn("SCRIPT", "Matched script '${script.name}' has empty content")
-                    return@forEach
-                }
-                val result =
-                    engine.execute(
-                        script = script.content,
-                        context =
-                            ScriptExecutionContext(
-                                scriptName = script.name,
-                                eventJson = event.toJsonString(),
-                                configJson = script.configJson,
-                                networkHandle = event.networkHandle,
-                                timeoutMs = script.timeoutMs,
-                            ),
-                    )
-                if (result.ok) {
-                    LogManager.logInfo(
-                        "SCRIPT",
-                        "Script '${script.name}' completed in ${result.durationMs}ms (output=${result.output})",
-                    )
-                } else {
-                    LogManager.logError(
-                        "SCRIPT",
-                        "Script '${script.name}' failed in ${result.durationMs}ms: ${result.error}",
-                    )
+                val execLock = scriptExecLocks.computeIfAbsent(summary.name) { Any() }
+                synchronized(execLock) {
+                    val script = getEffectiveScript(summary.name) ?: return@forEach
+                    // 二次校验 enabled，防止过滤与执行间隙被热更/禁用后仍继续运行
+                    if (!script.enabled) return@forEach
+                    if (script.content.isBlank()) {
+                        LogManager.logWarn("SCRIPT", "Matched script '${script.name}' has empty content")
+                        return@forEach
+                    }
+                    val result =
+                        engine.execute(
+                            script = script.content,
+                            context =
+                                ScriptExecutionContext(
+                                    scriptName = script.name,
+                                    eventJson = event.toJsonString(),
+                                    configJson = script.configJson,
+                                    networkHandle = event.networkHandle,
+                                    timeoutMs = script.timeoutMs,
+                                ),
+                        )
+                    if (result.ok) {
+                        LogManager.logInfo(
+                            "SCRIPT",
+                            "Script '${script.name}' completed in ${result.durationMs}ms (output=${result.output})",
+                        )
+                    } else {
+                        LogManager.logError(
+                            "SCRIPT",
+                            "Script '${script.name}' failed in ${result.durationMs}ms: ${result.error}",
+                        )
+                    }
                 }
             }
         }
     }
 
-    private fun fetchAndCacheRemoteScript(cfg: ScriptItemConfig): ScriptRemoteRefreshResult {
+    private fun fetchAndCacheRemoteScript(
+        cfg: ScriptItemConfig,
+        expectedGen: Long? = null,
+    ): ScriptRemoteRefreshResult {
         val url = cfg.contentUrl.trim()
         val redacted = SensitiveRedactor.redactUrl(url)
-        return runCatching {
-            require(url.isNotEmpty()) { "contentUrl 为空" }
-            val isLocal =
-                url.startsWith("data://") || url.startsWith("sdcard://") ||
-                    url.startsWith("cache://") || url.startsWith("file://")
+        val refreshLock = remoteRefreshLocks.computeIfAbsent(cfg.name) { Any() }
+        return synchronized(refreshLock) {
+            runCatching {
+                require(url.isNotEmpty()) { "contentUrl 为空" }
+                val isLocal =
+                    url.startsWith("data://") || url.startsWith("sdcard://") ||
+                        url.startsWith("cache://") || url.startsWith("file://")
 
-            val rawScript =
-                if (isLocal) {
-                    val file = StoragePathResolver.resolveFile(appCtx, url, allowRawPath = true)
-                    require(file.exists() && file.isFile) { "本地脚本文件不存在: $redacted" }
-                    require(file.length() <= MAX_REMOTE_SCRIPT_BYTES) { "本地脚本超过 2MB 上限" }
-                    file.readText(Charsets.UTF_8)
-                } else {
-                    require(url.startsWith("http://") || url.startsWith("https://")) {
-                        "不支持的 contentUrl 协议: $redacted"
+                val rawScript =
+                    if (isLocal) {
+                        val file = StoragePathResolver.resolveFile(appCtx, url, allowRawPath = true)
+                        require(file.exists() && file.isFile) { "本地脚本文件不存在: $redacted" }
+                        require(file.length() <= MAX_REMOTE_SCRIPT_BYTES) { "本地脚本超过 2MB 上限" }
+                        file.readText(Charsets.UTF_8)
+                    } else {
+                        require(url.startsWith("http://") || url.startsWith("https://")) {
+                            "不支持的 contentUrl 协议: $redacted"
+                        }
+                        HttpDownloader.downloadString(
+                            url,
+                            HttpDownloader.Config(
+                                connectTimeoutMs = 15_000L,
+                                readTimeoutMs = 30_000L,
+                                callTimeoutMs = 60_000L,
+                                proxyAddress = configuredDownloadProxy,
+                                sslRetryCount = 2,
+                                tag = "script_remote_${cfg.name}",
+                                userAgent = "FlowGate-Android",
+                                insecure = cfg.insecure,
+                                maxSizeBytes = MAX_REMOTE_SCRIPT_BYTES,
+                                headers = cfg.contentHeaders,
+                            ),
+                        )
                     }
-                    HttpDownloader.downloadString(
-                        url,
-                        HttpDownloader.Config(
-                            connectTimeoutMs = 15_000L,
-                            readTimeoutMs = 30_000L,
-                            callTimeoutMs = 60_000L,
-                            proxyAddress = configuredDownloadProxy,
-                            sslRetryCount = 2,
-                            tag = "script_remote_${cfg.name}",
-                            userAgent = "FlowGate-Android",
-                            insecure = cfg.insecure,
-                            maxSizeBytes = MAX_REMOTE_SCRIPT_BYTES,
-                            headers = cfg.contentHeaders,
-                        ),
+
+                require(rawScript.isNotBlank()) { "远端脚本内容为空" }
+                // 先通过 QuickJS 编译校验，避免将 HTML 错误页或语法错误的响应覆写掉旧缓存
+                val syntax = engine.validateSyntax(rawScript)
+                require(syntax.ok) { "远端脚本语法校验失败: ${syntax.error ?: "未知错误"}" }
+
+                // 落盘前复核当前配置仍指向同 URL，避免慢下载的旧配置倒挂覆写新缓存
+                val currentCfg = configScripts[cfg.name]
+                if ((expectedGen != null && configGeneration.get() != expectedGen) ||
+                    currentCfg == null || currentCfg.contentUrl.trim() != url
+                ) {
+                    return@synchronized ScriptRemoteRefreshResult(
+                        name = cfg.name,
+                        success = false,
+                        error = "配置已更新，跳过过期的远端脚本缓存写入",
                     )
                 }
 
-            require(rawScript.isNotBlank()) { "远端脚本内容为空" }
-            // 先通过 QuickJS 编译校验，避免将 HTML 错误页或语法错误的响应覆写掉旧缓存
-            val syntax = engine.validateSyntax(rawScript)
-            require(syntax.ok) { "远端脚本语法校验失败: ${syntax.error ?: "未知错误"}" }
-
-            val (sizeBytes, updatedMs) = registry.saveRemoteCache(cfg.name, url, rawScript)
-            remoteErrors.remove(cfg.name)
-            LogManager.logInfo(
-                "SCRIPT",
-                "Refreshed remote script '${cfg.name}' from $redacted ($sizeBytes bytes)",
-            )
-            ScriptRemoteRefreshResult(
-                name = cfg.name,
-                success = true,
-                sizeBytes = sizeBytes,
-                updatedMs = updatedMs,
-            )
-        }.getOrElse { e ->
-            val errMsg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-            remoteErrors[cfg.name] = errMsg
-            LogManager.logError("SCRIPT", "Failed to refresh remote script '${cfg.name}' ($redacted): $errMsg")
-            ScriptRemoteRefreshResult(
-                name = cfg.name,
-                success = false,
-                error = errMsg,
-            )
+                val (sizeBytes, updatedMs) = registry.saveRemoteCache(cfg.name, url, rawScript)
+                remoteErrors.remove(cfg.name)
+                LogManager.logInfo(
+                    "SCRIPT",
+                    "Refreshed remote script '${cfg.name}' from $redacted ($sizeBytes bytes)",
+                )
+                ScriptRemoteRefreshResult(
+                    name = cfg.name,
+                    success = true,
+                    sizeBytes = sizeBytes,
+                    updatedMs = updatedMs,
+                )
+            }.getOrElse { e ->
+                val errMsg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                val currentCfg = configScripts[cfg.name]
+                if (currentCfg != null && currentCfg.contentUrl.trim() == url) {
+                    remoteErrors[cfg.name] = errMsg
+                }
+                LogManager.logError("SCRIPT", "Failed to refresh remote script '${cfg.name}' ($redacted): $errMsg")
+                ScriptRemoteRefreshResult(
+                    name = cfg.name,
+                    success = false,
+                    error = errMsg,
+                )
+            }
         }
     }
 

@@ -452,14 +452,22 @@ internal class ForwardServiceTickController(
         tickScheduler.request()
     }
 
+    private val intervalLock = Any()
+
     fun updateChargingState(charging: Boolean) {
-        val oldInterval = tickIntervalMs
-        isCharging = charging
-        tickIntervalMs = if (charging) chargingTickIntervalMs else normalTickIntervalMs
-        if (tickIntervalMs != oldInterval) {
-            LogManager.logDebug("SERVICE", "Tick interval changed: ${oldInterval}ms → ${tickIntervalMs}ms (charging=$charging)")
-            start()
-        }
+        val changed =
+            synchronized(intervalLock) {
+                val oldInterval = tickIntervalMs
+                isCharging = charging
+                tickIntervalMs = if (charging) chargingTickIntervalMs else normalTickIntervalMs
+                if (tickIntervalMs != oldInterval) {
+                    LogManager.logDebug("SERVICE", "Tick interval changed: ${oldInterval}ms → ${tickIntervalMs}ms (charging=$charging)")
+                    true
+                } else {
+                    false
+                }
+            }
+        if (changed) start()
         doTriggerTick()
     }
 
@@ -467,13 +475,21 @@ internal class ForwardServiceTickController(
         normalIntervalMs: Long,
         chargingIntervalMs: Long
     ) {
-        normalTickIntervalMs = normalIntervalMs
-        chargingTickIntervalMs = chargingIntervalMs
-        val newInterval = if (isCharging) chargingTickIntervalMs else normalTickIntervalMs
-        if (newInterval != tickIntervalMs) {
-            tickIntervalMs = newInterval
+        val newIntervalToStart =
+            synchronized(intervalLock) {
+                normalTickIntervalMs = normalIntervalMs
+                chargingTickIntervalMs = chargingIntervalMs
+                val newInterval = if (isCharging) chargingTickIntervalMs else normalTickIntervalMs
+                if (newInterval != tickIntervalMs) {
+                    tickIntervalMs = newInterval
+                    newInterval
+                } else {
+                    null
+                }
+            }
+        if (newIntervalToStart != null) {
             start()
-            LogManager.logDebug("CONFIG", "Tick interval updated to ${newInterval}ms (charging=$isCharging)")
+            LogManager.logDebug("CONFIG", "Tick interval updated to ${newIntervalToStart}ms (charging=$isCharging)")
         }
     }
 }

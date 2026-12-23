@@ -298,7 +298,14 @@ object LogManager {
     fun isAllLogcatEnabled(): Boolean = isAllLogcatEnabled
 
     private fun startFileLogging() {
+        synchronized(fileLock) {
+            startFileLoggingLocked()
+        }
+    }
+
+    private fun startFileLoggingLocked() {
         val ctx = contextRef?.get() ?: return
+        if (logFileWriter != null) return
         val logDir = File(ctx.cacheDir, "logs")
         if (!logDir.exists()) {
             logDir.mkdirs()
@@ -306,27 +313,25 @@ object LogManager {
 
         val timestamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.getDefault())
             .withZone(ZoneId.systemDefault()).format(Instant.now())
-        logFile = File(logDir, "log_$timestamp.txt")
+        val nextFile = File(logDir, "log_$timestamp.txt")
 
         try {
-            synchronized(fileLock) {
-                logFileStream = FileOutputStream(logFile, true)
-                logFileWriter = BufferedWriter(
-                    OutputStreamWriter(logFileStream, Charsets.UTF_8),
-                    8192
-                )
-                currentLogFileBytes = logFile?.length() ?: 0L
-                synchronized(bufferLock) {
-                    logBuffer.forEach { entry ->
-                        val line = entry.formatted
-                        logFileWriter?.write(line)
-                        logFileWriter?.write("\n")
-                        currentLogFileBytes += line.length + 1
-                    }
+            val stream = FileOutputStream(nextFile, true)
+            val writer = BufferedWriter(OutputStreamWriter(stream, Charsets.UTF_8), 8192)
+            logFile = nextFile
+            logFileStream = stream
+            logFileWriter = writer
+            currentLogFileBytes = nextFile.length()
+            synchronized(bufferLock) {
+                logBuffer.forEach { entry ->
+                    val line = entry.formatted
+                    writer.write(line)
+                    writer.write("\n")
+                    currentLogFileBytes += line.length + 1
                 }
-                logFileWriter?.flush()
-                pruneOldLogFiles(logDir)
             }
+            writer.flush()
+            pruneOldLogFiles(logDir)
         } catch (e: Exception) {
             Log.e("LogManager", "Failed to start file logging", e)
         }
@@ -334,23 +339,35 @@ object LogManager {
 
     private fun stopFileLogging() {
         synchronized(fileLock) {
-            try {
-                logFileWriter?.close()
-                logFileStream?.close()
-            } catch (e: Exception) {
-                Log.e("LogManager", "Failed to stop file logging", e)
-            } finally {
-                logFileWriter = null
-                logFileStream = null
-                logFile = null
-                currentLogFileBytes = 0L
-            }
+            stopFileLoggingLocked()
+        }
+    }
+
+    private fun stopFileLoggingLocked() {
+        try {
+            logFileWriter?.close()
+            logFileStream?.close()
+        } catch (e: Exception) {
+            Log.e("LogManager", "Failed to stop file logging", e)
+        } finally {
+            logFileWriter = null
+            logFileStream = null
+            logFile = null
+            currentLogFileBytes = 0L
         }
     }
 
     private fun writeToFile(line: String) {
         try {
             synchronized(fileLock) {
+                // 在写路径内按 isFileLoggingEnabled 懒对齐开关状态，防止 DiscardOldestPolicy 丢弃启停控制任务
+                if (!isFileLoggingEnabled) {
+                    if (logFileWriter != null) stopFileLoggingLocked()
+                    return
+                }
+                if (logFileWriter == null) {
+                    startFileLoggingLocked()
+                }
                 val writer = logFileWriter ?: return
                 writer.write(line)
                 writer.write("\n")
@@ -524,30 +541,21 @@ object LogManager {
 
     /** 安全删除当前正在写入的持久化日志文件；若文件日志仍开启则自动创建新文件继续记录。 */
     fun deleteActiveLogFile(): Boolean {
-        val restart = isFileLoggingEnabled
-        val deleted =
-            synchronized(fileLock) {
-                val target = logFile ?: return false
-                try {
-                    logFileWriter?.close()
-                    logFileStream?.close()
-                } catch (_: Exception) {
-                }
-                logFileWriter = null
-                logFileStream = null
-                logFile = null
-                target.delete()
+        return synchronized(fileLock) {
+            val target = logFile ?: return false
+            stopFileLoggingLocked()
+            val deleted = target.delete()
+            if (isFileLoggingEnabled) {
+                startFileLoggingLocked()
             }
-        if (restart) {
-            startFileLogging()
+            deleted
         }
-        return deleted
     }
 
     fun clearAllLogs(ctx: Context) {
         clearLogs()
-        stopFileLogging()
         synchronized(fileLock) {
+            stopFileLoggingLocked()
             deleteRecursive(File(ctx.cacheDir, "logs"))
             deleteRecursive(File(ctx.cacheDir, "vpn"))
             val extDir = ctx.getExternalFilesDir(null)

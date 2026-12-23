@@ -51,8 +51,13 @@ internal object SyncthingConfigHelper {
             if (file.isFile && runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull() == trimmed) {
                 return
             }
-            file.parentFile?.mkdirs()
-            file.writeText(trimmed, Charsets.UTF_8)
+            val parent = file.parentFile?.apply { mkdirs() } ?: return
+            val tmp = File(parent, ".api_key.${System.nanoTime()}.tmp")
+            tmp.writeText(trimmed, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
         }
     }
 

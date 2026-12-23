@@ -58,6 +58,8 @@ internal class GotifyReplaySupport(
     private var running = false
     private var stateLoaded = false
     private var syncInProgress = false
+    private var resyncNeeded = false
+    private var lifecycleEpoch = 0L
     private var lastSeenId = 0L
 
     private val stateKey = "gotify_replay_last_seen:${config.name}:${config.linkId}"
@@ -67,6 +69,9 @@ internal class GotifyReplaySupport(
         synchronized(lock) {
             if (running) return
             running = true
+            lifecycleEpoch++
+            syncInProgress = false
+            resyncNeeded = false
         }
         LinkManager.addLinkStateListener(linkStateListener)
         if (LinkManager.getLink(config.linkId)?.isConnected() == true) {
@@ -78,6 +83,9 @@ internal class GotifyReplaySupport(
         if (!isEnabled(config)) return
         synchronized(lock) {
             running = false
+            lifecycleEpoch++
+            syncInProgress = false
+            resyncNeeded = false
             pendingInputs.clear()
         }
         LinkManager.removeLinkStateListener(linkStateListener)
@@ -102,51 +110,104 @@ internal class GotifyReplaySupport(
     }
 
     private fun scheduleSync(reason: String) {
-        synchronized(lock) {
-            if (!running || syncInProgress) return
-            syncInProgress = true
-        }
+        val myEpoch =
+            synchronized(lock) {
+                if (!running) return
+                if (syncInProgress) {
+                    resyncNeeded = true
+                    return
+                }
+                syncInProgress = true
+                lifecycleEpoch
+            }
 
         scope.launch {
+            var currentReason = reason
             try {
-                val apiConfig = GotifyApiSupport.resolveApiConfig(config.linkId, replayConfig)
-                if (apiConfig == null) {
-                    LogManager.logWarn("REPLAY", "No Gotify API config for ${config.name} (${config.linkId}), skipping replay")
-                    return@launch
-                }
-
-                val shouldCatchUp = ensureStateLoaded(apiConfig)
-                if (shouldCatchUp) {
-                    val sinceId = synchronized(lock) { lastSeenId }
-                    val missingMessages = fetchMissingMessages(apiConfig, sinceId)
-                    if (missingMessages.isNotEmpty()) {
-                        LogManager.logInfo("REPLAY", "Replaying ${missingMessages.size} Gotify messages for ${config.name} after $reason")
+                while (true) {
+                    if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
+                    val apiConfig = GotifyApiSupport.resolveApiConfig(config.linkId, replayConfig)
+                    if (apiConfig == null) {
+                        LogManager.logWarn("REPLAY", "No Gotify API config for ${config.name} (${config.linkId}), skipping replay")
+                        return@launch
                     }
-                    missingMessages.forEach { payload ->
-                        if (!running) return@forEach
-                        deliverReplayPayload(payload)
+
+                    val shouldCatchUp = ensureStateLoaded(apiConfig)
+                    if (shouldCatchUp) {
+                        val sinceId = synchronized(lock) { lastSeenId }
+                        val missingMessages = fetchMissingMessages(apiConfig, sinceId)
+                        if (missingMessages.isNotEmpty()) {
+                            LogManager.logInfo("REPLAY", "Replaying ${missingMessages.size} Gotify messages for ${config.name} after $currentReason")
+                        }
+                        missingMessages.forEach { payload ->
+                            if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
+                            deliverReplayPayload(payload)
+                        }
+                    }
+
+                    // 先保持 syncInProgress=true 循环排空 pendingInputs，防止实时消息超车推进 lastSeenId 丢弃排队消息
+                    while (true) {
+                        val batch =
+                            synchronized(lock) {
+                                if (!running || lifecycleEpoch != myEpoch) {
+                                    pendingInputs.clear()
+                                    return@launch
+                                }
+                                if (pendingInputs.isEmpty()) {
+                                    if (resyncNeeded) {
+                                        resyncNeeded = false
+                                        currentReason = "coalesced_reconnect"
+                                        null
+                                    } else {
+                                        syncInProgress = false
+                                        return@launch
+                                    }
+                                } else {
+                                    val queued = pendingInputs.toList()
+                                    pendingInputs.clear()
+                                    queued
+                                }
+                            }
+                        if (batch == null) break // 触发补跑一轮重同步
+                        batch.forEach { pendingInput ->
+                            if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
+                            deliverRealtimeMessage(
+                                data = pendingInput.data,
+                                headers = pendingInput.headers,
+                                messageId = extractMessageId(pendingInput.data),
+                            )
+                        }
                     }
                 }
             } catch (e: Exception) {
                 LogManager.logWarn("REPLAY", "Replay sync failed for ${config.name}: ${e.message}")
             } finally {
-                val pending = synchronized(lock) {
-                    syncInProgress = false
-                    if (!running) {
-                        pendingInputs.clear()
-                        emptyList()
-                    } else {
-                        val queued = pendingInputs.toList()
-                        pendingInputs.clear()
-                        queued
+                // 异常退出路径兜底排空并按代次复位 syncInProgress
+                while (true) {
+                    val batch: List<PendingInput> =
+                        synchronized(lock) {
+                            if (lifecycleEpoch != myEpoch) {
+                                emptyList()
+                            } else if (!running || pendingInputs.isEmpty()) {
+                                if (!running) pendingInputs.clear()
+                                syncInProgress = false
+                                resyncNeeded = false
+                                emptyList()
+                            } else {
+                                val queued = pendingInputs.toList()
+                                pendingInputs.clear()
+                                queued
+                            }
+                        }
+                    if (batch.isEmpty()) break
+                    batch.forEach { pendingInput ->
+                        if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@forEach
+                        deliverRealtimeMessage(
+                            data = pendingInput.data,
+                            headers = pendingInput.headers,
+                            messageId = extractMessageId(pendingInput.data),
+                        )
                     }
-                }
-                pending.forEach { pendingInput ->
-                    deliverRealtimeMessage(
-                        data = pendingInput.data,
-                        headers = pendingInput.headers,
-                        messageId = extractMessageId(pendingInput.data)
-                    )
                 }
             }
         }

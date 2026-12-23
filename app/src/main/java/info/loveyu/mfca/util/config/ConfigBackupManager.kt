@@ -28,13 +28,19 @@ object ConfigBackupManager {
         return dir
     }
 
-    fun backupCurrentConfig(context: Context, configJson: String): BackupInfo? {
-        return try {
+    private val backupLock = Any()
+
+    fun backupCurrentConfig(context: Context, configJson: String): BackupInfo? = synchronized(backupLock) {
+        try {
             val backupDir = getBackupDir(context)
             val now = Date()
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.getDefault()).format(now)
-            val backupFile = File(backupDir, "$BACKUP_PREFIX$timestamp$BACKUP_SUFFIX")
-            val tmpFile = File(backupDir, ".$BACKUP_PREFIX$timestamp.tmp")
+            var backupFile = File(backupDir, "$BACKUP_PREFIX$timestamp$BACKUP_SUFFIX")
+            var suffix = 1
+            while (backupFile.exists()) {
+                backupFile = File(backupDir, "$BACKUP_PREFIX${timestamp}_${suffix++}$BACKUP_SUFFIX")
+            }
+            val tmpFile = File(backupDir, ".$BACKUP_PREFIX${timestamp}_${System.nanoTime()}.tmp")
             try {
                 tmpFile.writeText(configJson)
                 if (!tmpFile.renameTo(backupFile)) {

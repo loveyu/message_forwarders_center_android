@@ -244,6 +244,8 @@ internal object TerminalSessionManager {
         @Volatile private var exitCode: Int? = null
         @Volatile private var lastActiveAtMs: Long = createdAtMs
         @Volatile private var closed: Boolean = false
+        private val pidLock = Any()
+        @Volatile private var reaped: Boolean = false
 
         fun isAlive(): Boolean = alive && !closed
 
@@ -266,25 +268,29 @@ internal object TerminalSessionManager {
         }
 
         fun startLoops() {
-            // PTY 输出读取线程
+            // PTY 输出读取线程：独占关闭 masterFd，避免 wait 线程提前关 fd 触发内核 fd 重用串扰
             Thread(
                 {
-                    val buf = ByteArray(4096)
-                    while (!closed) {
-                        val n = PtyNative.nativeRead(masterFd, buf, buf.size)
-                        if (n > 0) {
-                            val chunk = buf.copyOf(n)
-                            val newOffset = appendOutput(chunk)
-                            lastActiveAtMs = System.currentTimeMillis()
-                            for (listener in listeners) {
-                                runCatching { listener.onOutput(id, chunk, newOffset) }
+                    try {
+                        val buf = ByteArray(4096)
+                        while (!closed && !fdClosed.get()) {
+                            val n = PtyNative.nativeRead(masterFd, buf, buf.size)
+                            if (n > 0) {
+                                val chunk = buf.copyOf(n)
+                                val newOffset = appendOutput(chunk)
+                                lastActiveAtMs = System.currentTimeMillis()
+                                for (listener in listeners) {
+                                    runCatching { listener.onOutput(id, chunk, newOffset) }
+                                }
+                            } else {
+                                // EOF 或 fd 关闭
+                                break
                             }
-                        } else {
-                            // EOF 或 fd 关闭
-                            break
                         }
+                    } finally {
+                        closeFdOnce()
+                        synchronized(lock) { lock.notifyAll() }
                     }
-                    synchronized(lock) { lock.notifyAll() }
                 },
                 "fg-pty-read-$id",
             ).apply {
@@ -292,14 +298,16 @@ internal object TerminalSessionManager {
                 start()
             }
 
-            // 子进程退出回收线程
+            // 子进程退出回收线程：只标记 reaped 并通知状态，不提前关闭 masterFd（slave 关闭会自然向读线程投递 EOF）
             Thread(
                 {
                     val code = PtyNative.nativeWaitFor(pid)
-                    exitCode = code
-                    alive = false
+                    synchronized(pidLock) {
+                        reaped = true
+                        exitCode = code
+                        alive = false
+                    }
                     lastActiveAtMs = System.currentTimeMillis()
-                    closeFdOnce()
                     synchronized(lock) { lock.notifyAll() }
                     val snap = snapshot()
                     for (listener in listeners) {
@@ -402,10 +410,13 @@ internal object TerminalSessionManager {
             if (closed) return
             closed = true
             alive = false
-            // 先 SIGTERM 给 shell 优雅退出机会，再关闭 masterFd 并 SIGKILL 整个进程组
-            PtyNative.nativeKillProcessGroup(pid, SIGTERM)
-            closeFdOnce()
-            PtyNative.nativeKillProcessGroup(pid, SIGKILL)
+            // 仅对尚未 waitpid 回收的进程组发信号，避免 PID 已被同 UID 复用后误杀无辜子进程
+            synchronized(pidLock) {
+                if (!reaped) {
+                    PtyNative.nativeKillProcessGroup(pid, SIGTERM)
+                    PtyNative.nativeKillProcessGroup(pid, SIGKILL)
+                }
+            }
             synchronized(lock) { lock.notifyAll() }
             listeners.clear()
         }

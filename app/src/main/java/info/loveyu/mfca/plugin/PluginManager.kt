@@ -396,7 +396,7 @@ object PluginManager {
                     StoragePathResolver.resolveFile(context, url, allowRawPath = true)
                 } else {
                     val tempFile =
-                        File(context.cacheDir, "plugin_download_${System.currentTimeMillis()}")
+                        File(context.cacheDir, "plugin_download_${pluginName}_${System.nanoTime()}")
                     try {
                         downloadToTempFile(url, proxyAddress, tempFile)
                     } catch (e: Exception) {

@@ -17,18 +17,24 @@ class TcpInput(
     override val inputName: String = config.name
     override val inputType: InputType = InputType.tcp
 
-    private var running = false
+    private val lifecycleLock = Any()
+    @Volatile private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
 
     private val tcpLink: info.loveyu.mfca.link.TcpLink?
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.TcpLink
 
     override fun start() {
-        val link = tcpLink
-        if (link == null) {
-            LogManager.logError("TCP", "Link not found: ${config.linkId} for input: $inputName")
-            return
-        }
+        val link =
+            synchronized(lifecycleLock) {
+                if (running) return
+                val l = tcpLink ?: run {
+                    LogManager.logError("TCP", "Link not found: ${config.linkId} for input: $inputName")
+                    return
+                }
+                running = true
+                l
+            }
 
         link.setOnMessageListener { data ->
             if (!running) return@setOnMessageListener
@@ -49,12 +55,13 @@ class TcpInput(
             link.connect()
         }
 
-        running = true
         LogManager.logDebug("TCP", "TCP input started: $inputName")
     }
 
     override fun stop() {
-        running = false
+        synchronized(lifecycleLock) {
+            running = false
+        }
         LogManager.logDebug("TCP", "TCP input stopped: $inputName")
     }
 

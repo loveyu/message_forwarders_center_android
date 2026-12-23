@@ -36,9 +36,9 @@ class SqliteQueue(
     private val stopped = AtomicBoolean(false)
     private val dbClosed = AtomicBoolean(false)
     private val dbLifecycleLock = Any()
-    private var consumer: QueueConsumer? = null
+    @Volatile private var consumer: QueueConsumer? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var lastProcessTime = 0L
+    @Volatile private var lastProcessTime = 0L
 
     companion object {
         // 须大于 OutputManager 队列消费者 90s 超时，防止慢消费期间租约提前过期被重复认领
@@ -118,7 +118,8 @@ class SqliteQueue(
         return dequeueReady(System.currentTimeMillis())
     }
 
-    private fun dequeueReady(now: Long): QueueItem? {
+    private fun dequeueReady(now: Long): QueueItem? = synchronized(dbLifecycleLock) {
+        if (stopped.get() || dbClosed.get()) return null
         val db = dbHelper.writableDatabase
         db.beginTransaction()
         try {
@@ -226,20 +227,22 @@ class SqliteQueue(
     }
 
     private fun rescheduleItem(itemId: Long, nextRetry: Int, nextAttemptAt: Long) {
-        if (stopped.get()) return
-        val cv =
-            ContentValues().apply {
-                put("retry_count", nextRetry)
-                put("next_attempt_at", nextAttemptAt)
-                put("inflight_until", 0L)
-            }
-        dbHelper.writableDatabase.update("queue_items", cv, "id = ?", arrayOf(itemId.toString()))
+        synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return
+            val cv =
+                ContentValues().apply {
+                    put("retry_count", nextRetry)
+                    put("next_attempt_at", nextAttemptAt)
+                    put("inflight_until", 0L)
+                }
+            dbHelper.writableDatabase.update("queue_items", cv, "id = ?", arrayOf(itemId.toString()))
+        }
     }
 
-    override fun peek(): QueueItem? {
-        if (stopped.get()) return null
+    override fun peek(): QueueItem? = synchronized(dbLifecycleLock) {
+        if (stopped.get() || dbClosed.get()) return null
         val db = dbHelper.readableDatabase
-        return db.query(
+        db.query(
             "queue_items",
             null,
             null,
@@ -258,10 +261,12 @@ class SqliteQueue(
     override fun isEmpty(): Boolean = counter.get() == 0
 
     override fun clear() {
-        if (stopped.get()) return
-        val db = dbHelper.writableDatabase
-        db.delete("queue_items", null, null)
-        counter.set(0)
+        synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return
+            val db = dbHelper.writableDatabase
+            db.delete("queue_items", null, null)
+            counter.set(0)
+        }
     }
 
     override fun start() {
@@ -270,9 +275,13 @@ class SqliteQueue(
     }
 
     override fun stop() {
-        if (!stopped.compareAndSet(false, true)) return
-        scope.cancel()
-        if (!isProcessing.get()) {
+        val shouldCloseNow: Boolean
+        synchronized(dbLifecycleLock) {
+            if (!stopped.compareAndSet(false, true)) return
+            scope.cancel()
+            shouldCloseNow = !isProcessing.get()
+        }
+        if (shouldCloseNow) {
             closeDbSafely()
         }
         LogManager.logDebug("QUEUE", "SQLite queue $name stopped")
@@ -287,20 +296,23 @@ class SqliteQueue(
     }
 
     fun onTick() {
-        if (stopped.get()) return
-        val now = System.currentTimeMillis()
-        if (now - lastProcessTime < config.retryInterval.millis) return
-        if (!isProcessing.compareAndSet(false, true)) return
-        lastProcessTime = now
-
-        scope.launch {
-            try {
-                processBatch()
-                if (!stopped.get()) cleanupExpired()
-            } finally {
-                isProcessing.set(false)
-                if (stopped.get()) closeDbSafely()
-            }
+        val job: kotlinx.coroutines.Job?
+        synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return
+            val now = System.currentTimeMillis()
+            if (now - lastProcessTime < config.retryInterval.millis) return
+            if (!isProcessing.compareAndSet(false, true)) return
+            lastProcessTime = now
+            job =
+                scope.launch {
+                    processBatch()
+                    if (!stopped.get()) cleanupExpired()
+                }
+        }
+        // 使用 invokeOnCompletion 兜底，即使 scope 已取消导致协程体未运行也能释放 isProcessing 并关闭 DB
+        job?.invokeOnCompletion {
+            isProcessing.set(false)
+            if (stopped.get()) closeDbSafely()
         }
     }
 
@@ -309,34 +321,37 @@ class SqliteQueue(
     }
 
     override fun dequeueByTag(tags: List<String>): QueueItem? {
-        if (stopped.get()) return null
         if (tags.isEmpty()) return dequeue()
-        val now = System.currentTimeMillis()
-        val db = dbHelper.writableDatabase
-        val placeholders = tags.joinToString(",") { "?" }
-        val args = (tags + listOf(now.toString(), now.toString())).toTypedArray()
-        db.beginTransaction()
-        try {
-            val item =
-                db.rawQuery(
-                    "SELECT * FROM queue_items WHERE tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ? " +
-                        "ORDER BY priority DESC, next_attempt_at ASC, enqueued_at ASC LIMIT 1",
-                    args,
-                ).use { cursor ->
-                    if (cursor.moveToFirst()) cursorToItem(cursor) else null
-                } ?: run {
-                    db.setTransactionSuccessful()
-                    return null
+        return synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return null
+            val now = System.currentTimeMillis()
+            val db = dbHelper.writableDatabase
+            val placeholders = tags.joinToString(",") { "?" }
+            val args = (tags + listOf(now.toString(), now.toString())).toTypedArray()
+            db.beginTransaction()
+            try {
+                val item =
+                    db.rawQuery(
+                        "SELECT * FROM queue_items WHERE tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ? " +
+                            "ORDER BY priority DESC, next_attempt_at ASC, enqueued_at ASC LIMIT 1",
+                        args,
+                    ).use { cursor ->
+                        if (cursor.moveToFirst()) cursorToItem(cursor) else null
+                    } ?: run {
+                        db.setTransactionSuccessful()
+                        return null
+                    }
+                val deleted = db.delete("queue_items", "id = ?", arrayOf(item.id.toString()))
+                db.setTransactionSuccessful()
+                if (deleted > 0) {
+                    counter.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    item
+                } else {
+                    null
                 }
-            val deleted = db.delete("queue_items", "id = ?", arrayOf(item.id.toString()))
-            db.setTransactionSuccessful()
-            if (deleted > 0) {
-                counter.updateAndGet { (it - 1).coerceAtLeast(0) }
-                return item
+            } finally {
+                db.endTransaction()
             }
-            return null
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -420,15 +435,16 @@ class SqliteQueue(
     }
 
     private fun cleanupExpired() {
-        if (stopped.get()) return
         val cleanup = config.cleanup ?: return
-        val cutoff = System.currentTimeMillis() - cleanup.maxAge.millis
-
-        val db = dbHelper.writableDatabase
-        val deleted = db.delete("queue_items", "enqueued_at < ? AND inflight_until <= 0", arrayOf(cutoff.toString()))
-        if (deleted > 0) {
-            counter.updateAndGet { (it - deleted).coerceAtLeast(0) }
-            LogManager.logDebug("QUEUE", "Cleaned up $deleted expired items from $name")
+        synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return
+            val cutoff = System.currentTimeMillis() - cleanup.maxAge.millis
+            val db = dbHelper.writableDatabase
+            val deleted = db.delete("queue_items", "enqueued_at < ? AND inflight_until <= 0", arrayOf(cutoff.toString()))
+            if (deleted > 0) {
+                counter.updateAndGet { (it - deleted).coerceAtLeast(0) }
+                LogManager.logDebug("QUEUE", "Cleaned up $deleted expired items from $name")
+            }
         }
     }
 

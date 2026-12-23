@@ -119,9 +119,8 @@ class ClipboardOutput(
                 history.addLast(contentHash)
             }
 
-            // 熄屏检测：延迟写入（读取 volatile boolean，零开销）
-            if (deferOnScreenOff && !isScreenOn) {
-                bufferItem(item)
+            // 熄屏检测：在 bufferLock 内二次确认熄屏状态，避免与亮屏 flushDeferred() 交错导致消息永久滞留缓冲
+            if (deferOnScreenOff && !isScreenOn && bufferItemIfScreenOff(item)) {
                 callback?.invoke(true)
                 return
             }
@@ -136,12 +135,13 @@ class ClipboardOutput(
     }
 
     /**
-     * 缓冲消息，等待亮屏后刷入
+     * 缓冲消息，等待亮屏后刷入；若锁内发现已亮屏则返回 false 由调用方直接写入。
      */
-    private fun bufferItem(item: QueueItem) {
+    private fun bufferItemIfScreenOff(item: QueueItem): Boolean {
         val currentSize: Int
         val limit = maxDeferredItems.coerceAtLeast(1)
         synchronized(bufferLock) {
+            if (isScreenOn) return false
             // 淘汰过期项
             val cutoff = System.currentTimeMillis() - deferTtlMs
             deferredItems.removeAll { it.enqueuedAt < cutoff }
@@ -155,6 +155,7 @@ class ClipboardOutput(
             currentSize = deferredItems.size
         }
         LogManager.logDebug("INTERNAL", "Clipboard deferred: $name (buffered=$currentSize, max=$limit)")
+        return true
     }
 
     /**

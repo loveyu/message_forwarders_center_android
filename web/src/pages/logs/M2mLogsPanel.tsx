@@ -321,6 +321,9 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
         source === "udp2raw" && selectedInstance ? selectedInstance : undefined,
       ),
     onSuccess: () => {
+      epochRef.current += 1
+      inFlightRef.current = false
+      abortRef.current?.abort()
       lastMetaRef.current = ""
       setLines([])
       setTotalCount(0)

@@ -12,7 +12,6 @@ import java.util.UUID
 
 class M2mStateStore(context: Context) {
     private val preferences = context.getSharedPreferences("vpn_state_store", Context.MODE_PRIVATE)
-    private val historyLock = Any()
 
     fun isGlobalEnabled(defaultValue: Boolean = false): Boolean {
         return preferences.getBoolean(KEY_GLOBAL_ENABLED, defaultValue)
@@ -112,14 +111,16 @@ class M2mStateStore(context: Context) {
     }
 
     fun pushSelection(name: String) {
-        val values = LinkedHashSet<String>()
-        values.add(name)
-        getSelectionHistory().forEach { existing ->
-            if (existing != name) {
-                values.add(existing)
+        synchronized(historyLock) {
+            val values = LinkedHashSet<String>()
+            values.add(name)
+            getSelectionHistory().forEach { existing ->
+                if (existing != name) {
+                    values.add(existing)
+                }
             }
+            preferences.edit().putString(KEY_SELECTION_HISTORY, JSONArray(values.toList()).toString()).apply()
         }
-        preferences.edit().putString(KEY_SELECTION_HISTORY, JSONArray(values.toList()).toString()).apply()
     }
 
     fun getCustomAppMatchProfileNames(): List<String> {
@@ -416,6 +417,7 @@ class M2mStateStore(context: Context) {
         private const val KEY_SWITCH_MODE = "switch_mode"
         private const val KEY_MANUAL_CANDIDATE = "manual_candidate"
         private const val KEY_MANUAL_NETWORK_FP = "manual_network_fingerprint"
+        private val historyLock = Any()
         private const val KEY_SWITCH_HISTORY = "switch_history"
         private const val MAX_SWITCH_HISTORY = 20
         private const val KEY_SHOW_SYSTEM_APPS = "show_system_apps"

@@ -36,6 +36,8 @@ internal class DebugApiBackupHandlers(
         private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val MIME_JSON = "application/json; charset=utf-8"
         private const val MIME_ZIP = "application/zip"
+        // 进程级互斥锁：串行化全量导出/恢复，防止并发导入互删 WAL 或与导出交叉撕裂
+        private val backupLock = java.util.concurrent.locks.ReentrantLock()
 
         private val ALLOWED_ROOT_DIRS = setOf("shared_prefs", "databases", "files")
 
@@ -76,7 +78,10 @@ internal class DebugApiBackupHandlers(
         val tempZip = File(context.cacheDir, "debug_export_${System.nanoTime()}.zip")
 
         var entryCount = 0
+        backupLock.lock()
         try {
+            // 导出前对主要 WAL 数据库执行 checkpoint，降低跨事务/WAL 撕裂快照概率
+            checkpointAppDatabases()
             val dataDir = appDataDir()
             ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip))).use { zos ->
                 // 1. shared_prefs/mfca_prefs.xml
@@ -130,6 +135,8 @@ internal class DebugApiBackupHandlers(
                 NanoHTTPD.Response.Status.INTERNAL_ERROR,
                 "导出备份失败: ${e.message}",
             )
+        } finally {
+            backupLock.unlock()
         }
 
         LogManager.logInfo(
@@ -183,6 +190,12 @@ internal class DebugApiBackupHandlers(
             ).apply { addHeader("Connection", "close") }
         }
 
+        if (!backupLock.tryLock()) {
+            return errorResponse(
+                NanoHTTPD.Response.Status.CONFLICT,
+                "已有备份导出/恢复任务正在执行，请稍后重试",
+            ).apply { addHeader("Connection", "close") }
+        }
         val tempZip = File(context.cacheDir, "debug_import_${System.nanoTime()}.zip")
         val dataDir = appDataDir()
         var restoredCount = 0
@@ -230,7 +243,10 @@ internal class DebugApiBackupHandlers(
                 throw IllegalArgumentException("备份包中没有可恢复的文件")
             }
 
-            // 3. 若包含数据库，先清理旧 WAL/SHM/JOURNAL 避免新旧状态错配
+            // 3. 覆盖数据库或配置前先停止前台转发服务，避免活写 SQLite/SharedPreferences 引发损坏或反覆写
+            if (hasDatabaseEntries || validEntries.any { it.startsWith("shared_prefs/") }) {
+                runCatching { info.loveyu.mfca.service.ForwardService.serviceInstance?.stopAll(preserveM2mRuntime = false) }
+            }
             if (hasDatabaseEntries) {
                 val dbDir = File(dataDir, "databases")
                 if (dbDir.isDirectory) {
@@ -306,6 +322,7 @@ internal class DebugApiBackupHandlers(
             )
         } finally {
             runCatching { tempZip.delete() }
+            backupLock.unlock()
         }
 
         LogManager.logInfo(
@@ -322,6 +339,18 @@ internal class DebugApiBackupHandlers(
             }
         val result = ApiResult.ok(data)
         return NanoHTTPD.newFixedLengthResponse(result.status, MIME_JSON, result.body.toString())
+    }
+
+    private fun checkpointAppDatabases() {
+        listOf(
+            { info.loveyu.mfca.notification.CapturedNotificationDbHelper.getInstance(context).writableDatabase },
+            { info.loveyu.mfca.notification.NotifyHistoryDbHelper.getInstance(context).writableDatabase },
+            { info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper.getInstance(context).writableDatabase },
+        ).forEach { openDb ->
+            runCatching {
+                openDb().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            }
+        }
     }
 
     private fun addFileToZip(zos: ZipOutputStream, file: File, entryName: String) {

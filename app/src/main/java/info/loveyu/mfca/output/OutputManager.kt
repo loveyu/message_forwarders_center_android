@@ -44,6 +44,7 @@ object OutputManager {
     @Volatile
     private var outputs: Map<String, Output> = emptyMap()
     private var contextRef: WeakReference<Context>? = null
+    @Volatile
     private var outputPluginEngine: PluginEngine? = null
 
     @Volatile

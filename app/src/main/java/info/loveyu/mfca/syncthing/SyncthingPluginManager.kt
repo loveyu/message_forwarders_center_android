@@ -86,6 +86,7 @@ internal object SyncthingPluginManager {
     fun syncFromAppConfig(context: Context, appConfig: AppConfig?) {
         val appCtx = context.applicationContext
         synchronized(lock) {
+            hostShuttingDown = false
             currentConfig = appConfig?.syncthing ?: SyncthingConfig()
             configuredCoreUrl = appConfig?.plugin?.syncthingCore?.trim().orEmpty()
             configuredDownloadProxy = appConfig?.plugin?.downloadProxy?.trim().orEmpty()
@@ -110,9 +111,12 @@ internal object SyncthingPluginManager {
         }
     }
 
+    @Volatile private var hostShuttingDown: Boolean = false
+
     /** ForwardService 统一 Ticker 周期调用：检测条件与动态代理变化并自动启停/对齐 `:syncthing`。 */
     fun onTick(context: Context) {
         synchronized(lock) {
+            if (hostShuttingDown) return
             evaluateAndSyncLocked(context.applicationContext, autoDownloadIfConfigured = false, immediateProxyChange = false)
         }
     }
@@ -122,6 +126,7 @@ internal object SyncthingPluginManager {
         runCatching {
             val appCtx = context.applicationContext
             synchronized(lock) {
+                hostShuttingDown = false
                 policy.resetAllLocked()
                 if (updateModeToManual) {
                     policy.setControlMode(appCtx, SyncthingControlMode.FORCE_START)
@@ -226,6 +231,7 @@ internal object SyncthingPluginManager {
 
     /** ForwardService 主动停服时经串行生命周期队列联动停止 `:syncthing` 并解绑，防止孤儿进程与竞态。 */
     fun stopOnHostServiceShutdown(context: Context) {
+        hostShuttingDown = true
         val appCtx = context.applicationContext
         lifecycleExecutor.execute {
             synchronized(lock) {
@@ -360,9 +366,10 @@ internal object SyncthingPluginManager {
                 if (decision.justEntered) {
                     val reason = condResult.reason ?: "条件不满足"
                     LogManager.logInfo(TAG, "Syncthing 条件暂不满足（$reason），将在 ${CONDITION_STOP_DELAY_MS / 1000}s 后停止并退出进程")
-                    policy.scheduleDebouncedSyncLocked(CONDITION_STOP_DELAY_MS + 200L) {
-                        evaluateAndSyncLocked(context, autoDownloadIfConfigured = false, immediateProxyChange = false)
-                    }
+                }
+                val remainingMs = (CONDITION_STOP_DELAY_MS - decision.elapsedMs).coerceAtLeast(200L) + 200L
+                policy.scheduleDebouncedSyncLocked(remainingMs) {
+                    evaluateAndSyncLocked(context, autoDownloadIfConfigured = false, immediateProxyChange = false)
                 }
                 return
             }

@@ -70,22 +70,18 @@ internal class LiveMessageTraceSession(
     }
 
     fun completeRule(ruleIndex: Int, trace: RuleExecutionTrace) {
-        val toPersist: RuleTraceRecord?
         synchronized(lock) {
             val patched = applyPendingAsyncOverridesLocked(ruleIndex, trace)
             if (ruleIndex in ruleTraces.indices) {
                 ruleTraces[ruleIndex] = patched
             }
             remainingRules = (remainingRules - 1).coerceAtLeast(0)
-            toPersist =
-                if (remainingRules == 0 && !persistedSubmitted) {
-                    persistedSubmitted = true
-                    buildRecordLocked()
-                } else {
-                    null
-                }
+            if (remainingRules == 0 && !persistedSubmitted) {
+                persistedSubmitted = true
+                // onPersist 仅向单线程写库队列非阻塞入队，放锁内保证 INSERT 严格先于后续异步回调 UPDATE
+                onPersist(buildRecordLocked())
+            }
         }
-        toPersist?.let(onPersist)
     }
 
     /** 直发异步发送回调回来后更新对应 OutputTrace 的最终状态，若已落库则提交 SQLite 更新。 */
@@ -100,7 +96,6 @@ internal class LiveMessageTraceSession(
     ) {
         val status = if (success) "sent" else "send_failed"
         val reason = if (success) null else "output send callback returned false"
-        var updatePayload: RuleTraceRecord? = null
 
         synchronized(lock) {
             events.add(
@@ -124,12 +119,10 @@ internal class LiveMessageTraceSession(
                 patchOutputInRule(existingRule, stepIndex, outputIndex, status, reason, sendElapsedMs)
             ruleTraces[ruleIndex] = updatedRule
             if (persistedSubmitted) {
-                updatePayload = buildRecordLocked()
+                // 在锁内按快照生成顺序入队 UPDATE，防止多路异步回调乱序覆写
+                val rec = buildRecordLocked()
+                onUpdate(rec.traceId, rec.status, rec.summary, rec.detailJson ?: "{}", rec.elapsedMs)
             }
-        }
-
-        updatePayload?.let { rec ->
-            onUpdate(rec.traceId, rec.status, rec.summary, rec.detailJson ?: "{}", rec.elapsedMs)
         }
     }
 

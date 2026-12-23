@@ -36,6 +36,8 @@ internal object PluginConfigStore {
         return runCatching { f.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+    private val configLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     fun refreshPluginConfig(
         context: Context,
         pluginName: String,
@@ -82,23 +84,31 @@ internal object PluginConfigStore {
 
             val normalizedJson = normalizeConfigToJson(rawText)
 
-            val dest = getConfigPath(context, pluginName)
-            dest.parentFile?.mkdirs()
-            val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
-            try {
-                staged.writeText(normalizedJson, Charsets.UTF_8)
-                if (!staged.renameTo(dest)) {
-                    staged.copyTo(dest, overwrite = true)
-                    staged.delete()
-                }
-            } catch (e: Exception) {
-                runCatching { staged.delete() }
-                throw e
+            val lock = configLocks.computeIfAbsent(pluginName) { Any() }
+            synchronized(lock) {
+                val dest = getConfigPath(context, pluginName)
+                dest.parentFile?.mkdirs()
+                writeTextAtomically(dest, normalizedJson)
+                writeTextAtomically(configSourceMarkerFile(context, pluginName), trimmedUrl)
             }
-            configSourceMarkerFile(context, pluginName).writeText(trimmedUrl, Charsets.UTF_8)
             LogManager.logInfo(TAG, "Refreshed plugin config '$pluginName' from $redactedUrl (${normalizedJson.length} chars)")
             normalizedJson
         }
+
+    private fun writeTextAtomically(dest: File, content: String) {
+        dest.parentFile?.mkdirs()
+        val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+        try {
+            staged.writeText(content, Charsets.UTF_8)
+            if (!staged.renameTo(dest)) {
+                staged.copyTo(dest, overwrite = true)
+                staged.delete()
+            }
+        } catch (e: Exception) {
+            runCatching { staged.delete() }
+            throw e
+        }
+    }
 
     fun normalizeConfigToJson(rawText: String): String {
         val trimmed = rawText.trim()

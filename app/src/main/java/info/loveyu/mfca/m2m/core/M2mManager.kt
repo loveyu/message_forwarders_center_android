@@ -162,44 +162,39 @@ object M2mManager : M2mRuntimeApiFacade() {
     }
 
     fun setEnabled(enabled: Boolean) {
-        val prev = stateFlow.value.isEnabled
-        store?.setGlobalEnabled(enabled)
-        LogManager.logInfo("VPN", "m2m ${if (enabled) "enabled" else "disabled"} (was: $prev)")
-        rebuildState(
-            runtimeStatus = if (enabled) M2mRuntimeStatus.idle else M2mRuntimeStatus.disabled,
-            statusMessage = if (enabled) "m2m 已启用，等待启动核心" else "m2m is disabled",
-            runningCandidateName = if (enabled) stateFlow.value.runningCandidateName else null,
-        )
+        synchronized(stateLock) {
+            val prev = stateFlow.value.isEnabled
+            store?.setGlobalEnabled(enabled)
+            LogManager.logInfo("VPN", "m2m ${if (enabled) "enabled" else "disabled"} (was: $prev)")
+            rebuildState(
+                runtimeStatus = if (enabled) M2mRuntimeStatus.idle else M2mRuntimeStatus.disabled,
+                statusMessage = if (enabled) "m2m 已启用，等待启动核心" else "m2m is disabled",
+                runningCandidateName = if (enabled) KEEP_RUNNING_CANDIDATE else null,
+            )
+        }
     }
 
     fun selectCandidate(name: String) {
-        selectManualCandidate(name).onFailure { error ->
-            LogManager.logWarn("VPN", "Candidate manual selection rejected: ${error.message}")
-        }
+        selectManualCandidate(name).onFailure { LogManager.logWarn("VPN", "Candidate manual selection rejected: ${it.message}") }
     }
 
     /** 在当前网络环境下临时手动选中指定候选（仅允许 enabled && 网络命中 && 已缓存）。 */
     fun selectManualCandidate(name: String): Result<Unit> =
-        switchCoordinator.selectManualCandidate(appContext, store, configs, stateFlow.value, name).onSuccess {
-            rebuildState()
+        synchronized(stateLock) {
+            switchCoordinator.selectManualCandidate(appContext, store, configs, stateFlow.value, name).onSuccess { rebuildState() }
         }
 
     /** 恢复自动规则切换模式，清除当前网络的手动临时选择。 */
-    fun switchToAutoMode() {
+    fun switchToAutoMode() = synchronized(stateLock) {
         switchCoordinator.switchToAutoMode(appContext, store)
         rebuildState()
     }
 
-    private fun clearPendingSwitch() {
-        switchCoordinator.clearPending()
-    }
+    private fun clearPendingSwitch() = switchCoordinator.clearPending()
 
     /** 评估自动切换防抖窗口（5 秒），返回 0L 表示可立即执行，否则返回剩余等待毫秒数。 */
     fun checkSwitchDebounceRemainingMs(targetCandidateName: String?, nowMs: Long = System.currentTimeMillis()): Long {
-        val (remaining, shouldRebuild) =
-            synchronized(stateLock) {
-                switchCoordinator.checkDebounceLocked(stateFlow.value, targetCandidateName, nowMs)
-            }
+        val (remaining, shouldRebuild) = synchronized(stateLock) { switchCoordinator.checkDebounceLocked(stateFlow.value, targetCandidateName, nowMs) }
         if (shouldRebuild) rebuildState()
         return remaining
     }
@@ -447,19 +442,22 @@ object M2mManager : M2mRuntimeApiFacade() {
             rebuildState(
                 runtimeStatus = status,
                 statusMessage = message,
-                runningCandidateName = stateFlow.value.runningCandidateName,
             )
         }
     }
 
+    private const val KEEP_RUNNING_CANDIDATE = "\u0000KEEP"
+
     private fun rebuildState(
         runtimeStatus: M2mRuntimeStatus? = null,
         statusMessage: String? = null,
-        runningCandidateName: String? = stateFlow.value.runningCandidateName,
+        runningCandidateName: String? = KEEP_RUNNING_CANDIDATE,
     ) {
         synchronized(stateLock) {
             val context = appContext ?: return
             val stateStore = store ?: return
+            val effectiveRunningCandidate =
+                if (runningCandidateName === KEEP_RUNNING_CANDIDATE) stateFlow.value.runningCandidateName else runningCandidateName
             val built =
                 M2mStateBuilder.build(
                     context = context,
@@ -471,7 +469,7 @@ object M2mManager : M2mRuntimeApiFacade() {
                     current = stateFlow.value,
                     runtimeStatus = runtimeStatus,
                     statusMessage = statusMessage,
-                    runningCandidateName = runningCandidateName,
+                    runningCandidateName = effectiveRunningCandidate,
                     pendingSwitchCandidateName = switchCoordinator.pendingTargetKey,
                     pendingRestartReason = pendingRestartReason,
                     activeVpnInternalPort = getActiveVpnInternalPort(),

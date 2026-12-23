@@ -164,23 +164,61 @@ private fun TerminalScreen(onBack: () -> Unit) {
         } else {
             controller.clearTerminal()
             TerminalSessionManager.resize(sid, lastRows, lastCols)
-            val replay = TerminalSessionManager.readOutput(sid, cursor = 0L, waitMs = 0L).getOrNull()
-            if (replay != null && replay.data.isNotEmpty()) {
-                controller.writeOutput(replay.data)
-            }
+            val streamLock = Any()
+            var disposed = false
+            var replayDone = false
+            var replayEndOffset = 0L
+            val buffered = ArrayDeque<Pair<Long, ByteArray>>()
             val listener =
                 object : TerminalSessionListener {
                     override fun onOutput(sessionId: String, data: ByteArray, nextOffset: Long) {
+                        if (sessionId != sid) return
+                        synchronized(streamLock) {
+                            if (disposed) return
+                            if (!replayDone) {
+                                buffered.addLast(nextOffset to data)
+                                return
+                            }
+                            if (nextOffset <= replayEndOffset) return
+                            replayEndOffset = nextOffset
+                        }
                         controller.writeOutput(data)
                     }
 
                     override fun onStateChanged(session: TerminalSessionInfo) {
+                        if (session.id != sid) return
                         scope.launch(Dispatchers.Main) { refreshSessions(selectId = sid) }
                     }
                 }
+            // 先注册监听再读取历史回放，消除回放与注册间隙丢输出及切会话串屏
             TerminalSessionManager.addListener(sid, listener)
+            val replay = TerminalSessionManager.readOutput(sid, cursor = 0L, waitMs = 0L).getOrNull()
+            val toWrite = mutableListOf<ByteArray>()
+            synchronized(streamLock) {
+                if (!disposed) {
+                    if (replay != null) {
+                        if (replay.data.isNotEmpty()) toWrite.add(replay.data)
+                        replayEndOffset = replay.nextOffset
+                    }
+                    while (buffered.isNotEmpty()) {
+                        val (off, bytes) = buffered.removeFirst()
+                        if (off > replayEndOffset) {
+                            toWrite.add(bytes)
+                            replayEndOffset = off
+                        }
+                    }
+                    replayDone = true
+                }
+            }
+            toWrite.forEach { controller.writeOutput(it) }
             controller.focusTerminal()
-            onDispose { TerminalSessionManager.removeListener(sid, listener) }
+            onDispose {
+                synchronized(streamLock) {
+                    disposed = true
+                    buffered.clear()
+                }
+                TerminalSessionManager.removeListener(sid, listener)
+            }
         }
     }
 
@@ -302,6 +340,7 @@ private fun TerminalScreen(onBack: () -> Unit) {
             running = singleExecRunning,
             result = singleExecResult,
             onExecute = { rt, cmd ->
+                if (singleExecRunning) return@SingleExecDialog
                 singleExecRunning = true
                 scope.launch {
                     val res =

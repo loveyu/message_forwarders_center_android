@@ -27,7 +27,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     override val id: String = config.id
 
     private val clientLock = Any()
-    private val connectingFlag = AtomicBoolean(false)
+    private val connectingEpoch = AtomicLong(0L)
     private val connectEpoch = AtomicLong(0L)
 
     @Volatile private var client: MqttAsyncClient? = null
@@ -78,10 +78,10 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     @WorkerThread
     override fun connect(): Boolean {
         if (connected) return true
-        if (!connectingFlag.compareAndSet(false, true)) return false
-
         val myEpoch: Long
-        try {
+        synchronized(clientLock) {
+            if (connected) return true
+            if (connectingEpoch.get() != 0L) return false
             // Backoff: too many consecutive failures
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                 LogManager.logWarn("MQTT", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
@@ -99,11 +99,15 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             }
             lastConnectAttempt = now
             myEpoch = connectEpoch.incrementAndGet()
+            connectingEpoch.set(myEpoch)
+        }
 
+        var createdClient: MqttAsyncClient? = null
+        try {
             val broker = config.dsn ?: return false
 
             // 重连前显式关闭旧 Paho 客户端，防止每次重连泄漏 ScheduledExecutorService 线程池
-            cleanupClient(expectedEpoch = null)
+            cleanupClient(expectedEpoch = myEpoch)
 
             // Parse DSN first to extract params
             val (rawBroker, params) = parseMqttBrokerUrl(broker)
@@ -143,6 +147,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                     tickPingSender,
                     timer,
                 )
+            createdClient = localClient
 
             val options = MqttConnectOptions().apply {
                 isCleanSession = params["cleanSession"]?.toBoolean() ?: true
@@ -226,8 +231,17 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 return false
             }
 
-            if (localClient.isConnected) {
-                connected = true
+            // 在锁内二次核对代次与客户端归属，防止 disconnect() 抢占后出现 connected=true 且 client=null 的假在线态
+            val committed = synchronized(clientLock) {
+                if (connectEpoch.get() == myEpoch && client === localClient && localClient.isConnected) {
+                    connected = true
+                    true
+                } else {
+                    false
+                }
+            }
+
+            if (committed) {
                 LinkManager.notifyLinkStateChanged(id, connected = true)
                 val shouldNotify = hadMaxFailure && consecutiveFailures > 0
                 consecutiveFailures = 0
@@ -258,6 +272,10 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 }
                 return true
             } else {
+                if (connectEpoch.get() != myEpoch) {
+                    closeClientQuietly(localClient)
+                    return false
+                }
                 consecutiveFailures++
                 if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) hadMaxFailure = true
                 LogManager.logWarn("MQTT", "Connection failed for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${result?.exception?.message}")
@@ -268,6 +286,11 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 return false
             }
         } catch (e: Exception) {
+            // 若已被并发 disconnect()/新 connect() 抢占，绝不累加失败计数或误杀新客户端
+            if (connectEpoch.get() != myEpoch) {
+                createdClient?.let { closeClientQuietly(it) }
+                return false
+            }
             consecutiveFailures++
             if (consecutiveFailures == MAX_CONSECUTIVE_FAILURES) hadMaxFailure = true
             val detail =
@@ -282,17 +305,16 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 maxFailureCallback?.invoke()
             }
             errorListener?.invoke(e)
-            cleanupClient(expectedEpoch = null)
+            cleanupClient(expectedEpoch = myEpoch)
             return false
         } finally {
-            connectingFlag.set(false)
+            connectingEpoch.compareAndSet(myEpoch, 0L)
         }
     }
 
     @WorkerThread
     override fun disconnect() {
         connectEpoch.incrementAndGet()
-        connectingFlag.set(false)
         consecutiveFailures = 0
         cleanupClient(expectedEpoch = null)
         LinkManager.notifyLinkStateChanged(id, connected = false)
@@ -365,7 +387,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     }
 
     override fun isConnected(): Boolean = connected
-    override fun isConnecting(): Boolean = connectingFlag.get()
+    override fun isConnecting(): Boolean = connectingEpoch.get() != 0L && !connected
 
     /**
      * Reset failure count so the next health check cycle can retry.

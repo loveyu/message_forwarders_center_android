@@ -7,10 +7,12 @@ import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.input.InputManager
+import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -36,6 +38,7 @@ object LinkManager {
     // Whether initialization is complete (links ready for connection)
     @Volatile
     private var initialized = false
+    private val generation = AtomicLong(0L)
 
     // Notification state for link errors
     private val notifiedErrorLinks = mutableSetOf<String>()
@@ -101,6 +104,7 @@ object LinkManager {
         }
         configs = newConfigs
         links = newLinks
+        generation.incrementAndGet()
 
         // Start network monitoring (updateNetworkType won't trigger connections until initialized=true)
         startNetworkMonitoring()
@@ -166,11 +170,16 @@ object LinkManager {
 
     private fun checkAllLinkConditions() {
         val ctx = applicationContext ?: return
+        if (!initialized || !ForwardService.isRunning) return
         if (!networkMonitor.isNetworkAvailable) return
 
+        val gen = generation.get()
         val currentLinks = links
         val currentConfigs = configs
         currentLinks.values.forEach { link ->
+            if (generation.get() != gen || !initialized || !ForwardService.isRunning || links[link.id] !== link) {
+                return
+            }
             val config = currentConfigs[link.id] ?: return@forEach
 
             // Check network conditions (when/deny)
@@ -191,6 +200,9 @@ object LinkManager {
 
             // Try to reconnect if disconnected
             if (!link.isConnected()) {
+                if (generation.get() != gen || !initialized || !ForwardService.isRunning || links[link.id] !== link) {
+                    return
+                }
                 try {
                     val attempted = link.connect()
                     if (attempted) {
@@ -322,6 +334,7 @@ object LinkManager {
 
     fun clear() {
         initialized = false
+        generation.incrementAndGet()
         unregisterNetworkCallback()
         val oldLinks = links
         links = emptyMap()
@@ -392,7 +405,7 @@ object LinkManager {
         networkMonitor.isNetworkAvailable = (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetwork != null
         updateNetworkType()
 
-        if (!initialized) return
+        if (!initialized || !ForwardService.isRunning) return
 
         if (!networkMonitor.isNetworkAvailable) {
             disconnectAll()

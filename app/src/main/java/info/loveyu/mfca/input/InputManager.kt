@@ -38,6 +38,7 @@ object InputManager {
 
     @Volatile
     private var entries: List<InputEntry> = emptyList()
+    private val generation = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     private var linkInputConfigs: List<LinkInputConfig> = emptyList()
@@ -201,6 +202,7 @@ object InputManager {
         notificationInputConfigs = newNotificationInputConfigs
         actionInputConfigs = config.inputs.action.toList()
         entries = newEntries.toList()
+        generation.incrementAndGet()
         LogManager.logDebug("INPUT", "InputManager initialized: ${newEntries.size} inputs registered")
     }
 
@@ -218,9 +220,15 @@ object InputManager {
      */
     fun checkAllInputConditions() {
         val ctx = applicationContext ?: return
+        if (!info.loveyu.mfca.service.ForwardService.isRunning) return
         if (!LinkManager.isNetworkAvailable()) return
 
-        entries.forEach { entry ->
+        val gen = generation.get()
+        val snapshot = entries
+        snapshot.forEach { entry ->
+            if (generation.get() != gen || !info.loveyu.mfca.service.ForwardService.isRunning || entries !== snapshot) {
+                return
+            }
             val input = entry.input
             val config = entry.config
 
@@ -243,6 +251,7 @@ object InputManager {
                             input.stop()
                         }
                     } else if (!input.isRunning() && !input.hasFatalError()) {
+                        if (generation.get() != gen || !info.loveyu.mfca.service.ForwardService.isRunning) return
                         LogManager.logDebug("INPUT", "Restarting shared HTTP server: ${config.name}")
                         try {
                             input.start()
@@ -291,6 +300,7 @@ object InputManager {
                 if (input.hasFatalError()) {
                     return@forEach
                 }
+                if (generation.get() != gen || !info.loveyu.mfca.service.ForwardService.isRunning) return
                 LogManager.logDebug("INPUT", "Restarting ${config.name} (link: ${config.linkId})...")
                 try {
                     input.start()
@@ -383,6 +393,7 @@ object InputManager {
     }
 
     fun clear() {
+        generation.incrementAndGet()
         val oldEntries = entries
         entries = emptyList()
         linkInputConfigs = emptyList()

@@ -224,15 +224,16 @@ object HttpDownloader {
     // ── Internal ───────────────────────────────────────────────────
 
     private fun registerCall(tag: String, call: Call) {
-        activeCalls.computeIfAbsent(tag) { CopyOnWriteArraySet() }.add(call)
+        activeCalls.compute(tag) { _, existing ->
+            (existing ?: CopyOnWriteArraySet()).apply { add(call) }
+        }
     }
 
     private fun unregisterCall(tag: String, call: Call) {
-        activeCalls[tag]?.let { set ->
-            set.remove(call)
-            if (set.isEmpty()) {
-                activeCalls.remove(tag, set)
-            }
+        activeCalls.compute(tag) { _, existing ->
+            if (existing == null) return@compute null
+            existing.remove(call)
+            if (existing.isEmpty()) null else existing
         }
     }
 

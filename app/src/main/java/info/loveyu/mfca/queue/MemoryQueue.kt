@@ -36,9 +36,11 @@ class MemoryQueue(
             compareByDescending<QueueItem> { it.priority }.thenBy { it.enqueuedAt },
         )
 
+    private val lifecycleLock = Any()
     private val counter = AtomicInteger(0)
     private val started = AtomicBoolean(false)
-    private var consumer: QueueConsumer? = null
+    @Volatile private var stopped = false
+    @Volatile private var consumer: QueueConsumer? = null
     @Volatile private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val workers = mutableListOf<Job>()
     @Volatile private var wakeSignal = Channel<Unit>(Channel.CONFLATED)
@@ -71,7 +73,7 @@ class MemoryQueue(
                     OverflowStrategy.block -> {
                         // 在队列满时限时等待消费者释放槽位，防止无界膨胀导致 OOM
                         val deadline = System.currentTimeMillis() + BLOCK_ENQUEUE_TIMEOUT_MS
-                        while (counter.get() >= cap) {
+                        while (counter.get() >= cap && !stopped) {
                             val remain = deadline - System.currentTimeMillis()
                             if (remain <= 0L) {
                                 LogManager.logWarn("QUEUE", "Memory queue $name block enqueue timed out, dropping item")
@@ -84,6 +86,7 @@ class MemoryQueue(
                                 return false
                             }
                         }
+                        if (stopped) return false
                         queue.offer(item)
                         counter.incrementAndGet()
                     }
@@ -140,30 +143,35 @@ class MemoryQueue(
     }
 
     override fun start() {
-        if (!started.compareAndSet(false, true)) return
-        scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        wakeSignal = Channel(Channel.CONFLATED)
-        val workerCount = config.workers.coerceAtLeast(1)
-        repeat(workerCount) { workerId ->
-            val worker =
-                scope.launch {
-                    while (isActive) {
-                        val item = dequeue()
-                        if (item != null) {
-                            processItem(workerId, item)
-                        } else {
-                            try {
-                                wakeSignal.receive()
-                            } catch (_: CancellationException) {
-                                break
-                            } catch (_: Exception) {
+        synchronized(lifecycleLock) {
+            if (!started.compareAndSet(false, true)) return
+            stopped = false
+            val activeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            val activeSignal = Channel<Unit>(Channel.CONFLATED)
+            scope = activeScope
+            wakeSignal = activeSignal
+            val workerCount = config.workers.coerceAtLeast(1)
+            repeat(workerCount) { workerId ->
+                val worker =
+                    activeScope.launch {
+                        while (isActive) {
+                            val item = dequeue()
+                            if (item != null) {
+                                processItem(workerId, item)
+                            } else {
+                                try {
+                                    activeSignal.receive()
+                                } catch (_: CancellationException) {
+                                    break
+                                } catch (_: Exception) {
+                                }
                             }
                         }
                     }
-                }
-            workers.add(worker)
+                workers.add(worker)
+            }
+            LogManager.logDebug("QUEUE", "Memory queue $name started with $workerCount workers")
         }
-        LogManager.logDebug("QUEUE", "Memory queue $name started with $workerCount workers")
     }
 
     private suspend fun processItem(workerId: Int, item: QueueItem) {
@@ -250,15 +258,18 @@ class MemoryQueue(
     }
 
     override fun stop() {
-        started.set(false)
-        val remaining = counter.get()
-        if (remaining > 0) {
-            LogManager.logWarn("QUEUE", "Memory queue $name stopping with $remaining unprocessed items")
+        synchronized(lifecycleLock) {
+            stopped = true
+            started.set(false)
+            val remaining = counter.get()
+            if (remaining > 0) {
+                LogManager.logWarn("QUEUE", "Memory queue $name stopping with $remaining unprocessed items")
+            }
+            workers.forEach { it.cancel() }
+            workers.clear()
+            scope.cancel()
+            wakeSignal.close()
         }
-        workers.forEach { it.cancel() }
-        workers.clear()
-        scope.cancel()
-        wakeSignal.close()
         synchronized(queueLock) { queueLock.notifyAll() }
         LogManager.logDebug("QUEUE", "Memory queue $name stopped")
     }

@@ -185,12 +185,14 @@ internal class DebugApiFileHandlers(
             } catch (_: FileNotFoundException) {
                 return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND, "文件不存在")
             }
+        // 使用已打开 FD 的真实长度，避免并发上传 renameTo 后 Content-Length 与实际流长度错配
+        val openedSize = runCatching { inputStream.channel.size() }.getOrElse { file.length() }
         val response =
             NanoHTTPD.newFixedLengthResponse(
                 NanoHTTPD.Response.Status.OK,
                 mime,
                 inputStream,
-                file.length(),
+                openedSize,
             )
         response.addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
         return response

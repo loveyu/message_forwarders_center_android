@@ -30,6 +30,7 @@ class NotificationInput(
     override val inputName: String = config.name
     override val inputType: InputType = InputType.notification
 
+    private val lifecycleLock = Any()
     @Volatile
     private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
@@ -39,22 +40,26 @@ class NotificationInput(
         { event, isSelf, _ -> handleCapturedEvent(event, isSelf) }
 
     override fun start() {
-        if (running) return
-        running = true
-        NotificationCaptureService.addListener(captureCallback)
-        if (!NotificationCaptureService.isNotificationAccessEnabled(context)) {
-            LogManager.logWarn("NOTI_INPUT", "[$inputName] 系统通知监听权限未授予")
-        } else {
-            NotificationCaptureService.requestRebindIfNeeded(context)
-            LogManager.logDebug("NOTI_INPUT", "[$inputName] NotificationInput started")
+        synchronized(lifecycleLock) {
+            if (running) return
+            running = true
+            NotificationCaptureService.addListener(captureCallback)
+            if (!NotificationCaptureService.isNotificationAccessEnabled(context)) {
+                LogManager.logWarn("NOTI_INPUT", "[$inputName] 系统通知监听权限未授予")
+            } else {
+                NotificationCaptureService.requestRebindIfNeeded(context)
+                LogManager.logDebug("NOTI_INPUT", "[$inputName] NotificationInput started")
+            }
         }
     }
 
     override fun stop() {
-        if (!running) return
-        running = false
-        NotificationCaptureService.removeListener(captureCallback)
-        LogManager.logDebug("NOTI_INPUT", "[$inputName] NotificationInput stopped")
+        synchronized(lifecycleLock) {
+            if (!running) return
+            running = false
+            NotificationCaptureService.removeListener(captureCallback)
+            LogManager.logDebug("NOTI_INPUT", "[$inputName] NotificationInput stopped")
+        }
     }
 
     override fun isRunning(): Boolean = running

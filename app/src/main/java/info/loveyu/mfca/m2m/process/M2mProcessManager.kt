@@ -33,6 +33,9 @@ object M2mProcessManager {
     @Volatile private var runningCore: RunningCore? = null
     @Volatile private var lastLogFiles: Pair<File, File>? = null
     private val lifecycleLock = Any()
+    // 串行化全局 libm2m_plugin.so 的启动与失败回滚，避免旧实例 catch { core.stop() } 误杀新实例核心
+    private val coreStartLock = Any()
+    private val startingFlag = java.util.concurrent.atomic.AtomicBoolean(false)
     private val generationCounter = AtomicLong(0L)
     @Volatile
     internal var closeAllConnectionsHook: (Int, String) -> Result<Unit> = { port, secret ->
@@ -41,6 +44,7 @@ object M2mProcessManager {
 
     fun getLastLogFiles(): Pair<File, File>? = lastLogFiles
     fun isRunning(): Boolean = current() != null
+    fun isStarting(): Boolean = startingFlag.get()
 
     /**
      * 通过 JNI 直接读取当前运行核心的原子流量计数 `[upRate, downRate, upTotal, downTotal]`。
@@ -70,109 +74,116 @@ object M2mProcessManager {
         onUnexpectedExit: (exitCode: Int, tail: String) -> Unit,
     ): Result<RunningCore> {
         return runCatching {
-            val startGen =
-                generation ?: synchronized(lifecycleLock) {
-                    stopLocked(expectedGeneration = null)
-                    generationCounter.incrementAndGet()
-                }
-            if (generationCounter.get() != startGen) {
-                throw IllegalStateException("m2m startup cancelled by concurrent stop")
-            }
-
-            val workDir = File(context.filesDir, "vpn/runtime/${sanitize(artifacts.candidate.name)}").apply {
-                mkdirs()
-            }
-            // Copy cached geo data files to the working directory so the mihomo core
-            // can find them at the relative paths specified in the source config.
-            copyGeoFiles(context, workDir)
-            val logDir = File(context.cacheDir, "vpn/${sanitize(artifacts.candidate.name)}").apply {
-                mkdirs()
-            }
-            val stdoutLog = File(logDir, "m2m.stdout.log").apply { writeText("") }
-            val stderrLog = File(logDir, "m2m.stderr.log").apply { writeText("") }
-            lastLogFiles = Pair(stdoutLog, stderrLog)
-            LogManager.logInfo(
-                "VPN",
-                "Starting m2m plugin for ${artifacts.candidate.name}: plugin=${artifacts.coreFilePath}, profile=${artifacts.profileFilePath}, workDir=${workDir.absolutePath}",
-            )
-
-            val core = M2mPluginCore()
-            core.load(artifacts.coreFilePath)
-            // 若在准备与加载阶段已被并发 stop() 打断，直接中止不拉起孤儿核心
-            if (generationCounter.get() != startGen) {
-                throw IllegalStateException("m2m startup cancelled by concurrent stop")
-            }
-            val ret = core.start(buildArgs(workDir = workDir, profileFile = File(artifacts.profileFilePath)), stdoutLog.absolutePath)
-            if (ret != 0) {
-                throw IllegalStateException("m2m plugin start failed (code $ret): ${readFailureOutput(stdoutLog, stderrLog)}")
-            }
-            val readyPorts =
+            synchronized(coreStartLock) {
+                startingFlag.set(true)
                 try {
-                    // Enable socket protector AFTER start so the hook survives nativeStart() reinitialization
-                    if (M2mPluginCore.socketProtector != null) {
-                        core.setSocketProtector(true)
-                    }
-                    Thread.sleep(300)
-                    if (!core.isRunning()) {
-                        throw IllegalStateException("m2m exited immediately: ${readFailureOutput(stdoutLog, stderrLog)}")
-                    }
-                    waitForPortsReady(
-                        core = core,
-                        vpnInternalPort = artifacts.localProxyPort,
-                        externalProxyPorts = artifacts.externalProxyPorts,
-                        apiPort = artifacts.apiPort,
-                        startGen = startGen,
-                        stdoutLog = stdoutLog,
-                        stderrLog = stderrLog,
-                    )
-                } catch (t: Throwable) {
-                    // 启动后等待就绪失败（含 LinkageError）时务必停止已启动的 native core，防止端口被永久占用
-                    runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
-                    runCatching { core.stop() }
-                    throw t
-                }
-
-            val running =
-                synchronized(lifecycleLock) {
+                    val startGen =
+                        generation ?: synchronized(lifecycleLock) {
+                            stopLocked(expectedGeneration = null)
+                            generationCounter.incrementAndGet()
+                        }
                     if (generationCounter.get() != startGen) {
-                        runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
-                        runCatching { core.stop() }
                         throw IllegalStateException("m2m startup cancelled by concurrent stop")
                     }
-                    RunningCore(
-                        candidateName = artifacts.candidate.name,
-                        core = core,
-                        generation = startGen,
-                        apiPort = artifacts.apiPort,
-                        apiSecret = artifacts.apiSecret,
-                        vpnInternalPort = artifacts.localProxyPort,
-                        activeExternalProxyPorts = readyPorts.activeExternalPorts,
-                        portConflictDiagnosis = readyPorts.conflictDiagnosis,
-                        workingDirectory = workDir,
-                        stdoutLogFile = stdoutLog,
-                        stderrLogFile = stderrLog,
-                    ).also { runningCore = it }
-                }
 
-            Thread {
-                while (!running.stopping && core.isRunning()) {
-                    Thread.sleep(1000)
-                }
-                if (!running.stopping) {
-                    val tail = readFailureOutput(stdoutLog, stderrLog)
-                    synchronized(lifecycleLock) {
-                        if (runningCore === running) {
-                            runningCore = null
-                        }
+                    val workDir = File(context.filesDir, "vpn/runtime/${sanitize(artifacts.candidate.name)}").apply {
+                        mkdirs()
                     }
-                    onUnexpectedExit(-1, tail)
+                    // Copy cached geo data files to the working directory so the mihomo core
+                    // can find them at the relative paths specified in the source config.
+                    copyGeoFiles(context, workDir)
+                    val logDir = File(context.cacheDir, "vpn/${sanitize(artifacts.candidate.name)}").apply {
+                        mkdirs()
+                    }
+                    val stdoutLog = File(logDir, "m2m.stdout.log").apply { writeText("") }
+                    val stderrLog = File(logDir, "m2m.stderr.log").apply { writeText("") }
+                    lastLogFiles = Pair(stdoutLog, stderrLog)
+                    LogManager.logInfo(
+                        "VPN",
+                        "Starting m2m plugin for ${artifacts.candidate.name}: plugin=${artifacts.coreFilePath}, profile=${artifacts.profileFilePath}, workDir=${workDir.absolutePath}",
+                    )
+
+                    val core = M2mPluginCore()
+                    core.load(artifacts.coreFilePath)
+                    // 若在准备与加载阶段已被并发 stop() 打断，直接中止不拉起孤儿核心
+                    if (generationCounter.get() != startGen) {
+                        throw IllegalStateException("m2m startup cancelled by concurrent stop")
+                    }
+                    val ret = core.start(buildArgs(workDir = workDir, profileFile = File(artifacts.profileFilePath)), stdoutLog.absolutePath)
+                    if (ret != 0) {
+                        throw IllegalStateException("m2m plugin start failed (code $ret): ${readFailureOutput(stdoutLog, stderrLog)}")
+                    }
+                    val readyPorts =
+                        try {
+                            // Enable socket protector AFTER start so the hook survives nativeStart() reinitialization
+                            if (M2mPluginCore.socketProtector != null) {
+                                core.setSocketProtector(true)
+                            }
+                            Thread.sleep(300)
+                            if (!core.isRunning()) {
+                                throw IllegalStateException("m2m exited immediately: ${readFailureOutput(stdoutLog, stderrLog)}")
+                            }
+                            waitForPortsReady(
+                                core = core,
+                                vpnInternalPort = artifacts.localProxyPort,
+                                externalProxyPorts = artifacts.externalProxyPorts,
+                                apiPort = artifacts.apiPort,
+                                startGen = startGen,
+                                stdoutLog = stdoutLog,
+                                stderrLog = stderrLog,
+                            )
+                        } catch (t: Throwable) {
+                            // 启动后等待就绪失败（含 LinkageError）时务必停止已启动的 native core，防止端口被永久占用
+                            runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
+                            runCatching { core.stop() }
+                            throw t
+                        }
+
+                    val running =
+                        synchronized(lifecycleLock) {
+                            if (generationCounter.get() != startGen) {
+                                runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
+                                runCatching { core.stop() }
+                                throw IllegalStateException("m2m startup cancelled by concurrent stop")
+                            }
+                            RunningCore(
+                                candidateName = artifacts.candidate.name,
+                                core = core,
+                                generation = startGen,
+                                apiPort = artifacts.apiPort,
+                                apiSecret = artifacts.apiSecret,
+                                vpnInternalPort = artifacts.localProxyPort,
+                                activeExternalProxyPorts = readyPorts.activeExternalPorts,
+                                portConflictDiagnosis = readyPorts.conflictDiagnosis,
+                                workingDirectory = workDir,
+                                stdoutLogFile = stdoutLog,
+                                stderrLogFile = stderrLog,
+                            ).also { runningCore = it }
+                        }
+
+                    Thread {
+                        while (!running.stopping && core.isRunning()) {
+                            Thread.sleep(1000)
+                        }
+                        if (!running.stopping) {
+                            val tail = readFailureOutput(stdoutLog, stderrLog)
+                            synchronized(lifecycleLock) {
+                                if (runningCore === running) {
+                                    runningCore = null
+                                }
+                            }
+                            onUnexpectedExit(-1, tail)
+                        }
+                    }.apply {
+                        isDaemon = true
+                        name = "m2m-watch-${sanitize(artifacts.candidate.name)}"
+                        start()
+                    }
+                    running
+                } finally {
+                    startingFlag.set(false)
                 }
-            }.apply {
-                isDaemon = true
-                name = "m2m-watch-${sanitize(artifacts.candidate.name)}"
-                start()
             }
-            running
         }
     }
 
@@ -445,13 +456,9 @@ object M2mProcessManager {
             }
             processed.add(source.name)
         }
-        // Clean stale runtime files and their .hash sidecars
         workDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name !in processed && !file.name.endsWith(".hash")) {
-                runCatching {
-                    file.delete()
-                    File(workDir, "${file.name}.hash").delete()
-                }
+                runCatching { file.delete(); File(workDir, "${file.name}.hash").delete() }
             }
         }
     }
@@ -460,18 +467,10 @@ object M2mProcessManager {
         val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.absolutePath}")
         val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
         try {
-            source.inputStream().use { input ->
-                tmp.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-            if (!tmp.renameTo(target)) {
-                throw IOException("Failed to rename ${tmp.name} to ${target.name}")
-            }
+            source.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
+            if (!tmp.renameTo(target)) throw IOException("Failed to rename ${tmp.name} to ${target.name}")
         } finally {
-            if (tmp.exists()) {
-                runCatching { tmp.delete() }
-            }
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
     }
 
