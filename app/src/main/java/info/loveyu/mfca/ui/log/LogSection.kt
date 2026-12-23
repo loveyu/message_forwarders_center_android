@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -153,29 +154,48 @@ fun LogSection(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(onClick = {
-                        if (isPaused) LogManager.resumeLogs() else LogManager.pauseLogs()
-                        isPaused = LogManager.isPaused()
-                    }) { Text(if (isPaused) "继续" else "暂停", style = MaterialTheme.typography.labelSmall) }
-                    TextButton(onClick = { LogManager.clearLogs() }) { Text("清空", style = MaterialTheme.typography.labelSmall) }
-                    TextButton(onClick = {
-                        if (isFileLogging) {
-                            LogManager.setFileLoggingEnabled(false, preferences)
-                            isFileLogging = false
-                            Toast.makeText(context, "已停止保存日志", Toast.LENGTH_SHORT).show()
-                        } else {
-                            LogManager.setFileLoggingEnabled(true, preferences)
-                            isFileLogging = true
-                            Toast.makeText(context, "已开始保存日志到文件", Toast.LENGTH_SHORT).show()
-                        }
-                    }) { Text(if (isFileLogging) "停存" else "存日志", style = MaterialTheme.typography.labelSmall) }
-                    TextButton(onClick = {
-                        val newState = !isAllLogcatEnabled
-                        LogManager.logWarn("UI", "Toggle logcat all: $isAllLogcatEnabled -> $newState")
-                        LogManager.setAllLogcatEnabled(newState, preferences)
-                        isAllLogcatEnabled = LogManager.isAllLogcatEnabled()
-                    }) { Text(if (isAllLogcatEnabled) "全Log" else "Logcat", style = MaterialTheme.typography.labelSmall) }
+                val compactActionPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                    TextButton(
+                        contentPadding = compactActionPadding,
+                        onClick = {
+                            if (isPaused) LogManager.resumeLogs() else LogManager.pauseLogs()
+                            isPaused = LogManager.isPaused()
+                        },
+                    ) { Text(if (isPaused) "继续" else "暂停", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    TextButton(
+                        contentPadding = compactActionPadding,
+                        onClick = { LogManager.clearLogs() },
+                    ) { Text("清空", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    TextButton(
+                        contentPadding = compactActionPadding,
+                        onClick = {
+                            if (isFileLogging) {
+                                LogManager.setFileLoggingEnabled(false, preferences)
+                                isFileLogging = false
+                                Toast.makeText(context, "已停止保存日志", Toast.LENGTH_SHORT).show()
+                            } else {
+                                LogManager.setFileLoggingEnabled(true, preferences)
+                                isFileLogging = true
+                                Toast.makeText(context, "已开始保存日志到文件", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Text(if (isFileLogging) "停存" else "存日志", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    TextButton(
+                        contentPadding = compactActionPadding,
+                        onClick = {
+                            val newState = !isAllLogcatEnabled
+                            LogManager.logWarn("UI", "Toggle logcat all: $isAllLogcatEnabled -> $newState")
+                            LogManager.setAllLogcatEnabled(newState, preferences)
+                            isAllLogcatEnabled = LogManager.isAllLogcatEnabled()
+                        },
+                    ) { Text(if (isAllLogcatEnabled) "全Log" else "Logcat", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    TextButton(
+                        contentPadding = compactActionPadding,
+                        onClick = {
+                            context.startActivity(UnifiedLogActivity.intent(context, UnifiedLogSource.SYSTEM))
+                        },
+                    ) { Text("全部", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                 }
             }
 

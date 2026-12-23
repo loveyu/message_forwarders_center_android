@@ -32,7 +32,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.m2m.core.M2mManager
-import info.loveyu.mfca.m2m.models.LogSource
+import info.loveyu.mfca.ui.log.UnifiedLogActivity
+import info.loveyu.mfca.ui.log.UnifiedLogSource
 import info.loveyu.mfca.m2m.models.M2mDnsQueryResult
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import kotlinx.coroutines.Dispatchers
@@ -126,9 +127,9 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
                         OutlinedButton(
                             onClick = {
                                 context.startActivity(
-                                    M2mLogActivity.intent(
+                                    UnifiedLogActivity.intent(
                                         context,
-                                        LogSource.M2M,
+                                        UnifiedLogSource.M2M,
                                         onlyDns = true,
                                     ),
                                 )

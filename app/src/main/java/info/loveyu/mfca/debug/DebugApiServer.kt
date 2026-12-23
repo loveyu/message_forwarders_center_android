@@ -72,6 +72,25 @@ internal class DebugApiServer(
             }
         }
 
+        fun tokenMatches(provided: String?, expectedToken: String): Boolean {
+            if (provided.isNullOrEmpty() || expectedToken.isBlank()) return false
+            return MessageDigest.isEqual(
+                expectedToken.toByteArray(Charsets.UTF_8),
+                provided.toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        fun extractCookie(cookieHeader: String?, name: String): String? {
+            if (cookieHeader.isNullOrBlank()) return null
+            val prefix = "$name="
+            return cookieHeader.split(";")
+                .map { it.trim() }
+                .firstOrNull { it.startsWith(prefix) }
+                ?.substring(prefix.length)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        }
+
         /**
          * 常量时间校验请求头中的调试 Token。
          * 支持 `Authorization: Bearer <token>` 与 `X-Debug-Token: <token>`。
@@ -170,6 +189,7 @@ internal class DebugApiServer(
     private val toolHandlers = DebugApiToolHandlers(context.applicationContext)
     private val scriptHandlers = DebugApiScriptHandlers(context.applicationContext)
     private val terminalHandlers = DebugApiTerminalHandlers(context.applicationContext)
+    private val syncthingHandlers = DebugApiSyncthingHandlers(context.applicationContext)
 
     fun updateToken(newToken: String) {
         authToken = newToken
@@ -197,6 +217,30 @@ internal class DebugApiServer(
             val data = JSONObject().apply { put("alive", true) }
             val result = ApiResult.ok(data)
             return jsonResponse(result.status, result.body)
+        }
+
+        // Syncthing Web GUI 反向代理：支持 Header Token、HttpOnly Cookie 或一次性短效票据 ?ticket= 鉴权（禁止 URL 传长效主 Token）
+        if (uri == DebugApiSyncthingHandlers.UI_PROXY_PREFIX ||
+            uri.startsWith("${DebugApiSyncthingHandlers.UI_PROXY_PREFIX}/")
+        ) {
+            val query = extractQueryParams(session)
+            val cookieToken = extractCookie(session.headers["cookie"], DebugApiSyncthingHandlers.UI_COOKIE_NAME)
+            val headerOrCookieAuth =
+                isAuthorized(session.headers, authToken) || tokenMatches(cookieToken, authToken)
+            val ticketConsumed =
+                if (!headerOrCookieAuth) {
+                    syncthingHandlers.consumeUiTicket(query["ticket"])
+                } else {
+                    false
+                }
+            if (!headerOrCookieAuth && !ticketConsumed) {
+                return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
+            }
+            return syncthingHandlers.handleProxyWebGui(
+                session = session,
+                authToken = authToken,
+                ticketConsumed = ticketConsumed,
+            )
         }
 
         if (!isAuthorized(session.headers, authToken)) {
@@ -421,6 +465,18 @@ internal class DebugApiServer(
                 terminalHandlers.handleExecCommand(body)
             uri == "/api/debug/terminal/cli-plugin/install" && method == Method.POST ->
                 terminalHandlers.handleInstallCliPlugin(body)
+            uri == "/api/debug/syncthing/status" && method == Method.GET ->
+                syncthingHandlers.handleStatus(query)
+            uri == "/api/debug/syncthing/logs" && method == Method.GET ->
+                syncthingHandlers.handleLogs(query)
+            uri == "/api/debug/syncthing/ui-ticket" && method == Method.POST ->
+                syncthingHandlers.handleIssueUiTicket()
+            uri == "/api/debug/syncthing/action" && method == Method.POST ->
+                syncthingHandlers.handleAction(body)
+            uri == "/api/debug/syncthing/export" && method == Method.POST ->
+                syncthingHandlers.handleExport(body)
+            uri == "/api/debug/syncthing/import" && method == Method.POST ->
+                syncthingHandlers.handleImport(body)
             else -> ApiResult.error(Response.Status.NOT_FOUND, "not found: ${method.name} $uri")
         }
     }

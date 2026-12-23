@@ -268,6 +268,7 @@ internal class ForwardServiceTickController(
 
     private val vpnSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val vpnConfigRefreshRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val syncthingSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun onTick() {
         cancelEarlyTick()
@@ -358,6 +359,26 @@ internal class ForwardServiceTickController(
 
             InputManager.onTick()
             QueueManager.onTick()
+
+            if (syncthingSyncRunning.compareAndSet(false, true)) {
+                try {
+                    Thread({
+                        try {
+                            info.loveyu.mfca.syncthing.SyncthingPluginManager.onTick(appCtx)
+                        } catch (e: Exception) {
+                            LogManager.logWarn("SERVICE", "Async Syncthing sync tick error: ${e.message}")
+                        } finally {
+                            syncthingSyncRunning.set(false)
+                        }
+                    }, "syncthing-tick-sync").apply {
+                        isDaemon = true
+                        start()
+                    }
+                } catch (t: Throwable) {
+                    syncthingSyncRunning.set(false)
+                    LogManager.logWarn("SERVICE", "Failed to start Syncthing sync thread: ${t.message}")
+                }
+            }
 
             if (tickCount % FAILURE_RESET_TICK_INTERVAL == 0) {
                 LinkManager.onFailureResetTick()

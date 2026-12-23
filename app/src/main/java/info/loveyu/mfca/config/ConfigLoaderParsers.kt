@@ -36,6 +36,7 @@ import info.loveyu.mfca.config.models.RuleConfig
 import info.loveyu.mfca.config.models.SchedulerConfig
 import info.loveyu.mfca.config.models.ScriptItemConfig
 import info.loveyu.mfca.config.models.SqliteQueueConfig
+import info.loveyu.mfca.config.models.SyncthingConfig
 import info.loveyu.mfca.config.models.TlsConfig
 import info.loveyu.mfca.config.models.TransformConfig
 import info.loveyu.mfca.util.LogManager
@@ -109,9 +110,23 @@ internal fun parsePlugin(plugin: Any?): PluginConfig {
         udp2rawCore = map["udp2rawCore"] as? String ?: "",
         m2mCore = map["m2mCore"] as? String ?: "",
         cliCore = map["cliCore"] as? String ?: "",
+        syncthingCore = map["syncthingCore"] as? String ?: "",
         downloadProxy = map["downloadProxy"] as? String ?: "",
         input = parsePluginSlotList(map["input"]),
         output = parsePluginSlotList(map["output"]),
+    )
+}
+
+internal fun parseSyncthing(raw: Any?): SyncthingConfig {
+    val map = raw as? Map<*, *> ?: return SyncthingConfig()
+    val port = (map["guiPort"] as? Number)?.toInt()?.takeIf { it in 1024..65535 } ?: 18384
+    return SyncthingConfig(
+        enabled = map["enabled"] as? Boolean ?: false,
+        guiPort = port,
+        whenCondition = (map["when"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+        denyCondition = (map["deny"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+        localDiscovery = map["localDiscovery"] as? Boolean ?: true,
+        proxy = (map["proxy"] as? String)?.trim().orEmpty(),
     )
 }
 

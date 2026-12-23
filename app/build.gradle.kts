@@ -393,6 +393,7 @@ dependencies {
     implementation(libs.paho.mqtt)
     implementation(libs.okhttp)
     implementation(libs.quickjs.kt)
+    implementation(libs.zip4j)
     testImplementation(libs.junit)
     testImplementation(libs.json)
     testImplementation(libs.quickjs.kt.jvm)

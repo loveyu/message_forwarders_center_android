@@ -423,6 +423,7 @@ class ForwardService : Service() {
             OutputManager.clear()
             if (!preserveM2mRuntime) {
                 M2mManager.clear()
+                info.loveyu.mfca.syncthing.SyncthingPluginManager.stopOnHostServiceShutdown(applicationContext)
             }
             releaseLocks()
             tickController.cancelEarlyTick()

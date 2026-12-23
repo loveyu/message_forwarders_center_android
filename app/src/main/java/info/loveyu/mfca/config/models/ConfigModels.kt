@@ -49,12 +49,23 @@ data class AppConfig(
     val deadLetter: DeadLetterConfig = DeadLetterConfig(),
     val quickSettings: QuickSettingsConfig = QuickSettingsConfig(),
     val scripts: List<ScriptItemConfig> = emptyList(),
+    val syncthing: SyncthingConfig = SyncthingConfig(),
+)
+
+data class SyncthingConfig(
+    val enabled: Boolean = false,
+    val guiPort: Int = 18384,
+    val whenCondition: String? = null,
+    val denyCondition: String? = null,
+    val localDiscovery: Boolean = true,
+    val proxy: String = "",
 )
 
 data class PluginConfig(
     val udp2rawCore: String = "",
     val m2mCore: String = "",
     val cliCore: String = "",
+    val syncthingCore: String = "",
     val downloadProxy: String = "",
     val input: List<PluginSlotConfig> = emptyList(),
     val output: List<PluginSlotConfig> = emptyList(),

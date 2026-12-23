@@ -29,13 +29,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
-import info.loveyu.mfca.m2m.models.LogSource
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.ui.GeoManageActivity
 import info.loveyu.mfca.m2m.ui.M2mAppSelectActivity
-import info.loveyu.mfca.m2m.ui.M2mLogActivity
 import info.loveyu.mfca.m2m.ui.M2mProvidersActivity
 import info.loveyu.mfca.m2m.ui.M2mSwitchHistoryActivity
+import info.loveyu.mfca.ui.log.UnifiedLogActivity
+import info.loveyu.mfca.ui.log.UnifiedLogSource
 
 @Composable
 internal fun M2mRuntimeOverflowMenu(
@@ -80,7 +80,7 @@ internal fun M2mRuntimeOverflowMenu(
                             label = stringResource(R.string.vpn_view_log),
                             onClick = {
                                 dismiss()
-                                context.startActivity(M2mLogActivity.intent(context, LogSource.M2M))
+                                context.startActivity(UnifiedLogActivity.intent(context, UnifiedLogSource.M2M))
                             },
                         )
                         SheetGridItem(
@@ -88,7 +88,7 @@ internal fun M2mRuntimeOverflowMenu(
                             onClick = {
                                 dismiss()
                                 context.startActivity(
-                                    M2mLogActivity.intent(context, LogSource.BRIDGE),
+                                    UnifiedLogActivity.intent(context, UnifiedLogSource.BRIDGE),
                                 )
                             },
                         )

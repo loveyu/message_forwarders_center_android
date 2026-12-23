@@ -119,6 +119,17 @@ internal class ForwardServiceConfigManager(
             config.scripts,
             config.plugin.downloadProxy,
         )
+        // 异步同步 Syncthing 独立进程配置与条件启停，避免阻塞主配置应用链路
+        Thread({
+            runCatching {
+                info.loveyu.mfca.syncthing.SyncthingPluginManager.syncFromAppConfig(service.applicationContext, config)
+            }.onFailure { e ->
+                LogManager.logWarn("CONFIG", "同步 Syncthing 插件配置失败: ${e.message}")
+            }
+        }, "syncthing-config-sync").apply {
+            isDaemon = true
+            start()
+        }
         val m2mSyncAction =
             M2mManager.initialize(
                 service,

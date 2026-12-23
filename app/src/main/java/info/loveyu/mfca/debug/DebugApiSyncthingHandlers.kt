@@ -1,0 +1,352 @@
+package info.loveyu.mfca.debug
+
+import android.content.Context
+import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoHTTPD.IHTTPSession
+import fi.iki.elonen.NanoHTTPD.Method
+import fi.iki.elonen.NanoHTTPD.Response
+import fi.iki.elonen.NanoHTTPD.Response.Status
+import info.loveyu.mfca.syncthing.SyncthingBackupManager
+import info.loveyu.mfca.syncthing.SyncthingConfigHelper
+import info.loveyu.mfca.syncthing.SyncthingControlMode
+import info.loveyu.mfca.syncthing.SyncthingPaths
+import info.loveyu.mfca.syncthing.SyncthingPluginManager
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.Proxy
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * 远程调试 API：Syncthing 插件状态、启停/热更新、数据导出导入以及本地 Web GUI 反向代理。
+ */
+internal class DebugApiSyncthingHandlers(
+    private val context: Context,
+) {
+    companion object {
+        const val UI_PROXY_PREFIX = "/api/debug/syncthing-ui"
+        const val UI_COOKIE_NAME = "fg_syncthing_token"
+        private const val MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
+        private const val MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024
+        internal const val UI_TICKET_TTL_MS = 30_000L
+    }
+
+    private class ChunkedNotSupportedException : IllegalArgumentException("不支持 Transfer-Encoding: chunked，请提供 Content-Length")
+
+    private class PayloadLimitExceededException(message: String) : IllegalArgumentException(message)
+
+    private val ticketStore = SyncthingUiTicketStore()
+
+    private val proxyClient: OkHttpClient =
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+    fun handleStatus(query: Map<String, String>): ApiResult {
+        val includeRest = query["detail"]?.lowercase() != "false"
+        val status = SyncthingPluginManager.getStatus(context, includeRestSummary = includeRest)
+        return ApiResult.ok(status.toJsonObject())
+    }
+
+    fun handleLogs(query: Map<String, String>): ApiResult {
+        val lines = query["lines"]?.toIntOrNull()?.coerceIn(10, 2000) ?: 200
+        val text = SyncthingPluginManager.readRecentLogs(context, lines)
+        return ApiResult.ok(
+            JSONObject().apply {
+                put("logFile", SyncthingPaths.logFile(context).absolutePath)
+                put("lines", lines)
+                put("content", text)
+            },
+        )
+    }
+
+    /** 签发短效一次性 Web GUI 跳转票据（30s 有效、用后即焚），避免在 URL Query 中暴露长效主调试 Token。 */
+    fun handleIssueUiTicket(): ApiResult {
+        val ticket = ticketStore.issue()
+        return ApiResult.ok(
+            JSONObject().apply {
+                put("ticket", ticket)
+                put("expiresInSec", UI_TICKET_TTL_MS / 1000L)
+                put("url", "$UI_PROXY_PREFIX/?ticket=$ticket")
+            },
+        )
+    }
+
+    internal fun consumeUiTicket(ticket: String?): Boolean = ticketStore.consume(ticket)
+
+    fun handleAction(body: String): ApiResult {
+        val json = parseJsonBody(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
+        val action = json.optString("action").trim().lowercase()
+        val result: Result<Any> =
+            when (action) {
+                "start" ->
+                    SyncthingPluginManager.start(
+                        context,
+                        updateModeToManual = json.optBoolean("manual", true),
+                    )
+                "stop" ->
+                    SyncthingPluginManager.stopAndWait(
+                        context,
+                        updateModeToManual = json.optBoolean("manual", true),
+                    )
+                "restart" -> SyncthingPluginManager.restart(context)
+                "install" -> {
+                    val source = json.optString("source").trim().ifEmpty { SyncthingPluginManager.activeCoreUrl() }
+                    val proxy = json.optString("proxy").trim().ifEmpty { SyncthingPluginManager.activeDownloadProxy() }
+                    SyncthingPluginManager.installOrUpdatePlugin(
+                        context,
+                        source = source,
+                        proxyAddress = proxy.ifBlank { null },
+                        restartIfWasRunning = json.optBoolean("restartIfWasRunning", true),
+                    )
+                }
+                "rollback" -> SyncthingPluginManager.rollbackPlugin(context)
+                "reset_index", "resetindex" ->
+                    SyncthingBackupManager.resetIndexDatabase(context).map {
+                        SyncthingPluginManager.getStatus(context, includeRestSummary = false)
+                    }
+                "set_mode", "setmode" -> {
+                    val mode = SyncthingControlMode.fromKey(json.optString("mode"))
+                    runCatching {
+                        SyncthingPluginManager.setControlMode(context, mode)
+                        SyncthingPluginManager.onTick(context)
+                        SyncthingPluginManager.getStatus(context, includeRestSummary = true)
+                    }
+                }
+                else -> return ApiResult.error(Status.BAD_REQUEST, "不支持的 action: $action")
+            }
+
+        return result.fold(
+            onSuccess = { value ->
+                val data =
+                    when (value) {
+                        is info.loveyu.mfca.syncthing.SyncthingStatus -> value.toJsonObject()
+                        else -> SyncthingPluginManager.getStatus(context, includeRestSummary = false).toJsonObject()
+                    }
+                ApiResult.ok(data)
+            },
+            onFailure = { e -> ApiResult.error(Status.BAD_REQUEST, e.message ?: "操作失败") },
+        )
+    }
+
+    /** 导出备份 ZIP（默认不加密，可选 password 加密；内部在独占锁下强制确认 Syncthing 已停止）。 */
+    fun handleExport(body: String): ApiResult {
+        val json = if (body.isBlank()) JSONObject() else parseJsonBody(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
+        val outputPath = json.optString("outputPath").trim().ifEmpty { SyncthingPaths.defaultExportPath() }
+        val password = json.optString("password").takeIf { it.isNotEmpty() }
+        val includeIndexDb = json.optBoolean("includeIndexDb", true)
+        return SyncthingBackupManager.exportBackup(context, outputPath, password, includeIndexDb).fold(
+            onSuccess = { ApiResult.ok(it.toJsonObject()) },
+            onFailure = { e -> ApiResult.error(Status.BAD_REQUEST, e.message ?: "导出失败") },
+        )
+    }
+
+    /** 导入备份 ZIP（兼容 syncthing-android 导出包，支持未加密与 AES-256 加密；内部在独占锁下强制确认已停止）。 */
+    fun handleImport(body: String): ApiResult {
+        val json = if (body.isBlank()) JSONObject() else parseJsonBody(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
+        val sourcePath = json.optString("sourcePath").trim().ifEmpty { SyncthingPaths.defaultImportPath() }
+        val password = json.optString("password").takeIf { it.isNotEmpty() }
+        val guiPort = json.optInt("guiPort", SyncthingPluginManager.activeGuiPort()).takeIf { it in 1024..65535 }
+            ?: SyncthingPluginManager.activeGuiPort()
+        return SyncthingBackupManager.importBackup(context, sourcePath, password, guiPort).fold(
+            onSuccess = { ApiResult.ok(it.toJsonObject()) },
+            onFailure = { e -> ApiResult.error(Status.BAD_REQUEST, e.message ?: "导入失败") },
+        )
+    }
+
+    /**
+     * 透明反向代理到本机 Syncthing Web GUI (`http://127.0.0.1:<guiPort>`),
+     * 仅接受 Header Token、HttpOnly Cookie 或一次性短效票据 `?ticket=` 鉴权。
+     */
+    fun handleProxyWebGui(session: IHTTPSession, authToken: String, ticketConsumed: Boolean): Response {
+        val rawUri = session.uri ?: UI_PROXY_PREFIX
+        if (session.method == Method.GET && (rawUri == UI_PROXY_PREFIX || ticketConsumed)) {
+            val targetLocation = if (rawUri == UI_PROXY_PREFIX) "$UI_PROXY_PREFIX/" else rawUri
+            return NanoHTTPD.newFixedLengthResponse(Status.REDIRECT, "text/plain; charset=utf-8", "").apply {
+                addHeader("Location", targetLocation)
+                addHeader("Cache-Control", "no-store")
+                addHeader(
+                    "Set-Cookie",
+                    "$UI_COOKIE_NAME=$authToken; Path=$UI_PROXY_PREFIX/; HttpOnly; SameSite=Strict",
+                )
+            }
+        }
+
+        val subPath = rawUri.removePrefix(UI_PROXY_PREFIX).ifEmpty { "/" }
+        val queryStr = stripTicketFromQuery(session.queryParameterString)
+        val guiPort = SyncthingPluginManager.activeGuiPort()
+        val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
+        val targetUrl =
+            buildString {
+                append("http://127.0.0.1:").append(guiPort)
+                if (!subPath.startsWith("/")) append('/')
+                append(subPath)
+                if (queryStr.isNotEmpty()) append('?').append(queryStr)
+            }
+
+        val reqBuilder = Request.Builder().url(targetUrl).header("X-API-Key", apiKey)
+        session.headers.forEach { (k, v) ->
+            val lower = k.lowercase()
+            if (lower in setOf("host", "authorization", "x-debug-token", "connection", "content-length", "accept-encoding", "transfer-encoding")) {
+                return@forEach
+            }
+            if (lower == "cookie") {
+                val filtered =
+                    v.split(";")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("$UI_COOKIE_NAME=") }
+                        .joinToString("; ")
+                if (filtered.isNotEmpty()) reqBuilder.header("Cookie", filtered)
+                return@forEach
+            }
+            reqBuilder.header(k, v)
+        }
+
+        val reqBody =
+            if (session.method in setOf(Method.POST, Method.PUT, Method.PATCH, Method.DELETE)) {
+                val bytes =
+                    try {
+                        readBoundedBody(session)
+                    } catch (e: ChunkedNotSupportedException) {
+                        return NanoHTTPD.newFixedLengthResponse(Status.LENGTH_REQUIRED, "text/plain; charset=utf-8", e.message ?: "length required")
+                    } catch (e: PayloadLimitExceededException) {
+                        return NanoHTTPD.newFixedLengthResponse(Status.PAYLOAD_TOO_LARGE, "text/plain; charset=utf-8", e.message ?: "payload too large")
+                    }
+                val contentType = session.headers["content-type"]?.toMediaTypeOrNull()
+                bytes.toRequestBody(contentType)
+            } else {
+                null
+            }
+        reqBuilder.method(session.method.name, reqBody)
+
+        return try {
+            proxyClient.newCall(reqBuilder.build()).execute().use { upstream ->
+                val respBytes = readBoundedUpstream(upstream.body?.byteStream())
+                val mime = upstream.header("Content-Type") ?: "application/octet-stream"
+                val status = Status.lookup(upstream.code) ?: Status.OK
+                NanoHTTPD.newFixedLengthResponse(
+                    status,
+                    mime,
+                    ByteArrayInputStream(respBytes),
+                    respBytes.size.toLong(),
+                ).apply {
+                    upstream.headers.forEach { (name, value) ->
+                        val lower = name.lowercase()
+                        if (lower !in setOf("transfer-encoding", "connection", "content-length", "content-type")) {
+                            addHeader(name, value)
+                        }
+                    }
+                }
+            }
+        } catch (e: PayloadLimitExceededException) {
+            NanoHTTPD.newFixedLengthResponse(Status.PAYLOAD_TOO_LARGE, "text/plain; charset=utf-8", e.message ?: "upstream response too large")
+        } catch (e: Exception) {
+            NanoHTTPD.newFixedLengthResponse(
+                Status.SERVICE_UNAVAILABLE,
+                "text/plain; charset=utf-8",
+                "Syncthing Web GUI 不可达 (127.0.0.1:$guiPort): ${e.message}",
+            )
+        }
+    }
+
+    private fun readBoundedBody(session: IHTTPSession): ByteArray {
+        val te = session.headers["transfer-encoding"]?.lowercase().orEmpty()
+        if (te.contains("chunked")) {
+            throw ChunkedNotSupportedException()
+        }
+        val rawLen = session.headers["content-length"]?.trim()
+        val len = rawLen?.toIntOrNull() ?: 0
+        if (len <= 0) return ByteArray(0)
+        if (len > MAX_PROXY_BODY_BYTES) {
+            throw PayloadLimitExceededException("代理请求体超过 16MB 限制")
+        }
+        val input = session.inputStream
+        val out = ByteArrayOutputStream(len)
+        val buf = ByteArray(8192)
+        var remaining = len
+        while (remaining > 0) {
+            val read = input.read(buf, 0, minOf(buf.size, remaining))
+            if (read <= 0) break
+            out.write(buf, 0, read)
+            remaining -= read
+        }
+        return out.toByteArray()
+    }
+
+    private fun readBoundedUpstream(stream: java.io.InputStream?): ByteArray {
+        if (stream == null) return ByteArray(0)
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_UPSTREAM_RESPONSE_BYTES) {
+                throw PayloadLimitExceededException("上游 Web GUI 响应超过 16MB 限制")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun stripTicketFromQuery(rawQuery: String?): String {
+        if (rawQuery.isNullOrBlank()) return ""
+        return rawQuery.split("&")
+            .filter { it.isNotBlank() && !it.startsWith("ticket=", ignoreCase = true) }
+            .joinToString("&")
+    }
+
+    private fun parseJsonBody(body: String): JSONObject? =
+        runCatching { JSONObject(body.trim()) }.getOrNull()
+}
+
+/** 一次性短效 Web GUI 票据存储（无 Android 依赖，便于纯 JVM 单元测试）。 */
+internal class SyncthingUiTicketStore(
+    private val ttlMs: Long = DebugApiSyncthingHandlers.UI_TICKET_TTL_MS,
+    private val maxActive: Int = 16,
+) {
+    private val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    private val random = SecureRandom()
+    private val lock = Any()
+    private val tickets = LinkedHashMap<String, Long>()
+
+    fun issue(nowMs: Long = System.currentTimeMillis()): String {
+        val token = buildString(32) { repeat(32) { append(alphabet[random.nextInt(alphabet.length)]) } }
+        synchronized(lock) {
+            pruneExpiredLocked(nowMs)
+            while (tickets.size >= maxActive) {
+                val eldest = tickets.keys.firstOrNull() ?: break
+                tickets.remove(eldest)
+            }
+            tickets[token] = nowMs + ttlMs
+        }
+        return token
+    }
+
+    fun consume(ticket: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val trimmed = ticket?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        synchronized(lock) {
+            pruneExpiredLocked(nowMs)
+            val exp = tickets.remove(trimmed) ?: return false
+            return exp >= nowMs
+        }
+    }
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        val iter = tickets.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value < nowMs) iter.remove()
+        }
+    }
+}

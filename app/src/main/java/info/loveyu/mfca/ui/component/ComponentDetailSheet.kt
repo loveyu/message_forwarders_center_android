@@ -38,7 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.link.LinkManager
-import info.loveyu.mfca.ui.input.Udp2RawLogActivity
+import info.loveyu.mfca.ui.log.UnifiedLogActivity
+import info.loveyu.mfca.ui.log.UnifiedLogSource
 import info.loveyu.mfca.ui.theme.ErrorCardBgDark
 import info.loveyu.mfca.ui.theme.ErrorCardBgLight
 import info.loveyu.mfca.ui.theme.ErrorCardIconDark
@@ -165,7 +166,13 @@ fun ComponentDetailSheet(
             if (component.type == ComponentType.UDP2RAW) {
                 TextButton(
                     onClick = {
-                        context.startActivity(Udp2RawLogActivity.intent(context, component.name))
+                        context.startActivity(
+                            UnifiedLogActivity.intent(
+                                context,
+                                UnifiedLogSource.UDP2RAW,
+                                udp2rawName = component.name,
+                            ),
+                        )
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {

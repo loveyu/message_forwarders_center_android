@@ -2,12 +2,8 @@
 
 package info.loveyu.mfca.ui.tools
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,7 +36,6 @@ import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,7 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -56,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,9 +62,6 @@ import info.loveyu.mfca.tools.BluetoothScanTool
 import info.loveyu.mfca.ui.main.ConfigPermissionHelper
 import info.loveyu.mfca.ui.terminal.TerminalActivity
 import info.loveyu.mfca.ui.theme.MfcaTheme
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** 实用工具箱：首页展示工具列表，点选后进入对应工具全屏页面，把屏幕空间留给内容展示。 */
 class ToolsActivity : ComponentActivity() {
@@ -97,6 +89,7 @@ private enum class ToolRoute(
     val icon: ImageVector,
 ) {
     TERMINAL("本地终端", "交互式 Shell（PTY + xterm）及 Termux 专用包命令调用", Icons.Default.Build),
+    SYNCTHING("Syncthing 同步", "独立进程文件同步服务、内嵌 Web GUI 与备份导入导出", SyncthingSyncIcon),
     WIFI("Wi-Fi 扫描", "扫描周边热点，支持按 SSID / 路由器聚合、频段与信道查看", Icons.Default.Wifi),
     BLUETOOTH("蓝牙扫描", "查看已连接/已配对设备，异步扫描 BLE 与经典蓝牙", Icons.Default.Bluetooth),
     CELL("基站扫描", "主动刷新主服务小区与可见物理邻区（NR / LTE / WCDMA / GSM）", Icons.Default.CellTower),
@@ -110,7 +103,8 @@ private enum class ToolRoute(
 
 @Composable
 private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
-    var activeRoute by remember { mutableStateOf<ToolRoute?>(null) }
+    var activeRouteName by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeRoute = activeRouteName?.let { name -> ToolRoute.entries.firstOrNull { it.name == name } }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
 
     val permLauncher =
@@ -126,7 +120,7 @@ private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
         if (activeRoute == ToolRoute.BLUETOOTH) {
             BluetoothScanTool.stopScan(activity)
         }
-        activeRoute = null
+        activeRouteName = null
     }
 
     BackHandler(enabled = activeRoute != null) { backToList() }
@@ -139,11 +133,12 @@ private fun ToolsHubHost(activity: ComponentActivity, onFinish: () -> Unit) {
                     if (route == ToolRoute.TERMINAL) {
                         activity.startActivity(Intent(activity, TerminalActivity::class.java))
                     } else {
-                        activeRoute = route
+                        activeRouteName = route.name
                     }
                 },
             )
         ToolRoute.TERMINAL -> Unit
+        ToolRoute.SYNCTHING -> SyncthingToolScreen(onBack = backToList)
         ToolRoute.WIFI ->
             WifiToolScreen(
                 permissionRefreshTick = permissionRefreshTick,
@@ -224,56 +219,4 @@ private fun ToolsListScreen(onBack: () -> Unit, onOpen: (ToolRoute) -> Unit) {
             }
         }
     }
-}
-
-@Composable
-internal fun PermissionHintBanner(text: String, onGrant: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f),
-            )
-            Button(onClick = onGrant) { Text("授权") }
-        }
-    }
-}
-
-@Composable
-internal fun SmallBadge(text: String, highlight: Boolean = false) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color =
-            if (highlight) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color =
-                if (highlight) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
-}
-
-internal fun copyToolText(context: Context, label: String, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "已复制: $label", Toast.LENGTH_SHORT).show()
-}
-
-internal fun formatToolTime(ms: Long): String {
-    if (ms <= 0L) return "-"
-    return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ms))
 }

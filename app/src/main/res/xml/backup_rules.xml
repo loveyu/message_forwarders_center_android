@@ -3,5 +3,7 @@
     <include domain="sharedpref" path="." />
     <exclude domain="sharedpref" path="mfca_prefs.xml" />
     <exclude domain="sharedpref" path="flowgate_script_storage.xml" />
+    <exclude domain="sharedpref" path="syncthing_plugin_prefs.xml" />
     <exclude domain="file" path="scripts" />
+    <exclude domain="file" path="plugins" />
 </full-backup-content>

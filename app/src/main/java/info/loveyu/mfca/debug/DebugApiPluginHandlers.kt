@@ -14,6 +14,8 @@ import info.loveyu.mfca.plugin.core.PluginEngine
 import info.loveyu.mfca.plugin.core.SlotConfigRefreshResult
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.shell.CliPluginManager
+import info.loveyu.mfca.syncthing.SyncthingPaths
+import info.loveyu.mfca.syncthing.SyncthingPluginManager
 import info.loveyu.mfca.util.SensitiveRedactor
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import org.json.JSONArray
@@ -212,6 +214,47 @@ internal class DebugApiPluginHandlers(
                 put("installedModifiedMs", if (cliStatus.installed) cliFile.lastModified() else 0L)
                 put("boundComponents", JSONArray(cliStatus.commands.map { it.name }))
                 put("error", cliStatus.error ?: JSONObject.NULL)
+            },
+        )
+
+        // syncthing 核心插件：独立进程 :syncthing 文件同步服务
+        val stFile = PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
+        val stConfiguredUrl = config?.plugin?.syncthingCore?.trim().orEmpty()
+        val stStatus = SyncthingPluginManager.getStatus(context, includeRestSummary = false)
+        val stRuntimeStatus =
+            when {
+                stStatus.running -> "running"
+                !stStatus.error.isNullOrBlank() -> "error"
+                stStatus.installed -> "installed"
+                else -> "missing"
+            }
+        result.put(
+            JSONObject().apply {
+                put("name", "syncthing")
+                put("pluginName", stFile.name)
+                put("installed", stStatus.installed)
+                put("loaded", stStatus.loaded)
+                put("running", stStatus.running)
+                put("runtimeStatus", stRuntimeStatus)
+                put(
+                    "statusMessage",
+                    when {
+                        stStatus.running -> "Web GUI: 127.0.0.1:${stStatus.guiPort}"
+                        !stStatus.error.isNullOrBlank() -> stStatus.error
+                        else -> ""
+                    },
+                )
+                put("activeCandidate", stStatus.deviceId ?: JSONObject.NULL)
+                put("version", stStatus.version ?: JSONObject.NULL)
+                put(
+                    "configuredUrl",
+                    stConfiguredUrl.takeIf { it.isNotEmpty() }?.let { SensitiveRedactor.redactUrl(it) } ?: "",
+                )
+                put("installedPath", stFile.absolutePath)
+                put("installedSizeBytes", stStatus.soSizeBytes)
+                put("installedModifiedMs", if (stStatus.installed) stFile.lastModified() else 0L)
+                put("boundComponents", JSONArray(listOf("gui:${stStatus.guiPort}", "mode:${stStatus.controlMode.key}")))
+                put("error", stStatus.error ?: JSONObject.NULL)
             },
         )
 

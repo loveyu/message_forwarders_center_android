@@ -17,6 +17,7 @@
 | `deadLetter` | object |  |  | Dead-letter handling for messages that exhausted all retries |
 | `quickSettings` | object |  |  | Foreground notification action buttons & quick settings |
 | `scripts` | list[object] |  |  | QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 config 注入账号密码等参数） |
+| `syncthing` | object |  |  | Syncthing 独立进程文件同步插件配置（通过 plugin.syncthingCore 下发 libsyncthing_plugin.so） |
 
 ## `networkGroups`
 
@@ -52,6 +53,7 @@ WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wi
 | `udp2rawCore` | string |  |  | udp2raw 核心插件下载地址 |
 | `m2mCore` | string |  |  | m2m 核心插件下载地址 |
 | `cliCore` | string |  |  | CLI 工具集核心插件下载地址（libcli_plugin.so） |
+| `syncthingCore` | string |  |  | Syncthing 核心插件下载地址（libsyncthing_plugin.so，独立进程 :syncthing） |
 | `downloadProxy` | string |  |  | 下载代理（如 socks5://127.0.0.1:1080） |
 | `input` | list[object] |  |  | Input SO 插件槽位安装列表（slot 0-9） |
 | `output` | list[object] |  |  | Output SO 插件槽位安装列表（slot 0-9） |
@@ -1335,3 +1337,19 @@ QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 confi
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `*` | any |  |  | HTTP 请求头值 |
+
+## `syncthing`
+
+Syncthing 独立进程文件同步插件配置（通过 plugin.syncthingCore 下发 libsyncthing_plugin.so）
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `false` | 是否随 ForwardService 自动启停 Syncthing 服务 |
+| `guiPort` | int |  | `18384` | 本地 Web GUI 与 REST API 监听端口（仅绑定 127.0.0.1） _(1024–65535)_ |
+| `when` | string |  |  | 允许运行的条件表达式（复用网络/WiFi分组/充电条件语法，不满足时自动停止进程） |
+| `deny` | string |  |  | 禁止运行的条件表达式（命中时自动停止进程） |
+| `localDiscovery` | boolean |  | `true` | 是否申请 WiFi MulticastLock 以支持 Android 11+ 局域网本地发现 |
+| `proxy` | string |  | `` | 可选代理地址（如 socks5://127.0.0.1:7890；留空直连物理网络） |

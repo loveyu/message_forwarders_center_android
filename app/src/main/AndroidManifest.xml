@@ -12,6 +12,8 @@
     <!-- 后台定位权限（Android 10+，后台获取WiFi SSID/BSSID与基站需要） -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Android 11+ Syncthing 局域网本地发现需要多播锁权限 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- 蓝牙连接状态与设备名称监听（Android 12+） -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- 蓝牙周边设备主动扫描（Android 12+，实用工具箱） -->
@@ -104,6 +106,13 @@
             android:theme="@style/Theme.FlowGate" />
 
         <activity
+            android:name=".ui.tools.SyncthingWebGuiActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
             android:name=".ui.allcomponents.AllComponentsActivity"
             android:exported="false"
             android:theme="@style/Theme.FlowGate" />
@@ -144,7 +153,7 @@
             android:theme="@style/Theme.FlowGate" />
 
         <activity
-            android:name=".m2m.ui.M2mLogActivity"
+            android:name=".ui.log.UnifiedLogActivity"
             android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 
@@ -170,11 +179,6 @@
 
         <activity
             android:name=".m2m.ui.GeoManageActivity"
-            android:exported="false"
-            android:theme="@style/Theme.FlowGate" />
-
-        <activity
-            android:name=".ui.input.Udp2RawLogActivity"
             android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 
@@ -235,6 +239,11 @@
             android:name=".shell.CliPluginService"
             android:exported="false"
             android:process=":cli" />
+
+        <service
+            android:name=".syncthing.SyncthingPluginService"
+            android:exported="false"
+            android:process=":syncthing" />
 
         <service
             android:name=".service.ForwardService"

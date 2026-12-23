@@ -32,6 +32,7 @@ object PluginNode {
             string("udp2rawCore") { description = "udp2raw 核心插件下载地址" }
             string("m2mCore") { description = "m2m 核心插件下载地址" }
             string("cliCore") { description = "CLI 工具集核心插件下载地址（libcli_plugin.so）" }
+            string("syncthingCore") { description = "Syncthing 核心插件下载地址（libsyncthing_plugin.so，独立进程 :syncthing）" }
             string("downloadProxy") { description = "下载代理（如 socks5://127.0.0.1:1080）" }
             objectList("input", block = { description = "Input SO 插件槽位安装列表（slot 0-9）" }) {
                 int("slot") {
@@ -191,6 +192,37 @@ object ScriptsNode {
             objectNode("contentHeaders") {
                 description = "拉取 contentUrl 时的自定义 HTTP 请求头（如 Authorization）"
                 any("*") { description = "HTTP 请求头值" }
+            }
+        }
+    }
+}
+
+object SyncthingNode {
+    fun ObjectNodeBuilder.syncthing() {
+        objectNode("syncthing") {
+            description = "Syncthing 独立进程文件同步插件配置（通过 plugin.syncthingCore 下发 libsyncthing_plugin.so）"
+            boolean("enabled") {
+                description = "是否随 ForwardService 自动启停 Syncthing 服务"
+                default = false
+            }
+            int("guiPort") {
+                range(1024, 65535)
+                description = "本地 Web GUI 与 REST API 监听端口（仅绑定 127.0.0.1）"
+                default = 18384
+            }
+            string("when") {
+                description = "允许运行的条件表达式（复用网络/WiFi分组/充电条件语法，不满足时自动停止进程）"
+            }
+            string("deny") {
+                description = "禁止运行的条件表达式（命中时自动停止进程）"
+            }
+            boolean("localDiscovery") {
+                description = "是否申请 WiFi MulticastLock 以支持 Android 11+ 局域网本地发现"
+                default = true
+            }
+            string("proxy") {
+                description = "可选代理地址（如 socks5://127.0.0.1:7890；留空直连物理网络）"
+                default = ""
             }
         }
     }
