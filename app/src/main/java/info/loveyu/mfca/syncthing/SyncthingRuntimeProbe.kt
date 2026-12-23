@@ -58,6 +58,18 @@ internal object SyncthingRuntimeProbe {
         }.getOrDefault(false)
     }
 
+    /** 返回当前 `:syncthing` 实际监听端口（进程存活且快照端口有效时优先取快照，否则回退配置端口）。 */
+    fun resolveRunningGuiPort(context: Context, fallbackGuiPort: Int): Int {
+        val appCtx = context.applicationContext
+        val snap = readStateJson(appCtx) ?: return fallbackGuiPort
+        val pid = snap.optInt("pid", 0)
+        if (pid > 0 && isProcessAlive(pid, appCtx.packageName)) {
+            val snapPort = snap.optInt("guiPort", 0)
+            if (snapPort in 1024..65535) return snapPort
+        }
+        return fallbackGuiPort
+    }
+
     /**
      * 判断 Syncthing 核心当前是否真正处于运行中：
      * 以本地 GUI 端口响应或 `syncthing.lock` 文件锁真实占用为权威依据，避免后台 REST shutdown 后陈旧 `state.json` 造成误判。

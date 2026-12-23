@@ -33,22 +33,19 @@ internal class CliPluginService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_START -> startPlugin()
             ACTION_STOP -> {
                 stopPlugin()
                 stopSelf()
-                return START_NOT_STICKY
             }
             ACTION_RESTART_KILL -> {
                 stopPlugin()
                 stopSelf()
                 Process.killProcess(Process.myPid())
-                return START_NOT_STICKY
             }
-            else -> {
-                startPlugin()
-                return START_STICKY
-            }
+            else -> stopSelf(startId)
         }
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -128,6 +125,6 @@ internal class CliPluginService : Service() {
                 tmp.copyTo(stateFile, overwrite = true)
                 tmp.delete()
             }
-        }
+        }.onFailure { runCatching { tmp.delete() } }
     }
 }

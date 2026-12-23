@@ -185,7 +185,29 @@ class SyncthingConfigAndBackupTest {
         assertTrue(d4.shouldStop)
         assertEquals(60_000L, d4.elapsedMs)
 
-        // 触发停机后自动归零
+        // 若当次停机超时未调用 reset()，下一轮应继续立即触发停机而非重等 60s
+        val d5 = debouncer.onConditionUnmatched(nowMs = 165_000L)
+        assertTrue(d5.shouldStop)
+        assertEquals(65_000L, d5.elapsedMs)
+
+        // 外部确认停机成功后调用 reset() 归零
+        assertTrue(debouncer.reset())
         assertFalse(debouncer.reset())
+    }
+
+    @Test
+    fun `launch options detects runtime parameter changes requiring process restart`() {
+        val base = SyncthingLaunchOptions(guiPort = 18384, localDiscovery = true, proxy = "")
+        // 相同参数且运行端口一致：不重启
+        assertFalse(base.requiresRestart(runningGuiPort = 18384, applied = base))
+        assertFalse(base.requiresRestart(runningGuiPort = 18384, applied = null))
+
+        // guiPort / localDiscovery / proxy 任一变化：需要重启
+        assertTrue(base.copy(guiPort = 18385).requiresRestart(runningGuiPort = 18384, applied = base))
+        assertTrue(base.copy(localDiscovery = false).requiresRestart(runningGuiPort = 18384, applied = base))
+        assertTrue(base.copy(proxy = "socks5://127.0.0.1:7890").requiresRestart(runningGuiPort = 18384, applied = base))
+
+        // 进程重启后内存 applied 丢失，但快照端口与新配置端口不一致：需要重启
+        assertTrue(base.copy(guiPort = 19384).requiresRestart(runningGuiPort = 18384, applied = null))
     }
 }

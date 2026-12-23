@@ -22,12 +22,16 @@ internal object SyncthingPluginManager {
 
     private val lock = Any()
     private val stopDebouncer = SyncthingConditionStopDebouncer(CONDITION_STOP_DELAY_MS)
+    private var appliedLaunchOptions: SyncthingLaunchOptions? = null
 
     @Volatile private var currentConfig: SyncthingConfig = SyncthingConfig()
     @Volatile private var configuredCoreUrl: String = ""
     @Volatile private var configuredDownloadProxy: String = ""
 
     fun activeGuiPort(): Int = currentConfig.guiPort.takeIf { it in 1024..65535 } ?: SyncthingPaths.DEFAULT_GUI_PORT
+
+    /** 返回当前 `:syncthing` 实际监听端口（进程存活且快照有效时优先快照，否则回退配置端口）。 */
+    fun runningGuiPort(context: Context): Int = SyncthingRuntimeProbe.resolveRunningGuiPort(context, activeGuiPort())
 
     fun activeCoreUrl(): String = configuredCoreUrl
 
@@ -52,97 +56,113 @@ internal object SyncthingPluginManager {
     /** 同步主配置中的 `plugin.syncthingCore` 与 `syncthing` 段，并按需触发条件评估。 */
     fun syncFromAppConfig(context: Context, appConfig: AppConfig?) {
         val appCtx = context.applicationContext
-        currentConfig = appConfig?.syncthing ?: SyncthingConfig()
-        configuredCoreUrl = appConfig?.plugin?.syncthingCore?.trim().orEmpty()
-        configuredDownloadProxy = appConfig?.plugin?.downloadProxy?.trim().orEmpty()
-        evaluateAndSync(appCtx, autoDownloadIfConfigured = true)
+        synchronized(lock) {
+            currentConfig = appConfig?.syncthing ?: SyncthingConfig()
+            configuredCoreUrl = appConfig?.plugin?.syncthingCore?.trim().orEmpty()
+            configuredDownloadProxy = appConfig?.plugin?.downloadProxy?.trim().orEmpty()
+            evaluateAndSyncLocked(appCtx, autoDownloadIfConfigured = true)
+        }
     }
 
     /** ForwardService 统一 Ticker 周期调用：检测条件变化并自动启停 `:syncthing`。 */
     fun onTick(context: Context) {
-        evaluateAndSync(context.applicationContext, autoDownloadIfConfigured = false)
+        synchronized(lock) {
+            evaluateAndSyncLocked(context.applicationContext, autoDownloadIfConfigured = false)
+        }
     }
 
-    private fun evaluateAndSync(context: Context, autoDownloadIfConfigured: Boolean) {
-        synchronized(lock) {
-            val mode = getControlMode(context)
-            val condResult =
-                if (mode == SyncthingControlMode.AUTO && currentConfig.enabled) {
-                    evaluateConditions(context)
-                } else {
-                    null
-                }
-            val shouldRun =
-                when (mode) {
-                    SyncthingControlMode.FORCE_START -> true
-                    SyncthingControlMode.FORCE_STOP -> false
-                    SyncthingControlMode.AUTO -> currentConfig.enabled && (condResult?.enabled == true)
-                }
-
-            val soFile = PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
-            if (shouldRun && (!soFile.exists() || soFile.length() == 0L)) {
-                if (autoDownloadIfConfigured && configuredCoreUrl.isNotEmpty()) {
-                    runCatching {
-                        SyncthingProcessController.installCore(
-                            context,
-                            configuredCoreUrl,
-                            configuredDownloadProxy.ifBlank { null },
-                        )
-                    }.onFailure { e ->
-                        LogManager.logWarn(TAG, "自动下载 syncthing 核心插件失败: ${e.message}")
-                    }
-                }
+    private fun evaluateAndSyncLocked(context: Context, autoDownloadIfConfigured: Boolean) {
+        val mode = getControlMode(context)
+        val condResult =
+            if (mode == SyncthingControlMode.AUTO && currentConfig.enabled) {
+                evaluateConditions(context)
+            } else {
+                null
+            }
+        val shouldRun =
+            when (mode) {
+                SyncthingControlMode.FORCE_START -> true
+                SyncthingControlMode.FORCE_STOP -> false
+                SyncthingControlMode.AUTO -> currentConfig.enabled && (condResult?.enabled == true)
             }
 
-            val installed = PluginManager.isInstalled(context, SyncthingPaths.PLUGIN_NAME)
-            if (!installed) {
-                stopDebouncer.reset()
-                if (isActuallyRunning(context)) {
-                    stopAndWaitInternal(context, STOP_WAIT_MS)
+        val soFile = PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
+        if (shouldRun && (!soFile.exists() || soFile.length() == 0L)) {
+            if (autoDownloadIfConfigured && configuredCoreUrl.isNotEmpty()) {
+                runCatching {
+                    SyncthingProcessController.installCore(
+                        context,
+                        configuredCoreUrl,
+                        configuredDownloadProxy.ifBlank { null },
+                    )
+                }.onFailure { e ->
+                    LogManager.logWarn(TAG, "自动下载 syncthing 核心插件失败: ${e.message}")
                 }
-                return
             }
+        }
 
-            val running = isActuallyRunning(context)
-            if (shouldRun) {
-                if (stopDebouncer.reset()) {
-                    LogManager.logInfo(TAG, "Syncthing 运行条件已恢复，取消延迟停机")
-                }
-                if (!running) {
-                    startInternal(context)
-                }
-                return
+        val installed = PluginManager.isInstalled(context, SyncthingPaths.PLUGIN_NAME)
+        if (!installed) {
+            stopDebouncer.reset()
+            if (isActuallyRunning(context)) {
+                stopAndWaitInternal(context, STOP_WAIT_MS)
             }
+            return
+        }
 
+        val running = isActuallyRunning(context)
+        if (shouldRun) {
+            if (stopDebouncer.reset()) {
+                LogManager.logInfo(TAG, "Syncthing 运行条件已恢复，取消延迟停机")
+            }
+            val desiredOptions = currentLaunchOptions()
+            val runningGuiPort = SyncthingRuntimeProbe.readStateJson(context)?.optInt("guiPort", 0)?.takeIf { it > 0 }
             if (!running) {
-                stopDebouncer.reset()
-                return
-            }
-
-            // 仅在 AUTO 且已启用但网络/充电等条件暂不满足时启用延迟防抖，避免网络波动频繁杀进程重扫
-            val isConditionTransientStop =
-                mode == SyncthingControlMode.AUTO && currentConfig.enabled && condResult?.enabled == false
-            if (isConditionTransientStop) {
-                val decision = stopDebouncer.onConditionUnmatched(SystemClock.elapsedRealtime())
-                if (!decision.shouldStop) {
-                    if (decision.justEntered) {
-                        val reason = condResult.reason ?: "条件不满足"
-                        LogManager.logInfo(
-                            TAG,
-                            "Syncthing 条件暂不满足（$reason），将在 ${CONDITION_STOP_DELAY_MS / 1000}s 后停止并退出进程",
-                        )
-                    }
-                    return
-                }
+                startInternal(context)
+            } else if (desiredOptions.requiresRestart(runningGuiPort, appliedLaunchOptions)) {
                 LogManager.logInfo(
                     TAG,
-                    "Syncthing 条件持续不满足已达 ${decision.elapsedMs / 1000}s，开始优雅停止并退出进程",
+                    "Syncthing 运行参数已变更（guiPort=${desiredOptions.guiPort}, localDiscovery=${desiredOptions.localDiscovery}），重启进程生效",
                 )
-            } else {
-                stopDebouncer.reset()
+                if (stopAndWaitInternal(context, STOP_WAIT_MS)) {
+                    startInternal(context)
+                } else {
+                    LogManager.logWarn(TAG, "Syncthing 参数变更重启前停机超时，延后至下一周期重试")
+                }
             }
+            return
+        }
 
-            stopAndWaitInternal(context, STOP_WAIT_MS)
+        if (!running) {
+            stopDebouncer.reset()
+            return
+        }
+
+        // 仅在 AUTO 且已启用但网络/充电等条件暂不满足时启用延迟防抖，避免网络波动频繁杀进程重扫
+        val isConditionTransientStop =
+            mode == SyncthingControlMode.AUTO && currentConfig.enabled && condResult?.enabled == false
+        if (isConditionTransientStop) {
+            val decision = stopDebouncer.onConditionUnmatched(SystemClock.elapsedRealtime())
+            if (!decision.shouldStop) {
+                if (decision.justEntered) {
+                    val reason = condResult.reason ?: "条件不满足"
+                    LogManager.logInfo(
+                        TAG,
+                        "Syncthing 条件暂不满足（$reason），将在 ${CONDITION_STOP_DELAY_MS / 1000}s 后停止并退出进程",
+                    )
+                }
+                return
+            }
+            LogManager.logInfo(
+                TAG,
+                "Syncthing 条件持续不满足已达 ${decision.elapsedMs / 1000}s，开始优雅停止并退出进程",
+            )
+        } else {
+            stopDebouncer.reset()
+        }
+
+        if (stopAndWaitInternal(context, STOP_WAIT_MS)) {
+            stopDebouncer.reset()
         }
     }
 
@@ -212,9 +232,8 @@ internal object SyncthingPluginManager {
                 if (wasRunning) {
                     check(stopAndWaitInternal(appCtx, STOP_WAIT_MS)) { "更新前停止 Syncthing 失败" }
                 }
-                // 结束独立进程以确保重新 dlopen 加载新版 .so
-                SyncthingProcessController.killIsolatedProcess(appCtx)
-                Thread.sleep(200)
+                // 确保独立进程彻底退出后再替换 .so，避免覆写已 mmap 共享库且不反向拉起新进程
+                SyncthingProcessController.ensureProcessExited(appCtx, activeGuiPort())
 
                 SyncthingProcessController.installCore(appCtx, trimmed, proxyAddress)
 
@@ -235,8 +254,7 @@ internal object SyncthingPluginManager {
                 if (wasRunning) {
                     check(stopAndWaitInternal(appCtx, STOP_WAIT_MS)) { "回滚前停止 Syncthing 失败" }
                 }
-                SyncthingProcessController.killIsolatedProcess(appCtx)
-                Thread.sleep(200)
+                SyncthingProcessController.ensureProcessExited(appCtx, activeGuiPort())
 
                 PluginManager.rollbackFromBackup(appCtx, SyncthingPaths.PLUGIN_NAME).getOrThrow()
 
@@ -317,17 +335,26 @@ internal object SyncthingPluginManager {
 
     // ── 内部实现 ──────────────────────────────────────────────────────────────
 
-    private fun startInternal(context: Context) {
-        SyncthingProcessController.start(
-            context = context,
+    private fun currentLaunchOptions(): SyncthingLaunchOptions =
+        SyncthingLaunchOptions(
             guiPort = activeGuiPort(),
             localDiscovery = currentConfig.localDiscovery,
-            proxy = currentConfig.proxy,
+            proxy = currentConfig.proxy.trim(),
         )
+
+    private fun startInternal(context: Context) {
+        val options = currentLaunchOptions()
+        SyncthingProcessController.start(context = context, options = options)
+        appliedLaunchOptions = options
     }
 
-    private fun stopAndWaitInternal(context: Context, timeoutMs: Long): Boolean =
-        SyncthingProcessController.stopAndWait(context, activeGuiPort(), timeoutMs)
+    private fun stopAndWaitInternal(context: Context, timeoutMs: Long): Boolean {
+        val stopped = SyncthingProcessController.stopAndWait(context, activeGuiPort(), timeoutMs)
+        if (stopped) {
+            appliedLaunchOptions = null
+        }
+        return stopped
+    }
 
     private fun isActuallyRunning(context: Context): Boolean =
         SyncthingRuntimeProbe.isCoreRunning(context, activeGuiPort())

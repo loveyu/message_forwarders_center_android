@@ -18,80 +18,110 @@ import java.util.zip.GZIPInputStream
 internal object SyncthingProcessController {
     private const val TAG = "SYNCTHING_PROC"
     private const val START_WAIT_MS = 12_000L
+    private const val START_FAIL_STOP_WAIT_MS = 6_000L
     private const val PROCESS_EXIT_WAIT_MS = 2_000L
 
     private val bindGuard = Any()
     private var serviceBound = false
+    private var boundContext: Context? = null
     private val serviceConnection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                synchronized(bindGuard) { serviceBound = false }
+                // BIND_AUTO_CREATE 在远端崩溃后 AMS 仍会维持绑定并尝试重建，显式解绑以交还主进程条件控制
+                unbindIfBound()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                unbindIfBound()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                unbindIfBound()
             }
         }
 
-    /** 拉起 `:syncthing` 服务并同步等待本地 REST API 就绪。 */
+    /** 拉起 `:syncthing` 服务并同步等待本地 REST API 就绪；失败或超时时立即解绑停服，避免残留进程阻塞后续重试。 */
     fun start(
         context: Context,
-        guiPort: Int,
-        localDiscovery: Boolean,
-        proxy: String,
+        options: SyncthingLaunchOptions,
     ) {
+        val guiPort = options.guiPort
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
         val startMs = System.currentTimeMillis()
         val intent =
             Intent(context, SyncthingPluginService::class.java).apply {
                 action = SyncthingPluginService.ACTION_START
                 putExtra(SyncthingPluginService.EXTRA_GUI_PORT, guiPort)
-                putExtra(SyncthingPluginService.EXTRA_LOCAL_DISCOVERY, localDiscovery)
-                putExtra(SyncthingPluginService.EXTRA_PROXY, proxy)
+                putExtra(SyncthingPluginService.EXTRA_LOCAL_DISCOVERY, options.localDiscovery)
+                putExtra(SyncthingPluginService.EXTRA_PROXY, options.proxy)
             }
-        // 先绑定服务以继承宿主前台优先级并绕开 Android 8+ 后台 startService 限制
-        bind(context, intent)
-        // 已绑定时再发一次 startService 以传递最新的 guiPort/proxy 等参数；若后台受限被拒由 onBind 启动链路兜底
-        runCatching { context.startService(intent) }.onFailure { e ->
-            LogManager.logDebug(TAG, "startService 降级走已绑定通道: ${e.message}")
-        }
+        try {
+            // 先绑定服务以继承宿主前台优先级并绕开 Android 8+ 后台 startService 限制
+            bind(context, intent)
+            // 已绑定时再发一次 startService 以传递最新的 guiPort/proxy 等参数；若后台受限被拒由 onBind 启动链路兜底
+            runCatching { context.startService(intent) }.onFailure { e ->
+                LogManager.logDebug(TAG, "startService 降级走已绑定通道: ${e.message}")
+            }
 
-        val deadline = startMs + START_WAIT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (SyncthingRestClient.isAlive(guiPort, apiKey)) {
-                return
+            val deadline = startMs + START_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (SyncthingRestClient.isAlive(guiPort, apiKey)) {
+                    return
+                }
+                val snap = SyncthingRuntimeProbe.readStateJson(context)
+                val err = snap?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+                if (err != null && snap.optBoolean("running", false).not() && snap.optLong("updatedAtMs", 0L) >= startMs) {
+                    throw IllegalStateException(err)
+                }
+                Thread.sleep(150)
             }
-            val snap = SyncthingRuntimeProbe.readStateJson(context)
-            val err = snap?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
-            if (err != null && snap.optBoolean("running", false).not() && snap.optLong("updatedAtMs", 0L) >= startMs) {
-                throw IllegalStateException(err)
+            val lastErr = SyncthingRuntimeProbe.readStateJson(context)?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+            throw IllegalStateException(
+                if (lastErr != null) "Syncthing 启动超时: $lastErr"
+                else "等待 Syncthing 本地服务就绪超时（${START_WAIT_MS}ms，端口 $guiPort）",
+            )
+        } catch (t: Throwable) {
+            // 清理失败绑定与残留服务；若慢启动恰在超时边界已持锁/就绪则走优雅停机，避免强杀或残留进程阻塞重试
+            unbind(context)
+            runCatching { context.stopService(Intent(context, SyncthingPluginService::class.java)) }
+            if (SyncthingRuntimeProbe.isCoreRunning(context, guiPort)) {
+                stopAndWait(context, guiPort, START_FAIL_STOP_WAIT_MS)
+            } else {
+                ensureProcessExited(context, guiPort)
             }
-            Thread.sleep(150)
+            throw t
         }
-        val lastErr = SyncthingRuntimeProbe.readStateJson(context)?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
-        throw IllegalStateException(
-            if (lastErr != null) "Syncthing 启动超时: $lastErr"
-            else "等待 Syncthing 本地服务就绪超时（${START_WAIT_MS}ms，端口 $guiPort）",
-        )
     }
 
     /** 触发优雅停机并等待核心释放文件锁，随后等待 `:syncthing` 独立进程彻底退出以释放内存。 */
     fun stopAndWait(
         context: Context,
-        guiPort: Int,
+        fallbackGuiPort: Int,
         timeoutMs: Long,
     ): Boolean {
+        val snap = SyncthingRuntimeProbe.readStateJson(context)
+        val runningGuiPort = snap?.optInt("guiPort", fallbackGuiPort)?.takeIf { it in 1024..65535 } ?: fallbackGuiPort
+        val oldPid = snap?.optInt("pid", 0) ?: 0
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
-        val oldPid = SyncthingRuntimeProbe.readStateJson(context)?.optInt("pid", 0) ?: 0
+        val restAlive = SyncthingRestClient.isAlive(runningGuiPort, apiKey)
+        val pidAlive = oldPid > 0 && SyncthingRuntimeProbe.isProcessAlive(oldPid, context.packageName)
+        val lockHeld = SyncthingRuntimeProbe.isFileLockHeld(SyncthingPaths.lockFile(context))
 
-        // 先通过 REST API + ACTION_STOP 双路径触发优雅停机（确保后台 startService 受限时 REST 仍能优雅关停 SQLite）
-        if (SyncthingRestClient.isAlive(guiPort, apiKey)) {
-            runCatching { SyncthingRestClient.requestShutdown(guiPort, apiKey) }
+        // 优先使用快照中实际监听的 guiPort 发起 REST shutdown（防止热改 guiPort 后停机端口错位）
+        if (restAlive) {
+            runCatching { SyncthingRestClient.requestShutdown(runningGuiPort, apiKey) }
         }
-        runCatching {
-            context.startService(
-                Intent(context, SyncthingPluginService::class.java).apply {
-                    action = SyncthingPluginService.ACTION_STOP
-                },
-            )
+        // 仅在进程或核心确实存活时才投递 ACTION_STOP，避免已停机状态下反向拉起空进程与紧接 restart() 竞态
+        if (pidAlive || restAlive || lockHeld) {
+            runCatching {
+                context.startService(
+                    Intent(context, SyncthingPluginService::class.java).apply {
+                        action = SyncthingPluginService.ACTION_STOP
+                    },
+                )
+            }
         }
         // 解绑并调用受全场景允许的 stopService，确保服务可正常走完生命周期
         unbind(context)
@@ -100,17 +130,17 @@ internal object SyncthingProcessController {
         val deadline = System.currentTimeMillis() + timeoutMs
         var stopped = false
         while (System.currentTimeMillis() < deadline) {
-            if (!SyncthingRuntimeProbe.isCoreRunning(context, guiPort)) {
+            if (!SyncthingRuntimeProbe.isCoreRunning(context, runningGuiPort)) {
                 stopped = true
                 break
             }
             Thread.sleep(150)
         }
         if (!stopped) {
-            stopped = !SyncthingRuntimeProbe.isCoreRunning(context, guiPort)
+            stopped = !SyncthingRuntimeProbe.isCoreRunning(context, runningGuiPort)
         }
         if (stopped) {
-            waitForProcessExit(context, guiPort, oldPid)
+            waitForProcessExit(context, runningGuiPort, oldPid)
             SyncthingRuntimeProbe.markStateStopped(context)
         }
         return stopped
@@ -121,20 +151,26 @@ internal object SyncthingProcessController {
         synchronized(bindGuard) {
             if (!serviceBound) return
             serviceBound = false
-            runCatching { context.unbindService(serviceConnection) }
+            val targetCtx = boundContext ?: context.applicationContext
+            boundContext = null
+            runCatching { targetCtx.unbindService(serviceConnection) }
         }
     }
 
-    /** 触发独立进程终止（供热更新/回滚前确保旧 `.so` 彻底卸载）。 */
-    fun killIsolatedProcess(context: Context) {
+    /**
+     * 确保 `:syncthing` 独立进程已彻底退出（供 `.so` 热更新/回滚或启动失败清理使用）：
+     * 若进程已退出则直接返回，不再反向拉起新进程；若仍驻留则解绑、停服并等待其退出。
+     */
+    fun ensureProcessExited(context: Context, fallbackGuiPort: Int) {
         unbind(context)
-        runCatching {
-            context.startService(
-                Intent(context, SyncthingPluginService::class.java).apply {
-                    action = SyncthingPluginService.ACTION_RESTART_KILL
-                },
-            )
+        val snap = SyncthingRuntimeProbe.readStateJson(context)
+        val pid = snap?.optInt("pid", 0) ?: 0
+        if (pid <= 0 || !SyncthingRuntimeProbe.isProcessAlive(pid, context.packageName)) {
+            return
         }
+        val runningGuiPort = snap?.optInt("guiPort", fallbackGuiPort)?.takeIf { it in 1024..65535 } ?: fallbackGuiPort
+        runCatching { context.stopService(Intent(context, SyncthingPluginService::class.java)) }
+        waitForProcessExit(context, runningGuiPort, pid)
     }
 
     /** 从远程 URL 或本地文件（支持 `.gz`）安装或更新 `libsyncthing_plugin.so`。 */
@@ -170,12 +206,31 @@ internal object SyncthingProcessController {
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
+    private fun unbindIfBound() {
+        synchronized(bindGuard) {
+            val ctx = boundContext
+            if (!serviceBound && ctx == null) return
+            serviceBound = false
+            boundContext = null
+            if (ctx != null) {
+                runCatching { ctx.unbindService(serviceConnection) }
+            }
+        }
+    }
+
     private fun bind(context: Context, intent: Intent) {
+        val appCtx = context.applicationContext
         synchronized(bindGuard) {
             if (serviceBound) return
             runCatching {
-                val ok = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-                serviceBound = ok
+                val ok = appCtx.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+                if (ok) {
+                    serviceBound = true
+                    boundContext = appCtx
+                } else {
+                    // Android 规范：bindService 返回 false 仍需 unbind 释放客户端侧记录
+                    runCatching { appCtx.unbindService(serviceConnection) }
+                }
             }.onFailure { e ->
                 LogManager.logWarn(TAG, "bindService(:syncthing) 失败: ${e.message}")
             }
@@ -206,6 +261,19 @@ internal object SyncthingProcessController {
     }
 }
 
+/** 启动 `:syncthing` 所需的运行参数快照，用于判定热更新是否需要重启进程。 */
+internal data class SyncthingLaunchOptions(
+    val guiPort: Int,
+    val localDiscovery: Boolean,
+    val proxy: String,
+) {
+    fun requiresRestart(runningGuiPort: Int?, applied: SyncthingLaunchOptions?): Boolean {
+        if (applied != null && applied != this) return true
+        if (runningGuiPort != null && runningGuiPort in 1024..65535 && runningGuiPort != guiPort) return true
+        return false
+    }
+}
+
 /**
  * 条件不满足时的延迟停机防抖状态机：
  * 网络波动期间持续不满足达到 [delayMs] 才允许停机退出进程，期间条件恢复则立即取消。
@@ -230,7 +298,7 @@ internal class SyncthingConditionStopDebouncer(
         }
         val elapsed = (nowMs - unmatchedSinceMs).coerceAtLeast(0L)
         if (elapsed >= delayMs) {
-            unmatchedSinceMs = 0L
+            // 保留 unmatchedSinceMs，直到外部确认停机成功后再调用 reset()，避免停机超时后重新空等一整轮
             return Decision(shouldStop = true, justEntered = false, elapsedMs = elapsed)
         }
         return Decision(shouldStop = false, justEntered = false, elapsedMs = elapsed)

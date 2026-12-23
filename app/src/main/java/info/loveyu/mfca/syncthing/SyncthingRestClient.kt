@@ -14,6 +14,7 @@ import org.json.JSONObject
  */
 internal object SyncthingRestClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private const val FOLDER_SUMMARY_BUDGET_MS = 3_000L
 
     private val client: OkHttpClient =
         OkHttpClient.Builder()
@@ -40,7 +41,7 @@ internal object SyncthingRestClient {
                 .build()
         return runCatching {
             pingClient.newCall(req).execute().use { resp ->
-                resp.isSuccessful && (resp.body?.string()?.contains("pong") == true)
+                resp.isSuccessful && resp.body.string().contains("pong")
             }
         }.getOrDefault(false)
     }
@@ -69,9 +70,10 @@ internal object SyncthingRestClient {
         return connected to total
     }
 
-    /** 查询所有已配置目录及其当前状态摘要。 */
+    /** 查询所有已配置目录及其当前状态摘要（带总时间预算上限，防止高负载扫描期串行阻塞过久）。 */
     fun fetchFolderSummaries(guiPort: Int, apiKey: String): List<SyncthingFolderSummary> {
         val foldersArr = getJsonArray(guiPort, apiKey, "/rest/config/folders") ?: return emptyList()
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FOLDER_SUMMARY_BUDGET_MS)
         val result = mutableListOf<SyncthingFolderSummary>()
         for (i in 0 until foldersArr.length()) {
             val f = foldersArr.optJSONObject(i) ?: continue
@@ -83,8 +85,8 @@ internal object SyncthingRestClient {
             var state = if (paused) "paused" else "unknown"
             var needItems = 0L
             var globalFiles = 0L
-            if (!paused) {
-                val dbStatus = getJsonObject(guiPort, apiKey, "/rest/db/status?folder=${urlEncode(id)}")
+            if (!paused && System.nanoTime() < deadlineNs) {
+                val dbStatus = getJsonObject(guiPort, apiKey, "/rest/db/status?folder=${urlEncode(id)}", httpClient = pingClient)
                 if (dbStatus != null) {
                     state = dbStatus.optString("state", "unknown")
                     needItems = dbStatus.optLong("needTotalItems", 0L)
@@ -116,7 +118,12 @@ internal object SyncthingRestClient {
     fun requestShutdown(guiPort: Int, apiKey: String): Boolean =
         postEmpty(guiPort, apiKey, "/rest/system/shutdown")
 
-    private fun getJsonObject(guiPort: Int, apiKey: String, path: String): JSONObject? {
+    private fun getJsonObject(
+        guiPort: Int,
+        apiKey: String,
+        path: String,
+        httpClient: OkHttpClient = client,
+    ): JSONObject? {
         val req =
             Request.Builder()
                 .url("http://127.0.0.1:$guiPort$path")
@@ -124,9 +131,9 @@ internal object SyncthingRestClient {
                 .get()
                 .build()
         return runCatching {
-            client.newCall(req).execute().use { resp ->
+            httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string()?.trim().orEmpty()
+                val body = resp.body.string().trim()
                 if (body.startsWith("{")) JSONObject(body) else null
             }
         }.getOrNull()
@@ -142,7 +149,7 @@ internal object SyncthingRestClient {
         return runCatching {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string()?.trim().orEmpty()
+                val body = resp.body.string().trim()
                 if (body.startsWith("[")) JSONArray(body) else null
             }
         }.getOrNull()

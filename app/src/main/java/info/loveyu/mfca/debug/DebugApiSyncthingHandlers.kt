@@ -182,8 +182,9 @@ internal class DebugApiSyncthingHandlers(
         }
 
         val subPath = rawUri.removePrefix(UI_PROXY_PREFIX).ifEmpty { "/" }
-        val queryStr = stripTicketFromQuery(session.queryParameterString)
-        val guiPort = SyncthingPluginManager.activeGuiPort()
+        // NanoHTTPD 2.3.1 Keep-Alive 复用连接时无 query 请求可能残留旧 queryParameterString，用重建的 parameters 判空防护
+        val queryStr = if (session.parameters.isNullOrEmpty()) "" else stripTicketFromQuery(session.queryParameterString)
+        val guiPort = SyncthingPluginManager.runningGuiPort(context)
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
         val targetUrl =
             buildString {
@@ -230,7 +231,7 @@ internal class DebugApiSyncthingHandlers(
 
         return try {
             proxyClient.newCall(reqBuilder.build()).execute().use { upstream ->
-                val respBytes = readBoundedUpstream(upstream.body?.byteStream())
+                val respBytes = readBoundedUpstream(upstream.body.byteStream())
                 val mime = upstream.header("Content-Type") ?: "application/octet-stream"
                 val status = Status.lookup(upstream.code) ?: Status.OK
                 NanoHTTPD.newFixedLengthResponse(
@@ -282,8 +283,7 @@ internal class DebugApiSyncthingHandlers(
         return out.toByteArray()
     }
 
-    private fun readBoundedUpstream(stream: java.io.InputStream?): ByteArray {
-        if (stream == null) return ByteArray(0)
+    private fun readBoundedUpstream(stream: java.io.InputStream): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0

@@ -14,6 +14,7 @@ import info.loveyu.mfca.plugin.SyncthingPluginCore
 import java.io.File
 import java.net.Inet4Address
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 /**
@@ -28,7 +29,6 @@ internal class SyncthingPluginService : Service() {
         private const val TAG = "SYNCTHING_SVC"
         const val ACTION_START = "info.loveyu.mfca.syncthing.START"
         const val ACTION_STOP = "info.loveyu.mfca.syncthing.STOP"
-        const val ACTION_RESTART_KILL = "info.loveyu.mfca.syncthing.RESTART_KILL"
 
         const val EXTRA_GUI_PORT = "gui_port"
         const val EXTRA_LOCAL_DISCOVERY = "local_discovery"
@@ -36,6 +36,7 @@ internal class SyncthingPluginService : Service() {
 
         private val lock = Any()
         private val core = SyncthingPluginCore()
+        private val startSeq = AtomicLong(0L)
         private val worker =
             Executors.newSingleThreadExecutor { r ->
                 Thread(r, "syncthing-service-worker").apply { isDaemon = true }
@@ -43,6 +44,7 @@ internal class SyncthingPluginService : Service() {
 
         @Volatile private var multicastLock: WifiManager.MulticastLock? = null
         @Volatile private var activeGuiPort: Int = SyncthingPaths.DEFAULT_GUI_PORT
+        @Volatile private var lastError: String? = null
     }
 
     private val localBinder = Binder()
@@ -57,15 +59,15 @@ internal class SyncthingPluginService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP, ACTION_RESTART_KILL -> {
-                worker.execute { stopPluginAndExitProcess() }
-                return START_NOT_STICKY
+            ACTION_START -> dispatchStart(intent)
+            ACTION_STOP -> {
+                val expectedSeq = startSeq.get()
+                worker.execute { stopPluginAndExitProcess(expectedSeq, clearLastError = true) }
             }
-            else -> {
-                dispatchStart(intent)
-                return START_STICKY
-            }
+            // 显式拒绝 null Intent（系统重建）或未知 action，避免绕过主进程条件与控制模式擅自拉起
+            else -> stopSelf(startId)
         }
+        return START_NOT_STICKY
     }
 
     private fun dispatchStart(intent: Intent?) {
@@ -75,13 +77,15 @@ internal class SyncthingPluginService : Service() {
                 ?: SyncthingPaths.DEFAULT_GUI_PORT
         val localDiscovery = intent?.getBooleanExtra(EXTRA_LOCAL_DISCOVERY, true) ?: true
         val proxy = intent?.getStringExtra(EXTRA_PROXY).orEmpty().trim()
+        startSeq.incrementAndGet()
         worker.execute { startPlugin(guiPort, localDiscovery, proxy) }
     }
 
     override fun onDestroy() {
         releaseMulticastLock()
+        val expectedSeq = startSeq.get()
         // 避免在主线程阻塞等待 SQLite 关闭触发 ANR；确保在串行 worker 中优雅停机后退出独立进程释放内存
-        worker.execute { stopPluginAndExitProcess() }
+        worker.execute { stopPluginAndExitProcess(expectedSeq, clearLastError = false) }
         super.onDestroy()
     }
 
@@ -90,17 +94,24 @@ internal class SyncthingPluginService : Service() {
             val appCtx = applicationContext
             val soFile = PluginManager.getInstalledPath(appCtx, SyncthingPaths.PLUGIN_NAME)
             if (!soFile.exists() || soFile.length() == 0L) {
-                writeState(running = false, guiPort = guiPort, error = "未安装 libsyncthing_plugin.so")
+                lastError = "未安装 libsyncthing_plugin.so"
+                writeState(running = false, guiPort = guiPort, error = lastError)
                 return
             }
 
             if (core.isRunning() && activeGuiPort == guiPort) {
+                lastError = null
                 writeState(running = true, guiPort = guiPort, error = null)
                 return
             }
             if (core.isRunning() && activeGuiPort != guiPort) {
-                stopPluginLocked()
+                stopPluginLocked(clearLastError = true)
             }
+
+            // 在耗时 dlopen/启动前先落盘本进程 PID，确保主进程启动超时或清理路径能准确识别并回收本进程
+            activeGuiPort = guiPort
+            lastError = null
+            writeState(running = false, guiPort = guiPort, error = null)
 
             try {
                 if (!core.isLoaded()) {
@@ -161,6 +172,7 @@ internal class SyncthingPluginService : Service() {
                 }
 
                 activeGuiPort = guiPort
+                lastError = null
                 writeState(running = true, guiPort = guiPort, error = null)
                 Log.i(
                     TAG,
@@ -169,30 +181,39 @@ internal class SyncthingPluginService : Service() {
             } catch (t: Throwable) {
                 releaseMulticastLock()
                 val err = t.message ?: t::class.java.simpleName
+                lastError = err
                 writeState(running = false, guiPort = guiPort, error = err)
                 Log.e(TAG, ":syncthing 启动失败: $err")
             }
         }
     }
 
-    /** 优雅停机并退出 `:syncthing` 独立进程，彻底释放 Go c-shared 运行时与 SQLite 缓存内存。 */
-    private fun stopPluginAndExitProcess() {
+    /** 优雅停机并退出 `:syncthing` 独立进程；若期间已收到新启动代次则放弃退出，防止陈旧停机误杀新启动。 */
+    private fun stopPluginAndExitProcess(expectedSeq: Long, clearLastError: Boolean) {
         synchronized(lock) {
-            stopPluginLocked()
+            if (startSeq.get() != expectedSeq) {
+                Log.i(TAG, ":syncthing 忽略过期停机任务 (expectedSeq=$expectedSeq, currentSeq=${startSeq.get()})")
+                return
+            }
+            stopPluginLocked(clearLastError = clearLastError)
             stopSelf()
             Log.i(TAG, ":syncthing 退出独立进程以释放内存 (pid=${Process.myPid()})")
             Process.killProcess(Process.myPid())
         }
     }
 
-    private fun stopPluginLocked() {
+    private fun stopPluginLocked(clearLastError: Boolean) {
+        val wasRunning = core.isRunning()
         try {
-            if (core.isRunning()) {
+            if (wasRunning) {
                 core.stop()
             }
         } finally {
             releaseMulticastLock()
-            writeState(running = false, guiPort = activeGuiPort, error = null)
+            if (clearLastError || wasRunning) {
+                lastError = null
+            }
+            writeState(running = false, guiPort = activeGuiPort, error = lastError)
             Log.i(TAG, ":syncthing 已优雅停止 (pid=${Process.myPid()})")
         }
     }
@@ -260,6 +281,6 @@ internal class SyncthingPluginService : Service() {
                 tmp.copyTo(stateFile, overwrite = true)
                 tmp.delete()
             }
-        }
+        }.onFailure { runCatching { tmp.delete() } }
     }
 }
