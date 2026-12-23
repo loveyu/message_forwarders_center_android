@@ -8,9 +8,9 @@ import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
+import android.util.Log
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.plugin.SyncthingPluginCore
-import info.loveyu.mfca.util.LogManager
 import java.io.File
 import java.net.Inet4Address
 import java.util.concurrent.Executors
@@ -137,7 +137,9 @@ internal class SyncthingPluginService : Service() {
                     JSONObject().apply {
                         put("SQLITE_TMPDIR", sqliteTmp.absolutePath)
                         put("STVERSIONEXTRA", "FlowGate")
-                        put("GOGC", "100")
+                        // Go 插件侧在 applyEnv() 中通过 runtime/debug 显式应用 GOGC / GOMEMLIMIT
+                        put("GOGC", "50")
+                        put("GOMEMLIMIT", "48MiB")
                         resolveGatewayIpv4(appCtx)?.let { put("FALLBACK_NET_GATEWAY_IPV4", it) }
                         if (proxy.isNotEmpty()) {
                             put("all_proxy", proxy)
@@ -175,7 +177,7 @@ internal class SyncthingPluginService : Service() {
 
                 activeGuiPort = guiPort
                 writeState(running = true, guiPort = guiPort, error = null)
-                LogManager.logInfo(
+                Log.i(
                     TAG,
                     ":syncthing 已启动: pid=${Process.myPid()}, version=${core.version()}, gui=127.0.0.1:$guiPort",
                 )
@@ -183,7 +185,7 @@ internal class SyncthingPluginService : Service() {
                 releaseMulticastLock()
                 val err = t.message ?: t::class.java.simpleName
                 writeState(running = false, guiPort = guiPort, error = err)
-                LogManager.logError(TAG, ":syncthing 启动失败: $err")
+                Log.e(TAG, ":syncthing 启动失败: $err")
             }
         }
     }
@@ -200,7 +202,7 @@ internal class SyncthingPluginService : Service() {
         } finally {
             releaseMulticastLock()
             writeState(running = false, guiPort = activeGuiPort, error = null)
-            LogManager.logInfo(TAG, ":syncthing 已优雅停止 (pid=${Process.myPid()})")
+            Log.i(TAG, ":syncthing 已优雅停止 (pid=${Process.myPid()})")
         }
     }
 
@@ -217,7 +219,7 @@ internal class SyncthingPluginService : Service() {
             ml.acquire()
             multicastLock = ml
         }.onFailure { e ->
-            LogManager.logWarn(TAG, "获取 MulticastLock 失败: ${e.message}")
+            Log.w(TAG, "获取 MulticastLock 失败: ${e.message}")
         }
     }
 

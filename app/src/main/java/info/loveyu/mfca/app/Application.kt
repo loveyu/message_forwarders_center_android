@@ -19,6 +19,10 @@ class Application : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 无头后台服务子进程无 UI 也不复用主进程日志流，跳过无关初始化以降低常驻内存与跨进程日志竞争
+        if (isHeadlessServiceProcess()) {
+            return
+        }
         val preferences = Preferences(this)
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(
@@ -70,14 +74,24 @@ class Application : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (isHeadlessServiceProcess()) return
         LogManager.logWarn("APP", "onTrimMemory(level=$level)")
         flushLogsAsync()
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
+        if (isHeadlessServiceProcess()) return
         LogManager.logWarn("APP", "onLowMemory()")
         flushLogsAsync()
+    }
+
+    private fun isHeadlessServiceProcess(): Boolean {
+        val proc = getProcessName() ?: return false
+        return proc == "$packageName:syncthing" ||
+            proc == "$packageName:cli" ||
+            proc == "$packageName:udp2rawtest" ||
+            proc == "$packageName:udp2rawclienttest"
     }
 
     private fun flushLogsAsync() {

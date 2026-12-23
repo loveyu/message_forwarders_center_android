@@ -4,9 +4,9 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
+import android.util.Log
 import info.loveyu.mfca.plugin.CliPluginCore
 import info.loveyu.mfca.plugin.PluginManager
-import info.loveyu.mfca.util.LogManager
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -84,14 +84,14 @@ internal class CliPluginService : Service() {
                 val cmds = CliPluginManager.parseCommandsJson(core.listCommandsJson())
                 CliPluginManager.syncCommandSymlinks(applicationContext, cmds)
                 writeState(running = true, version = core.version(), commands = cmds, error = null)
-                LogManager.logInfo(
+                Log.i(
                     TAG,
                     "独立进程 :cli 已启动插件: pid=${Process.myPid()}, version=${core.version()}, commands=${cmds.size}",
                 )
             } catch (t: Throwable) {
                 val err = t.message ?: t::class.java.simpleName
                 writeState(running = false, version = core.version(), commands = emptyList(), error = err)
-                LogManager.logError(TAG, ":cli 启动插件失败: $err")
+                Log.e(TAG, ":cli 启动插件失败: $err")
             }
         }
     }
