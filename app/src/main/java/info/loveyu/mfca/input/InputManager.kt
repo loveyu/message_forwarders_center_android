@@ -195,6 +195,7 @@ object InputManager {
         registerNotificationInputs(ctx, config.inputs.notification, inputPluginEngine, timestampedHandler, newEntries)
         registerActionInputs(config.inputs.action, inputPluginEngine, timestampedHandler, newEntries)
         registerSystemInputs(ctx, config.inputs.system, inputPluginEngine, timestampedHandler, newEntries)
+        registerAppMonitorInputs(ctx, config.inputs.appMonitor, inputPluginEngine, timestampedHandler, newEntries)
 
         linkInputConfigs = newLinkInputConfigs
         notificationInputConfigs = newNotificationInputConfigs
@@ -467,6 +468,7 @@ object InputManager {
         val cfg = info.loveyu.mfca.service.ForwardService.currentConfig ?: return null
         val pluginCfg =
             cfg.inputs.system.find { it.name == sourceName }?.plugins
+                ?: cfg.inputs.appMonitor.find { it.name == sourceName }?.plugins
                 ?: cfg.inputs.notification.find { it.name == sourceName }?.plugins
                 ?: cfg.inputs.action.find { it.name == sourceName }?.plugins
                 ?: cfg.inputs.http.find { it.name == sourceName }?.plugins

@@ -389,6 +389,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_tt = tools_sub.add_parser("targets", help="查看或管理程序检查清单")
     p_tt.add_argument("target_action", nargs="?", choices=["list", "delete"], default="list")
     p_tt.add_argument("--id", default="", help="删除时指定检查项 id")
+    p_tm = tools_sub.add_parser("monitors", help="查看主配置托管的后台程序监控状态或执行测试动作")
+    p_tm.add_argument(
+        "monitor_action",
+        nargs="?",
+        choices=["list", "recheck", "test-warning", "test-online", "clear-snooze"],
+        default="list",
+    )
+    p_tm.add_argument("--input", dest="monitor_input", default="", help="appMonitor 输入源名称")
+    p_tm.add_argument("--target", dest="monitor_target", default="", help="监控目标 id")
+    p_tm.add_argument("--force-popup", action="store_true", help="recheck 时强制弹出一次最新状态卡片")
 
     p_script = sub.add_parser("script", help="独立 JS 脚本管理与试跑")
     sc_sub = p_script.add_subparsers(dest="script_cmd", required=True)
@@ -863,6 +873,32 @@ def main() -> int:
                 status, payload = request_api(base_url, token, "POST", "/api/debug/tools/app-check/targets/delete", body=body)
             else:
                 status, payload = request_api(base_url, token, "GET", "/api/debug/tools/app-check/targets")
+            return print_result(status, payload, args.raw)
+        if args.tools_cmd == "monitors":
+            if args.monitor_action == "list":
+                status, payload = request_api(base_url, token, "GET", "/api/debug/tools/app-check/monitors")
+            else:
+                action_map = {
+                    "recheck": "recheck",
+                    "test-warning": "test_warning_popup",
+                    "test-online": "test_online_popup",
+                    "clear-snooze": "clear_snooze",
+                }
+                req_body: dict[str, Any] = {
+                    "inputName": args.monitor_input,
+                    "targetId": args.monitor_target,
+                    "action": action_map[args.monitor_action],
+                    "forcePopup": bool(args.force_popup),
+                }
+                body = json.dumps(req_body).encode("utf-8")
+                status, payload = request_api(
+                    base_url,
+                    token,
+                    "POST",
+                    "/api/debug/tools/app-check/monitors/action",
+                    body=body,
+                    timeout=20.0,
+                )
             return print_result(status, payload, args.raw)
 
     if args.cmd == "script":

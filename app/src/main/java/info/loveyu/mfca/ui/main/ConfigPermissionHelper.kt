@@ -68,7 +68,10 @@ internal object ConfigPermissionHelper {
 
     fun needsNotificationAccess(context: Context, config: AppConfig?): Boolean =
         config != null &&
-            config.inputs.notification.isNotEmpty() &&
+            (config.inputs.notification.isNotEmpty() ||
+                config.inputs.appMonitor.any { mon ->
+                    mon.enabled && mon.targets.any { it.enabled && it.checkNotification && it.packageName.isNotBlank() }
+                }) &&
             !NotificationCaptureService.isNotificationAccessEnabled(context)
 
     fun permissionDisplayName(permission: String): String =

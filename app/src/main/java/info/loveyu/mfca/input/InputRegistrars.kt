@@ -3,11 +3,13 @@ package info.loveyu.mfca.input
 import android.content.Context
 import info.loveyu.mfca.config.models.ActionInputConfig
 import info.loveyu.mfca.config.models.AppConfig
+import info.loveyu.mfca.config.models.AppMonitorInputConfig
 import info.loveyu.mfca.config.models.InputPluginConfig
 import info.loveyu.mfca.config.models.NotificationInputConfig
 import info.loveyu.mfca.config.models.SystemInputConfig
 import info.loveyu.mfca.config.models.Udp2RawInputConfig
 import info.loveyu.mfca.input.action.ActionInput
+import info.loveyu.mfca.input.appmonitor.AppMonitorInput
 import info.loveyu.mfca.input.notification.NotificationInput
 import info.loveyu.mfca.input.plugin.InputPluginDispatcher
 import info.loveyu.mfca.input.plugin.InputSlot0
@@ -49,6 +51,7 @@ internal fun createInputPluginEngine(ctx: Context, config: AppConfig): PluginEng
             config.inputs.notification.mapNotNull { it.plugins }.flatMap { it.front.slots + it.rear.slots } +
             config.inputs.action.mapNotNull { it.plugins }.flatMap { it.front.slots + it.rear.slots } +
             config.inputs.system.mapNotNull { it.plugins }.flatMap { it.front.slots + it.rear.slots } +
+            config.inputs.appMonitor.mapNotNull { it.plugins }.flatMap { it.front.slots + it.rear.slots } +
             config.plugin.input.map { it.slot })
             .distinct()
     engine.installConfiguredSlots(config.plugin.input, config.plugin.downloadProxy)
@@ -196,5 +199,36 @@ internal fun registerSystemInputs(
             ),
         )
         LogManager.logDebug("INPUT", "Registered system input: ${cfg.name}")
+    }
+}
+
+internal fun registerAppMonitorInputs(
+    ctx: Context?,
+    configs: List<AppMonitorInputConfig>,
+    pluginEngine: PluginEngine?,
+    timestampedHandler: (InputMessage) -> Unit,
+    targetEntries: MutableList<InputManager.InputEntry>,
+) {
+    if (configs.isNotEmpty() && ctx == null) {
+        LogManager.logError("INPUT", "Skipping appMonitor inputs: application context not set")
+        return
+    }
+    configs.forEach { cfg ->
+        val input = AppMonitorInput(requireNotNull(ctx), cfg)
+        val dispatcher = createInputDispatcher(pluginEngine, cfg.plugins)
+        input.setOnMessageListener(wrapWithInputPlugin(cfg.name, dispatcher, timestampedHandler))
+        targetEntries.add(
+            InputManager.InputEntry(
+                input = input,
+                config =
+                    InputManager.InputSourceConfig(
+                        name = cfg.name,
+                        enabled = cfg.enabled,
+                        whenCondition = cfg.whenCondition,
+                        deny = cfg.deny,
+                    ),
+            ),
+        )
+        LogManager.logDebug("INPUT", "Registered appMonitor input: ${cfg.name} (${cfg.targets.size} targets)")
     }
 }

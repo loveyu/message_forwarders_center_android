@@ -18,6 +18,7 @@ import type {
   AppCheckRunData,
   AppCheckTarget,
   AppCheckTargetsListData,
+  AppMonitorsData,
   BluetoothScanData,
   BluetoothScanMode,
   CellScanData,
@@ -444,6 +445,28 @@ export const debugApi = {
     debugRequest<AppCheckRunData>("/api/debug/tools/app-check/run", {
       method: "POST",
       body: params ?? {},
+      timeoutMs: 20_000,
+    }),
+
+  listAppMonitors: (opt?: SignalOpt) =>
+    debugRequest<AppMonitorsData>("/api/debug/tools/app-check/monitors", {
+      signal: opt?.signal,
+    }),
+
+  runAppMonitorAction: (params: {
+    inputName: string
+    targetId: string
+    action: "recheck" | "test_warning_popup" | "test_online_popup" | "clear_snooze"
+    forcePopup?: boolean
+  }) =>
+    debugRequest<{
+      action: string
+      inputName: string
+      targetId: string
+      monitors?: AppMonitorsData
+    }>("/api/debug/tools/app-check/monitors/action", {
+      method: "POST",
+      body: params,
       timeoutMs: 20_000,
     }),
 

@@ -8,6 +8,7 @@ data class InputsConfig(
     val notification: List<NotificationInputConfig> = emptyList(),
     val action: List<ActionInputConfig> = emptyList(),
     val system: List<SystemInputConfig> = emptyList(),
+    val appMonitor: List<AppMonitorInputConfig> = emptyList(),
 )
 
 data class HttpInputConfig(

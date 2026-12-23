@@ -54,6 +54,9 @@ fun getAllComponentStatuses(
         appConfig.inputs.system.forEach { systemConfig ->
             statuses.add(buildSystemInputStatus(context, systemConfig))
         }
+        appConfig.inputs.appMonitor.forEach { monitorConfig ->
+            statuses.add(buildAppMonitorInputStatus(context, monitorConfig))
+        }
         appConfig.rules.forEach { ruleConfig -> statuses.add(buildRuleStatus(context, ruleConfig)) }
         appConfig.outputs.http.forEach { httpOutputConfig ->
             statuses.add(buildHttpOutputStatus(context, httpOutputConfig))

@@ -2,6 +2,8 @@ package info.loveyu.mfca.debug
 
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD.Response.Status
+import info.loveyu.mfca.input.appmonitor.AppMonitorPopupKind
+import info.loveyu.mfca.input.appmonitor.AppMonitorRegistry
 import info.loveyu.mfca.tools.AppCheckTarget
 import info.loveyu.mfca.tools.AppRuntimeCheckTool
 import info.loveyu.mfca.tools.BluetoothScanTool
@@ -153,6 +155,81 @@ internal class DebugApiToolHandlers(private val context: Context) {
 
         val result = AppRuntimeCheckTool.runChecks(context, customTargets = customTargets, includeDisabled = includeDisabled)
         return ApiResult.ok(result.toJson())
+    }
+
+    // ── 主配置托管的程序运行状态监控（只读状态 + 手动测试动作） ──
+
+    fun handleListAppMonitors(): ApiResult {
+        return ApiResult.ok(AppMonitorRegistry.buildAllSnapshotsJson())
+    }
+
+    fun handleAppMonitorAction(body: String): ApiResult {
+        val json = parseOptionalJson(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
+        val inputName = json.optString("inputName", "").trim()
+        val targetId = json.optString("targetId", "").trim()
+        val action = json.optString("action", "recheck").trim().lowercase()
+        if (inputName.isEmpty() || targetId.isEmpty()) {
+            return ApiResult.error(Status.BAD_REQUEST, "缺少 inputName 或 targetId")
+        }
+        val monitor =
+            AppMonitorRegistry.findInput(inputName)
+                ?: return ApiResult.error(Status.NOT_FOUND, "未找到运行中的 appMonitor: $inputName")
+
+        return when (action) {
+            "recheck" -> {
+                val forcePopup = json.optBoolean("forcePopup", false)
+                val res =
+                    monitor.triggerManualRecheck(targetId, forcePopup = forcePopup)
+                        ?: return ApiResult.error(Status.NOT_FOUND, "未找到监控目标: $targetId")
+                ApiResult.ok(
+                    JSONObject().apply {
+                        put("action", action)
+                        put("inputName", inputName)
+                        put("targetId", targetId)
+                        put("result", res.toJson())
+                        put("monitors", AppMonitorRegistry.buildAllSnapshotsJson())
+                    },
+                )
+            }
+            "test_warning_popup", "test_online_popup" -> {
+                val kind =
+                    if (action == "test_warning_popup") {
+                        AppMonitorPopupKind.WARNING
+                    } else {
+                        AppMonitorPopupKind.ONLINE
+                    }
+                val res =
+                    monitor.triggerTestPopup(targetId, kind)
+                        ?: return ApiResult.error(Status.NOT_FOUND, "未找到监控目标: $targetId")
+                ApiResult.ok(
+                    JSONObject().apply {
+                        put("action", action)
+                        put("inputName", inputName)
+                        put("targetId", targetId)
+                        put("popupKind", kind.wireValue)
+                        put("result", res.toJson())
+                    },
+                )
+            }
+            "clear_snooze" -> {
+                val ok = monitor.clearSnooze(targetId)
+                if (!ok) return ApiResult.error(Status.NOT_FOUND, "未找到监控目标: $targetId")
+                ApiResult.ok(
+                    JSONObject().apply {
+                        put("action", action)
+                        put("inputName", inputName)
+                        put("targetId", targetId)
+                        put("cleared", true)
+                        put("monitors", AppMonitorRegistry.buildAllSnapshotsJson())
+                    },
+                )
+            }
+            else ->
+                ApiResult.error(
+                    Status.BAD_REQUEST,
+                    "不支持的 action: $action（支持 recheck / test_warning_popup / test_online_popup / clear_snooze）",
+                )
+        }
     }
 
     // ── helpers ──

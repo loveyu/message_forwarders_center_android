@@ -104,27 +104,60 @@ internal fun PopupCardView(
                 listOf(PopupAction(id = "ok", label = "确定", primary = true))
             }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            actions.forEach { action ->
-                val onClick = {
-                    onAction(action.id, inputValues.toMap())
+        if (actions.size <= 2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                actions.forEach { action ->
+                    val onClick = {
+                        onAction(action.id, inputValues.toMap())
+                    }
+                    if (action.primary) {
+                        Button(
+                            onClick = onClick,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(action.label)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onClick,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(action.label)
+                        }
+                    }
                 }
-                if (action.primary) {
+            }
+        } else {
+            val primaryAction = actions.firstOrNull { it.primary }
+            val secondaryActions = actions.filter { it !== primaryAction }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                primaryAction?.let { action ->
                     Button(
-                        onClick = onClick,
-                        modifier = Modifier.weight(1f),
+                        onClick = { onAction(action.id, inputValues.toMap()) },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(action.label)
                     }
-                } else {
-                    OutlinedButton(
-                        onClick = onClick,
-                        modifier = Modifier.weight(1f),
+                }
+                secondaryActions.chunked(2).forEach { rowActions ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(action.label)
+                        rowActions.forEach { action ->
+                            OutlinedButton(
+                                onClick = { onAction(action.id, inputValues.toMap()) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(action.label)
+                            }
+                        }
                     }
                 }
             }

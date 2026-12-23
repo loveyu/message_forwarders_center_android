@@ -318,6 +318,129 @@ object InputNodes {
                 string("deny") { description = "Disable condition" }
                 inputPluginsNode()
             }
+
+            objectList(
+                "appMonitor",
+                block = {
+                    description =
+                        "Periodic app runtime health monitor with configurable background popups and rule events"
+                },
+            ) {
+                string("name") {
+                    required()
+                    description = "Unique appMonitor input name referenced by rules"
+                }
+                string("deviceName") { description = "Device name injected into emitted event JSON" }
+                boolean("enabled") {
+                    description = "Whether this monitor input is enabled"
+                    default = true
+                }
+                duration("checkInterval") {
+                    description = "Default periodic check interval (minimum 10s, default 5m)"
+                    default = "5m"
+                }
+                objectList(
+                    "targets",
+                    block = { description = "Monitored application targets" },
+                ) {
+                    string("id") { description = "Optional stable target ID (defaults to packageName or name)" }
+                    string("name") {
+                        required()
+                        description = "Display name of the monitored app/service"
+                    }
+                    string("packageName") { description = "Android package name (optional if only probing file/TCP)" }
+                    boolean("enabled") {
+                        description = "Whether this target is active"
+                        default = true
+                    }
+                    duration("checkInterval") {
+                        description = "Optional per-target check interval override (minimum 10s)"
+                    }
+                    boolean("checkNotification") {
+                        description = "Require an ongoing foreground notification from packageName"
+                        default = true
+                    }
+                    string("filePathTemplate") {
+                        description = "Optional file path template with date placeholders like {yyyyMMdd}"
+                    }
+                    any("maxFileAgeSeconds") {
+                        description = "Max allowed file age in seconds or duration string (0 = existence check only)"
+                    }
+                    string("tcpHost") { description = "TCP probe host (default 127.0.0.1)" }
+                    int("tcpPort") {
+                        description = "TCP probe port (1-65535; 0 disables TCP probe)"
+                        range(0, 65535)
+                        default = 0
+                    }
+                    enum("emitEvent", listOf("onChange", "onError", "always", "never")) {
+                        description = "When to emit events to rules pipeline"
+                        default = "onChange"
+                    }
+                    objectNode("popup") {
+                        description = "Background popup alert configuration"
+                        boolean("enabled") {
+                            description = "Enable background popup for this target"
+                            default = true
+                        }
+                        enum("mode", listOf("onError", "periodic")) {
+                            description =
+                                "onError: popup immediately on error and repeat every repeatInterval; " +
+                                    "periodic: popup every repeatInterval with online or warning copy"
+                            default = "onError"
+                        }
+                        duration("repeatInterval") {
+                            description = "Popup repeat/periodic interval (minimum 1m, default 10m)"
+                            default = "10m"
+                        }
+                        boolean("notifyOnRecover") {
+                            description = "In onError mode, show one online popup when recovered to healthy"
+                            default = false
+                        }
+                        duration("snoozeDuration") {
+                            description = "Mute duration when user taps the snooze button (minimum 1m, default 30m)"
+                            default = "30m"
+                        }
+                        boolean("showOpenApp") {
+                            description = "Show launch-app button when packageName is configured"
+                            default = true
+                        }
+                        boolean("showRecheck") {
+                            description = "Show immediate recheck button"
+                            default = true
+                        }
+                        boolean("showSnooze") {
+                            description = "Show snooze/mute button"
+                            default = true
+                        }
+                        string("openAppLabel") { description = "Custom label for open-app button" }
+                        string("recheckLabel") { description = "Custom label for recheck button" }
+                        string("snoozeLabel") {
+                            description = "Custom label for snooze button (supports {snoozeMinutes})"
+                        }
+                        string("dismissLabel") { description = "Custom label for dismiss button" }
+                        string("onlineTitle") { description = "Online/recovery popup title template" }
+                        string("onlineMessage") { description = "Online/recovery popup body template" }
+                        string("warningTitle") { description = "Warning popup title template" }
+                        string("warningMessage") { description = "Warning popup body template" }
+                        objectList(
+                            "fields",
+                            block = { description = "Custom key/value detail rows rendered in the popup card" },
+                        ) {
+                            string("key") {
+                                required()
+                                description = "Row label"
+                            }
+                            string("value") {
+                                required()
+                                description = "Row value template"
+                            }
+                        }
+                    }
+                }
+                string("when") { description = "Enable condition" }
+                string("deny") { description = "Disable condition" }
+                inputPluginsNode()
+            }
         }
 
     internal fun ObjectNodeBuilder.inputPluginsNode() {

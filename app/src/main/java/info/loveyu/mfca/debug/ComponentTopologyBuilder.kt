@@ -96,6 +96,10 @@ internal fun buildComponentTopology(config: AppConfig?): ComponentTopology {
         registerSource(sys.name, "SYSTEM_INPUT:${sys.name}")
     }
 
+    config.inputs.appMonitor.forEach { monitor ->
+        registerSource(monitor.name, "SYSTEM_INPUT:${monitor.name}")
+    }
+
     // 2. Input -> Rule & Rule -> Output
     config.rules.forEach { rule ->
         val ruleKey = "RULE:${rule.name}"

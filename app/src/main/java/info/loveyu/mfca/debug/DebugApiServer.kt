@@ -373,6 +373,8 @@ internal class DebugApiServer(
                 toolHandlers.handleBluetoothStop()
             uri == "/api/debug/tools/app-check/targets" && method == Method.GET ->
                 toolHandlers.handleListAppCheckTargets()
+            uri == "/api/debug/tools/app-check/monitors" && method == Method.GET ->
+                toolHandlers.handleListAppMonitors()
             uri == "/api/debug/tools/installed-apps" && method == Method.GET ->
                 toolHandlers.handleListInstalledApps(query)
             uri == "/api/debug/scripts" && method == Method.GET ->
@@ -397,6 +399,8 @@ internal class DebugApiServer(
                 toolHandlers.handleDeleteAppCheckTarget(body)
             uri == "/api/debug/tools/app-check/run" && method == Method.POST ->
                 toolHandlers.handleRunAppCheck(body)
+            uri == "/api/debug/tools/app-check/monitors/action" && method == Method.POST ->
+                toolHandlers.handleAppMonitorAction(body)
             uri == "/api/debug/terminal/env" && method == Method.GET ->
                 terminalHandlers.handleGetEnv()
             uri == "/api/debug/terminal/config" && method == Method.POST ->

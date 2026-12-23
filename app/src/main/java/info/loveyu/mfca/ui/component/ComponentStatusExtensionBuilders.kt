@@ -174,6 +174,9 @@ private fun collectInputSlotBindings(config: AppConfig?): Map<Int, List<String>>
     config.inputs.system.forEach {
         it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) }
     }
+    config.inputs.appMonitor.forEach {
+        it.plugins?.let { p -> add(it.name, p.front.slots + p.rear.slots) }
+    }
     return result.mapValues { it.value.toList() }
 }
 

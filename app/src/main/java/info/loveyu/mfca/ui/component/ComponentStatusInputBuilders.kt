@@ -3,6 +3,7 @@ package info.loveyu.mfca.ui.component
 import android.content.Context
 import info.loveyu.mfca.config.models.ActionInputConfig
 import info.loveyu.mfca.config.models.AppConfig
+import info.loveyu.mfca.config.models.AppMonitorInputConfig
 import info.loveyu.mfca.config.models.HttpInputConfig
 import info.loveyu.mfca.config.models.LinkInputConfig
 import info.loveyu.mfca.config.models.NotificationInputConfig
@@ -260,6 +261,42 @@ internal fun buildSystemInputStatus(
         isRunning = input?.isRunning() ?: false,
         notEnabledReason = enableResult.reason,
         details = "Type: system\nCollectors: ${enabledCollectors.joinToString(", ").ifEmpty { "none" }}",
+        error = input?.getError(),
+    )
+}
+
+internal fun buildAppMonitorInputStatus(
+    context: Context,
+    config: AppMonitorInputConfig,
+): ComponentStatus {
+    val input = InputManager.getInput(config.name)
+    val networkEnable = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+    val isEnabled = config.enabled && networkEnable.enabled
+    val notEnabledReason =
+        when {
+            !config.enabled -> "Input disabled"
+            !networkEnable.enabled -> networkEnable.reason
+            else -> null
+        }
+    val enabledCount = config.targets.count { it.enabled }
+    val targetNames = config.targets.joinToString(", ") { it.name }.ifEmpty { "none" }
+    val details =
+        buildString {
+            append("Type: appMonitor")
+            append("\nTargets: $enabledCount/${config.targets.size} ($targetNames)")
+            append("\nDefault Interval: ${config.checkIntervalMs / 1000L}s")
+            if (config.whenCondition != null || config.deny != null) {
+                append("\n\n${NetworkChecker.getMatchedConditions(context, config.whenCondition, config.deny)}")
+            }
+        }
+    return ComponentStatus(
+        id = config.name,
+        name = config.name,
+        type = ComponentType.SYSTEM_INPUT,
+        isEnabled = isEnabled,
+        isRunning = input?.isRunning() ?: false,
+        notEnabledReason = notEnabledReason,
+        details = details,
         error = input?.getError(),
     )
 }

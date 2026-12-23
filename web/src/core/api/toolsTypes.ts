@@ -141,3 +141,42 @@ export interface AppCheckTargetsListData {
   count: number
   targets: AppCheckTarget[]
 }
+
+export interface AppMonitorTargetSnapshot {
+  inputName: string
+  id: string
+  name: string
+  packageName: string
+  enabled: boolean
+  checkIntervalSec: number
+  emitEvent: string
+  popupEnabled: boolean
+  popupMode: string
+  repeatIntervalSec: number
+  notifyOnRecover: boolean
+  snoozeDurationSec: number
+  lastStatus: string | null
+  lastCheckAtMs: number
+  lastPopupAtMs: number
+  lastPopupKind: string | null
+  snoozedUntilMs: number
+  snoozeRemainingSec: number
+  consecutiveAbnormalCount: number
+  lastResult: AppCheckTargetResult | null
+}
+
+export interface AppMonitorInputSnapshot {
+  inputName: string
+  running: boolean
+  defaultCheckIntervalSec: number
+  targetCount: number
+  targets: AppMonitorTargetSnapshot[]
+}
+
+export interface AppMonitorsData {
+  checkedAtMs: number
+  monitorCount: number
+  targetCount: number
+  monitors: AppMonitorInputSnapshot[]
+  targets: AppMonitorTargetSnapshot[]
+}

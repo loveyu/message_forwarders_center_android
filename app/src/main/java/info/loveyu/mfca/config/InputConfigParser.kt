@@ -38,6 +38,7 @@ internal object InputConfigParser {
             notification = parseNotificationInputs(map["notification"]),
             action = parseActionInputs(map["action"]),
             system = parseSystemInputs(map["system"]),
+            appMonitor = parseAppMonitorInputs(map["appMonitor"]),
         )
     }
 

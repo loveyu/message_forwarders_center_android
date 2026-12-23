@@ -196,6 +196,7 @@ Input source configurations
 | `notification` | list[object] |  |  | System notification capture input via NotificationListenerService |
 | `action` | list[object] |  |  | Manual quick-action input (foreground notification clipboard / latest image) |
 | `system` | list[object] |  |  | Native system event collector (SMS, calls, WiFi/BT network, WiFi scan, cell tower) |
+| `appMonitor` | list[object] |  |  | Periodic app runtime health monitor with configurable background popups and rule events |
 
 ### `http`
 
@@ -648,6 +649,122 @@ Cell tower change listener configuration
 | `enabled` | boolean |  | `false` |  |
 | `minInterval` | duration |  | `15s` |  |
 | `minSignalDelta` | int |  | `5` |  |
+
+#### `plugins`
+
+Input SO plugin interception configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` |  |
+| `front` | object |  |  | Front interception (before message enters RuleEngine) |
+| `rear` | object |  |  | Rear interception (HTTP response modification) |
+
+##### `front`
+
+Front interception (before message enters RuleEngine)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+##### `rear`
+
+Rear interception (HTTP response modification)
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `mode` | enum |  | `serial` | `serial` / `parallel` |
+| `slots` | any |  |  | List of slot indices (0-9) |
+
+### `appMonitor`
+
+Periodic app runtime health monitor with configurable background popups and rule events
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `name` | string | ✓ |  | Unique appMonitor input name referenced by rules |
+| `deviceName` | string |  |  | Device name injected into emitted event JSON |
+| `enabled` | boolean |  | `true` | Whether this monitor input is enabled |
+| `checkInterval` | duration |  | `5m` | Default periodic check interval (minimum 10s, default 5m) |
+| `targets` | list[object] |  |  | Monitored application targets |
+| `when` | string |  |  | Enable condition |
+| `deny` | string |  |  | Disable condition |
+| `plugins` | object |  |  | Input SO plugin interception configuration |
+
+#### `targets`
+
+Monitored application targets
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `id` | string |  |  | Optional stable target ID (defaults to packageName or name) |
+| `name` | string | ✓ |  | Display name of the monitored app/service |
+| `packageName` | string |  |  | Android package name (optional if only probing file/TCP) |
+| `enabled` | boolean |  | `true` | Whether this target is active |
+| `checkInterval` | duration |  |  | Optional per-target check interval override (minimum 10s) |
+| `checkNotification` | boolean |  | `true` | Require an ongoing foreground notification from packageName |
+| `filePathTemplate` | string |  |  | Optional file path template with date placeholders like {yyyyMMdd} |
+| `maxFileAgeSeconds` | any |  |  | Max allowed file age in seconds or duration string (0 = existence check only) |
+| `tcpHost` | string |  |  | TCP probe host (default 127.0.0.1) |
+| `tcpPort` | int |  | `0` | TCP probe port (1-65535; 0 disables TCP probe) _(0–65535)_ |
+| `emitEvent` | enum |  | `onChange` | When to emit events to rules pipeline `onChange` / `onError` / `always` / `never` |
+| `popup` | object |  |  | Background popup alert configuration |
+
+##### `popup`
+
+Background popup alert configuration
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `enabled` | boolean |  | `true` | Enable background popup for this target |
+| `mode` | enum |  | `onError` | onError: popup immediately on error and repeat every repeatInterval; periodic: popup every repeatInterval with online or warning copy `onError` / `periodic` |
+| `repeatInterval` | duration |  | `10m` | Popup repeat/periodic interval (minimum 1m, default 10m) |
+| `notifyOnRecover` | boolean |  | `false` | In onError mode, show one online popup when recovered to healthy |
+| `snoozeDuration` | duration |  | `30m` | Mute duration when user taps the snooze button (minimum 1m, default 30m) |
+| `showOpenApp` | boolean |  | `true` | Show launch-app button when packageName is configured |
+| `showRecheck` | boolean |  | `true` | Show immediate recheck button |
+| `showSnooze` | boolean |  | `true` | Show snooze/mute button |
+| `openAppLabel` | string |  |  | Custom label for open-app button |
+| `recheckLabel` | string |  |  | Custom label for recheck button |
+| `snoozeLabel` | string |  |  | Custom label for snooze button (supports {snoozeMinutes}) |
+| `dismissLabel` | string |  |  | Custom label for dismiss button |
+| `onlineTitle` | string |  |  | Online/recovery popup title template |
+| `onlineMessage` | string |  |  | Online/recovery popup body template |
+| `warningTitle` | string |  |  | Warning popup title template |
+| `warningMessage` | string |  |  | Warning popup body template |
+| `fields` | list[object] |  |  | Custom key/value detail rows rendered in the popup card |
+
+###### `fields`
+
+Custom key/value detail rows rendered in the popup card
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `key` | string | ✓ |  | Row label |
+| `value` | string | ✓ |  | Row value template |
 
 #### `plugins`
 

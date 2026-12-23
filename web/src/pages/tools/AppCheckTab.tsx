@@ -4,11 +4,12 @@ import { Alert, App as AntdApp, Button, Input, Space, Switch, Tag, Typography } 
 import { PlayCircleOutlined, PlusOutlined } from "@ant-design/icons"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { debugApi } from "@/core/api/endpoints"
-import type { AppCheckRunData, AppCheckTarget } from "@/core/api/toolsTypes"
+import type { AppCheckRunData, AppCheckTarget, AppMonitorTargetSnapshot } from "@/core/api/toolsTypes"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
 import { useAppStore } from "@/core/store/app"
 import { AppCheckTargetModal } from "./AppCheckTargetModal"
 import { AppCheckResultList, OngoingAppList } from "./AppCheckViews"
+import { AppMonitorList, type AppMonitorActionType } from "./AppMonitorViews"
 
 export function AppCheckTab() {
   const { message } = AntdApp.useApp()
@@ -18,6 +19,7 @@ export function AppCheckTab() {
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
   const [runData, setRunData] = useState<AppCheckRunData | null>(null)
+  const [busyMonitorKey, setBusyMonitorKey] = useState<string | null>(null)
   const [hideSystemApps, setHideSystemApps] = useState(true)
   const [ongoingQuery, setOngoingQuery] = useState("")
   const reqIdRef = useRef(0)
@@ -30,6 +32,13 @@ export function AppCheckTab() {
   const targetsQuery = useQuery({
     queryKey: ["app-check-targets"],
     queryFn: ({ signal }) => debugApi.listAppCheckTargets({ signal }),
+    enabled: Boolean(token) && !authRequired && isAppCheckTab,
+    retry: false,
+  })
+
+  const monitorsQuery = useQuery({
+    queryKey: ["app-check-monitors"],
+    queryFn: ({ signal }) => debugApi.listAppMonitors({ signal }),
     enabled: Boolean(token) && !authRequired && isAppCheckTab,
     retry: false,
   })
@@ -75,6 +84,7 @@ export function AppCheckTab() {
     },
     onSuccess: ({ reqId, res }) => {
       if (reqId === reqIdRef.current) setRunData(res)
+      void queryClient.invalidateQueries({ queryKey: ["app-check-monitors"] })
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "执行检查失败"),
   })
@@ -110,6 +120,33 @@ export function AppCheckTab() {
     },
     onError: (err) => message.error(err instanceof Error ? err.message : "删除失败"),
   })
+
+  const handleMonitorAction = async (
+    target: AppMonitorTargetSnapshot,
+    action: AppMonitorActionType,
+  ) => {
+    const key = `${target.inputName}:${target.id}`
+    setBusyMonitorKey(key)
+    try {
+      await debugApi.runAppMonitorAction({
+        inputName: target.inputName,
+        targetId: target.id,
+        action,
+      })
+      const label =
+        action === "recheck"
+          ? "已完成重新检查"
+          : action === "clear_snooze"
+            ? "已解除暂缓静音"
+            : "已在设备触发测试弹窗"
+      message.success(label)
+      void queryClient.invalidateQueries({ queryKey: ["app-check-monitors"] })
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "执行监控动作失败")
+    } finally {
+      setBusyMonitorKey(null)
+    }
+  }
 
   useEffect(() => {
     runMutation.mutate()
@@ -178,7 +215,21 @@ export function AppCheckTab() {
         />
       )}
 
-      {runData && runData.results.length === 0 && (
+      {(monitorsQuery.data?.targets?.length ?? 0) > 0 && (
+        <div className="flex flex-col gap-2">
+          <Typography.Text strong className="text-xs">
+            配置托管监控 ({monitorsQuery.data?.targets.length ?? 0} · 主配置 YAML 只读)
+          </Typography.Text>
+          <AppMonitorList
+            targets={monitorsQuery.data?.targets ?? []}
+            isMobile={isMobile}
+            busyKey={busyMonitorKey}
+            onAction={handleMonitorAction}
+          />
+        </div>
+      )}
+
+      {runData && runData.results.length === 0 && (monitorsQuery.data?.targets?.length ?? 0) === 0 && (
         <Alert
           type="info"
           showIcon

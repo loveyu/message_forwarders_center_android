@@ -21,7 +21,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk  # 安装 APK
 4. **禁止**提交 ktlint/ktfmt 违规或测试失败的代码
 5. **禁止**在 commit 中添加 `Co-Authored-By`
 6. **samples/ 文件变更后**：同步更新 `HelpActivity.kt` 的 `loadSampleFiles` 列表
-7. **文件大小**：UI >300 行、非 UI >500 行时提醒是否拆分
+7. **文件大小**：UI 文件 >300 行时直接拆分到 200 行以下；非 UI 文件 >500 行时提醒是否拆分
 
 ## 代码风格
 
