@@ -16,6 +16,8 @@ export function LogFilesPanel() {
   const authRequired = useAppStore((s) => s.authRequired)
 
   const [fileFilter, setFileFilter] = useState("")
+  const [selectedGroup, setSelectedGroup] = useState("ALL")
+  const [hideEmpty, setHideEmpty] = useState(true)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [content, setContent] = useState("")
   const [fileSize, setFileSize] = useState(0)
@@ -38,17 +40,43 @@ export function LogFilesPanel() {
     enabled: Boolean(token) && !authRequired,
   })
 
-  const filteredFiles = useMemo(() => {
+  const groupOptions = useMemo(() => {
+    const all = listQuery.data?.files ?? []
+    const map = new Map<string, string>()
+    all.forEach((f) => {
+      if (!map.has(f.group)) map.set(f.group, f.groupLabel)
+    })
+    return [
+      { value: "ALL", label: `全部分组 (${all.length})` },
+      ...Array.from(map.entries()).map(([value, label]) => ({
+        value,
+        label: `${label} (${all.filter((f) => f.group === value).length})`,
+      })),
+    ]
+  }, [listQuery.data])
+
+  const { filteredFiles, hiddenEmptyCount } = useMemo(() => {
     const all = listQuery.data?.files ?? []
     const q = fileFilter.trim().toLowerCase()
-    if (!q) return all
-    return all.filter(
-      (f) =>
-        f.name.toLowerCase().includes(q) ||
-        f.relativePath.toLowerCase().includes(q) ||
-        f.groupLabel.toLowerCase().includes(q),
-    )
-  }, [listQuery.data, fileFilter])
+    let emptyHidden = 0
+    const matched = all.filter((f) => {
+      if (selectedGroup !== "ALL" && f.group !== selectedGroup) return false
+      if (
+        q &&
+        !f.name.toLowerCase().includes(q) &&
+        !f.relativePath.toLowerCase().includes(q) &&
+        !f.groupLabel.toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      if (hideEmpty && f.sizeBytes === 0) {
+        emptyHidden += 1
+        return false
+      }
+      return true
+    })
+    return { filteredFiles: matched, hiddenEmptyCount: emptyHidden }
+  }, [listQuery.data, selectedGroup, fileFilter, hideEmpty])
 
   const selectedFile: LogFileItem | undefined = useMemo(
     () => listQuery.data?.files.find((f) => f.id === selectedId),
@@ -175,6 +203,11 @@ export function LogFilesPanel() {
 
   const loadNewer = useCallback(async () => {
     if (!selectedId || loadingMoreRef.current) return
+    // 向上翻页触发 512 KB 尾部裁剪后，endOffset 已与视图尾部脱节，直接重载末尾避免中间产生静默断层
+    if (contentTrimmed) {
+      await loadTail(selectedId)
+      return
+    }
     const epoch = requestEpochRef.current
     loadingMoreRef.current = true
     setChunkLoading(true)
@@ -216,7 +249,7 @@ export function LogFilesPanel() {
         setChunkLoading(false)
       }
     }
-  }, [selectedId, endOffset, message])
+  }, [selectedId, contentTrimmed, endOffset, loadTail, message])
 
   const clearMutation = useMutation({
     mutationFn: (id: string) => debugApi.clearLogFile(id),
@@ -251,12 +284,18 @@ export function LogFilesPanel() {
   }
 
   return (
-    <Row gutter={[12, 12]}>
-      <Col xs={24} md={8}>
+    <Row gutter={[12, 12]} className="md:h-full md:min-h-0">
+      <Col xs={24} md={8} className="md:h-full">
         <LogFileListCard
           files={filteredFiles}
           totalCount={listQuery.data?.totalCount ?? 0}
           totalSizeBytes={listQuery.data?.totalSizeBytes ?? 0}
+          groups={groupOptions}
+          selectedGroup={selectedGroup}
+          onGroupChange={setSelectedGroup}
+          hideEmpty={hideEmpty}
+          onHideEmptyChange={setHideEmpty}
+          hiddenEmptyCount={hiddenEmptyCount}
           filter={fileFilter}
           onFilterChange={setFileFilter}
           selectedId={selectedId}
@@ -266,7 +305,7 @@ export function LogFilesPanel() {
         />
       </Col>
 
-      <Col xs={24} md={16}>
+      <Col xs={24} md={16} className="md:h-full">
         <LogFileViewerCard
           selectedFile={selectedFile}
           selectedId={selectedId}

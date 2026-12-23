@@ -104,7 +104,7 @@ private fun UnifiedLogScreen(
 
     var sourceName by rememberSaveable { mutableStateOf(initialSource.name) }
     val source = UnifiedLogSource.fromName(sourceName)
-    val udp2rawNames = remember(initialUdp2RawName) { UnifiedLogDataSource.listUdp2RawNames(initialUdp2RawName) }
+    val udp2rawNames = remember(initialUdp2RawName) { UnifiedLogDataSource.listUdp2RawNames(context, initialUdp2RawName) }
     var selectedUdp2Raw by rememberSaveable { mutableStateOf(udp2rawNames.firstOrNull()) }
     var onlyDns by remember(source) { mutableStateOf(source == UnifiedLogSource.M2M && initialOnlyDns) }
     var onlyStderrOrWarn by remember(source) { mutableStateOf(false) }

@@ -47,6 +47,10 @@ internal object SyncthingConfigHelper {
         if (trimmed.isEmpty()) return
         runCatching {
             val file = SyncthingPaths.apiKeyFile(context)
+            // 已存在且内容一致时跳过写盘，避免轮询等只读路径产生无谓磁盘写入
+            if (file.isFile && runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull() == trimmed) {
+                return
+            }
             file.parentFile?.mkdirs()
             file.writeText(trimmed, Charsets.UTF_8)
         }

@@ -6,6 +6,7 @@ import {
   Input,
   Popconfirm,
   Segmented,
+  Select,
   Space,
   Switch,
   Tag,
@@ -26,8 +27,23 @@ import { useAppStore } from "@/core/store/app"
 
 const M2M_LINE_REGEX =
   /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:Z|[+-]\d{2}:\d{2})\s+(?:\[([a-zA-Z]+)]\s+)?(.*)$/
+const SYNCTHING_LINE_REGEX =
+  /^\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2}:\d{2})\s+(INF|WRN|ERR|DBG|FTL)\s+(.*)$/
 const M2M_CONN_REGEX =
   /^\[([A-Za-z0-9]+)]\s+(\S+)\s+-->\s+(\S+)\s+(match\s+.+?|doesn't match any rule)\s+using\s+(.+)$/
+
+function defaultSourceLabel(source: M2mLogSource): string {
+  switch (source) {
+    case "m2m":
+      return "m2m"
+    case "bridge":
+      return "Bridge"
+    case "syncthing":
+      return "Syncthing"
+    case "udp2raw":
+      return "udp2raw"
+  }
+}
 
 function levelStyle(levelRaw: string, isStderr: boolean): { label: string; className: string } {
   switch (levelRaw) {
@@ -35,13 +51,17 @@ function levelStyle(levelRaw: string, isStderr: boolean): { label: string; class
     case "err":
       return { label: "ERR", className: "text-red-500 font-semibold" }
     case "fatal":
+    case "ftl":
       return { label: "FTL", className: "text-red-500 font-semibold" }
     case "warning":
     case "warn":
+    case "wrn":
       return { label: "WRN", className: "text-amber-500 font-semibold" }
     case "debug":
+    case "dbg":
       return { label: "DBG", className: "text-blue-500 font-semibold" }
     case "info":
+    case "inf":
       return { label: "INF", className: "text-emerald-600 dark:text-emerald-400 font-semibold" }
     case "":
       return isStderr
@@ -69,6 +89,27 @@ const M2mLogRow = memo(function M2mLogRow({
   wordWrap: boolean
 }) {
   const wrapCls = wordWrap ? "break-all whitespace-pre-wrap" : "whitespace-pre"
+  const stMatch = SYNCTHING_LINE_REGEX.exec(line.text)
+  if (stMatch) {
+    const timePart = stMatch[1]
+    const levelRaw = stMatch[2].toLowerCase()
+    const body = stMatch[3] || ""
+    const level = levelStyle(levelRaw, line.isStderr)
+    const bodyCls =
+      levelRaw === "err" || levelRaw === "ftl"
+        ? "text-red-500"
+        : levelRaw === "wrn"
+          ? "text-amber-500"
+          : ""
+    return (
+      <div className={wrapCls} title={line.text}>
+        <span className="opacity-55">{timePart}</span>{" "}
+        <span className={level.className}>{level.label} </span>
+        <span className={bodyCls}>{body}</span>
+      </div>
+    )
+  }
+
   const match = M2M_LINE_REGEX.exec(line.text)
 
   if (!match) {
@@ -132,18 +173,20 @@ interface M2mLogsPanelProps {
   active: boolean
 }
 
-/** 独立的 m2m / Bridge 进程日志查看面板，支持简化时间、语法高亮与轮询刷新。 */
+/** 进程日志查看面板（支持 m2m / Bridge / Syncthing / udp2raw），支持简化时间、语法高亮与轮询刷新。 */
 export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
   const { message } = AntdApp.useApp()
   const token = useAppStore((s) => s.token)
   const authRequired = useAppStore((s) => s.authRequired)
 
   const [lines, setLines] = useState<M2mLogLine[]>([])
-  const [label, setLabel] = useState(source === "m2m" ? "m2m" : "Bridge")
+  const [label, setLabel] = useState(defaultSourceLabel(source))
   const [running, setRunning] = useState(false)
   const [hasEverStarted, setHasEverStarted] = useState(false)
   const [totalCount, setTotalCount] = useState(0)
   const [stderrCount, setStderrCount] = useState(0)
+  const [instances, setInstances] = useState<string[]>([])
+  const [selectedInstance, setSelectedInstance] = useState<string>("")
   const [onlyStderr, setOnlyStderr] = useState(false)
   const [keyword, setKeyword] = useState("")
   const [debouncedKeyword, setDebouncedKeyword] = useState("")
@@ -156,6 +199,17 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
   const inFlightRef = useRef(false)
   const lastMetaRef = useRef("")
   const epochRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const selectedInstanceRef = useRef("")
+
+  useEffect(() => {
+    return () => {
+      epochRef.current += 1
+      inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedKeyword(keyword), 300)
@@ -167,20 +221,39 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
       if (!token || authRequired || !active) return
       if (!force && inFlightRef.current) return
       const epoch = force ? ++epochRef.current : epochRef.current
+      if (force) abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
       inFlightRef.current = true
       if (force) setLoading(true)
       try {
-        const res = await debugApi.getM2mLogs({
-          source,
-          onlyStderr: onlyStderr || undefined,
-          q: debouncedKeyword.trim() || undefined,
-          limit: 500,
-          sinceMeta: force ? undefined : lastMetaRef.current || undefined,
-        })
+        const activeName = selectedInstanceRef.current
+        const res = await debugApi.getM2mLogs(
+          {
+            source,
+            name: source === "udp2raw" && activeName ? activeName : undefined,
+            onlyStderr: source !== "udp2raw" && onlyStderr ? true : undefined,
+            q: debouncedKeyword.trim() || undefined,
+            limit: 500,
+            sinceMeta: force ? undefined : lastMetaRef.current || undefined,
+          },
+          { signal: controller.signal },
+        )
         if (epochRef.current !== epoch) return
         setLabel(res.label)
         setRunning(res.running)
         setHasEverStarted(res.hasEverStarted)
+        if (Array.isArray(res.instances)) {
+          setInstances(res.instances)
+        }
+        if (
+          source === "udp2raw" &&
+          typeof res.activeInstance === "string" &&
+          res.activeInstance !== selectedInstanceRef.current
+        ) {
+          selectedInstanceRef.current = res.activeInstance
+          setSelectedInstance(res.activeInstance)
+        }
         if (res.notModified) return
         if (typeof res.totalCount === "number") setTotalCount(res.totalCount)
         if (typeof res.stderrCount === "number") setStderrCount(res.stderrCount)
@@ -192,10 +265,16 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
           setLines(res.items)
         }
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return
+        }
         if (force && epochRef.current === epoch) {
           message.error(err instanceof Error ? err.message : `加载 ${source} 日志失败`)
         }
       } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
         if (epochRef.current === epoch) {
           inFlightRef.current = false
           if (force) setLoading(false)
@@ -206,7 +285,13 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
   )
 
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      epochRef.current += 1
+      inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+      return
+    }
     lastMetaRef.current = ""
     void fetchLogs(true)
   }, [active, fetchLogs])
@@ -220,13 +305,21 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
   }, [polling, token, authRequired, active, fetchLogs])
 
   useEffect(() => {
-    if (autoScroll && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight
-    }
-  }, [lines, autoScroll])
+    if (!active || !autoScroll) return
+    const raf = window.requestAnimationFrame(() => {
+      if (listRef.current) {
+        listRef.current.scrollTop = listRef.current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [lines, autoScroll, active])
 
   const clearMutation = useMutation({
-    mutationFn: () => debugApi.clearM2mLogs(source),
+    mutationFn: () =>
+      debugApi.clearM2mLogs(
+        source,
+        source === "udp2raw" && selectedInstance ? selectedInstance : undefined,
+      ),
     onSuccess: () => {
       lastMetaRef.current = ""
       setLines([])
@@ -251,21 +344,50 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
   }
 
   return (
-    <Card size="small">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <Card size="small" className="logs-fill-card">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
         <Space wrap size={8}>
           <Tag color={running ? "green" : "default"} className="!m-0">
             {running ? "● 运行中" : "已停止"}
           </Tag>
-          <Segmented
-            size="small"
-            value={onlyStderr ? "stderr" : "all"}
-            onChange={(v) => setOnlyStderr(v === "stderr")}
-            options={[
-              { label: `全部 (${totalCount})`, value: "all" },
-              { label: `仅 stderr (${stderrCount})`, value: "stderr" },
-            ]}
-          />
+          {source === "udp2raw" ? (
+            <>
+              {instances.length > 0 && (
+                <Select
+                  size="small"
+                  aria-label="选择 udp2raw 实例"
+                  value={selectedInstance || instances[0]}
+                  onChange={(v) => {
+                    selectedInstanceRef.current = v
+                    lastMetaRef.current = ""
+                    setSelectedInstance(v)
+                    void fetchLogs(true)
+                  }}
+                  style={{ minWidth: 140 }}
+                  options={instances.map((n) => ({ label: n, value: n }))}
+                />
+              )}
+              <Typography.Text type="secondary" className="text-xs">
+                共 {totalCount} 行
+              </Typography.Text>
+            </>
+          ) : (
+            <Segmented
+              size="small"
+              value={onlyStderr ? "stderr" : "all"}
+              onChange={(v) => setOnlyStderr(v === "stderr")}
+              options={[
+                { label: `全部 (${totalCount})`, value: "all" },
+                {
+                  label:
+                    source === "syncthing"
+                      ? `仅告警/错误 (${stderrCount})`
+                      : `仅 stderr (${stderrCount})`,
+                  value: "stderr",
+                },
+              ]}
+            />
+          )}
           <Input
             allowClear
             size="small"
@@ -284,11 +406,21 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
             </Button>
           )}
           <Space size={6}>
-            <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
+            <Switch
+              size="small"
+              aria-label="自动滚动"
+              checked={autoScroll}
+              onChange={setAutoScroll}
+            />
             <Typography.Text className="text-xs">自动滚动</Typography.Text>
           </Space>
           <Space size={6}>
-            <Switch size="small" checked={wordWrap} onChange={setWordWrap} />
+            <Switch
+              size="small"
+              aria-label="自动换行"
+              checked={wordWrap}
+              onChange={setWordWrap}
+            />
             <Typography.Text className="text-xs">换行</Typography.Text>
           </Space>
         </Space>
@@ -299,7 +431,7 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
             icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
             onClick={() => setPolling((p) => !p)}
           >
-            {polling ? "暂停轮询" : "继续轮询"}
+            {polling ? "暂停" : "继续"}
           </Button>
           <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopy()}>
             复制
@@ -322,15 +454,19 @@ export function M2mLogsPanel({ source, active }: M2mLogsPanelProps) {
 
       <div
         ref={listRef}
-        className="mono h-[60vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 md:h-[calc(100vh-260px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
+        className="mono h-[60vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 md:h-auto md:min-h-0 md:flex-1 dark:border-white/10 dark:bg-white/[0.02]"
       >
         {lines.length === 0 ? (
           <div className="py-12 text-center opacity-50">
-            {!hasEverStarted
-              ? `${label} 尚未启动过`
-              : onlyStderr
-                ? "暂无 stderr 输出"
-                : "暂无匹配的日志"}
+            {source === "udp2raw" && instances.length === 0
+              ? "当前配置未启用 udp2raw 实例"
+              : !hasEverStarted
+                ? `${label} 尚未启动过`
+                : onlyStderr
+                  ? source === "syncthing"
+                    ? "暂无告警或错误日志"
+                    : "暂无 stderr 输出"
+                  : "暂无匹配的日志"}
           </div>
         ) : (
           lines.map((line, idx) => <M2mLogRow key={idx} line={line} wordWrap={wordWrap} />)

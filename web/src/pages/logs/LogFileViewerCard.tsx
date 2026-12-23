@@ -1,5 +1,5 @@
 import type { RefObject } from "react"
-import { Button, Card, Popconfirm, Space, Typography } from "antd"
+import { Button, Card, Popconfirm, Space, Tooltip, Typography } from "antd"
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -35,7 +35,7 @@ interface LogFileViewerCardProps {
   onScroll: () => void
 }
 
-/** 日志文件右侧内容预览卡片：操作工具条与分块滚动预览区。 */
+/** 日志文件右侧内容预览卡片：标题展示路径与区间，操作工具条与分块滚动预览区独立分层。 */
 export function LogFileViewerCard({
   selectedFile,
   selectedId,
@@ -59,24 +59,34 @@ export function LogFileViewerCard({
   onDeleteFile,
   onScroll,
 }: LogFileViewerCardProps) {
+  const displayPath = selectedFile
+    ? selectedFile.relativePath && selectedFile.relativePath !== selectedFile.name
+      ? selectedFile.relativePath
+      : selectedFile.name
+    : ""
+
   return (
     <Card
       size="small"
+      className="logs-fill-card"
       title={
         selectedFile ? (
-          <Space size={6} wrap>
-            <span>{selectedFile.name}</span>
-            <Typography.Text type="secondary" className="text-xs font-normal">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="truncate" title={displayPath}>
+              {displayPath}
+            </span>
+            <Typography.Text type="secondary" className="shrink-0 text-xs font-normal tabular-nums">
               {formatLogBytes(startOffset)} ~ {formatLogBytes(endOffset)} / {formatLogBytes(fileSize)}
             </Typography.Text>
-          </Space>
+          </div>
         ) : (
           "请选择左侧日志文件"
         )
       }
-      extra={
-        selectedFile && (
-          <Space wrap size="small">
+    >
+      {selectedFile && (
+        <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-1.5">
+          <Space wrap size={6}>
             <Button
               size="small"
               type={wordWrap ? "primary" : "default"}
@@ -111,6 +121,8 @@ export function LogFileViewerCard({
             >
               重载末尾
             </Button>
+          </Space>
+          <Space size={6}>
             <Popconfirm
               title="确认清空此日志文件内容？"
               onConfirm={() => onClearFile(selectedFile.id)}
@@ -119,22 +131,32 @@ export function LogFileViewerCard({
                 清空
               </Button>
             </Popconfirm>
-            <Popconfirm
-              title="确认删除此日志文件？不可恢复"
-              onConfirm={() => onDeleteFile(selectedFile.id)}
-            >
-              <Button size="small" danger icon={<DeleteOutlined />} loading={deleting}>
-                删除
-              </Button>
-            </Popconfirm>
+            {selectedFile.isActive &&
+            selectedFile.group !== "app_logs" &&
+            selectedFile.group !== "syncthing_logs" ? (
+              <Tooltip title="运行中进程正在写入此文件，请改用「清空」">
+                <Button size="small" danger icon={<DeleteOutlined />} disabled>
+                  删除
+                </Button>
+              </Tooltip>
+            ) : (
+              <Popconfirm
+                title="确认删除此日志文件？不可恢复"
+                onConfirm={() => onDeleteFile(selectedFile.id)}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />} loading={deleting}>
+                  删除
+                </Button>
+              </Popconfirm>
+            )}
           </Space>
-        )
-      }
-    >
+        </div>
+      )}
+
       <div
         ref={viewerRef}
         onScroll={onScroll}
-        className="mono h-[55vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2.5 text-xs leading-5 md:h-[calc(100vh-300px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
+        className="mono h-[55vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2.5 text-xs leading-5 md:h-auto md:min-h-0 md:flex-1 dark:border-white/10 dark:bg-white/[0.02]"
       >
         {!selectedId ? (
           <div className="py-12 text-center opacity-50">请从左侧选择要查看的日志文件</div>

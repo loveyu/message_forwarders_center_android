@@ -37,7 +37,15 @@ export default function LogsPage() {
   const [items, setItems] = useState<LogItem[]>([])
   const [activeTab, setActiveTab] = useState<string>(() => {
     const tab = searchParams.get("tab")
-    if (tab === "m2m" || tab === "bridge" || tab === "files") return tab
+    if (
+      tab === "m2m" ||
+      tab === "bridge" ||
+      tab === "syncthing" ||
+      tab === "udp2raw" ||
+      tab === "files"
+    ) {
+      return tab
+    }
     return "live"
   })
   const [appLogLevel, setAppLogLevel] = useState<string>("INFO")
@@ -56,7 +64,17 @@ export default function LogsPage() {
   const lastIdRef = useRef<number>(0)
   const fetchEpochRef = useRef<number>(0)
   const inFlightRef = useRef<boolean>(false)
+  const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    return () => {
+      fetchEpochRef.current += 1
+      inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [])
 
   const handleToggleExpand = useCallback((id: number) => {
     setExpandedContextIds((prev) => ({
@@ -80,16 +98,22 @@ export default function LogsPage() {
       if (!token || authRequired) return
       if (!reset && inFlightRef.current) return
       const epoch = reset ? ++fetchEpochRef.current : fetchEpochRef.current
+      if (reset) abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
       inFlightRef.current = true
       if (reset) setLoading(true)
       try {
-        const res = await debugApi.getLogs({
-          sinceId: reset ? 0 : lastIdRef.current,
-          level: minLevel,
-          tag: debouncedTagFilter.trim() || undefined,
-          q: debouncedKeyword.trim() || undefined,
-          limit: reset ? 300 : 200,
-        })
+        const res = await debugApi.getLogs(
+          {
+            sinceId: reset ? 0 : lastIdRef.current,
+            level: minLevel,
+            tag: debouncedTagFilter.trim() || undefined,
+            q: debouncedKeyword.trim() || undefined,
+            limit: reset ? 300 : 200,
+          },
+          { signal: controller.signal },
+        )
         if (fetchEpochRef.current !== epoch) return
         setAppLogLevel(res.logLevel)
         setTotalBuffered(res.totalBuffered)
@@ -108,10 +132,16 @@ export default function LogsPage() {
           lastIdRef.current = res.lastLogId
         }
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return
+        }
         if (reset && fetchEpochRef.current === epoch) {
           message.error(err instanceof Error ? err.message : "加载日志失败")
         }
       } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
         if (fetchEpochRef.current === epoch) {
           inFlightRef.current = false
           if (reset) setLoading(false)
@@ -122,7 +152,13 @@ export default function LogsPage() {
   )
 
   useEffect(() => {
-    if (activeTab !== "live") return
+    if (activeTab !== "live") {
+      fetchEpochRef.current += 1
+      inFlightRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+      return
+    }
     lastIdRef.current = 0
     void fetchLogs(true)
   }, [activeTab, fetchLogs])
@@ -166,27 +202,28 @@ export default function LogsPage() {
   })
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex flex-col gap-3 md:h-[calc(100dvh-88px)] md:overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 md:min-h-8">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <Typography.Title level={4} className="!mb-0">
+          <Typography.Title level={4} className="!mb-0 hidden md:block">
             日志与文件
           </Typography.Title>
           {activeTab === "live" && (
-            <Typography.Text type="secondary" className="text-xs font-normal">
+            <Typography.Text type="secondary" className="text-xs font-normal tabular-nums">
               显示 {items.length} 条 · 设备缓冲 {totalBuffered} 条
             </Typography.Text>
           )}
         </div>
         {activeTab === "live" && (
-          <Space wrap>
-            <span className="text-xs opacity-70">App 等级:</span>
+          <Space wrap size={6}>
+            <span className="text-xs opacity-70">等级:</span>
             <Select
               size="small"
+              aria-label="App 日志等级"
               value={appLogLevel}
               loading={levelMutation.isPending}
               onChange={(v) => levelMutation.mutate(v)}
-              style={{ width: 95 }}
+              style={{ width: 88 }}
               options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
             />
             <Button
@@ -194,10 +231,10 @@ export default function LogsPage() {
               icon={polling ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
               onClick={() => setPolling((p) => !p)}
             >
-              {polling ? "暂停轮询" : "继续轮询"}
+              {polling ? "暂停" : "继续"}
             </Button>
             <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => fetchLogs(true)}>
-              重新拉取
+              刷新
             </Button>
             <Popconfirm
               title="确认清空设备内存日志？"
@@ -209,7 +246,7 @@ export default function LogsPage() {
                 icon={<ClearOutlined />}
                 loading={clearMutation.isPending}
               >
-                清空设备日志
+                清空
               </Button>
             </Popconfirm>
           </Space>
@@ -217,6 +254,7 @@ export default function LogsPage() {
       </div>
 
       <Tabs
+        className="logs-page-tabs flex-1"
         activeKey={activeTab}
         onChange={setActiveTab}
         items={[
@@ -224,43 +262,61 @@ export default function LogsPage() {
             key: "live",
             label: "实时内存日志",
             children: (
-              <Card size="small">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <Select
-            allowClear
-            placeholder="最低级别"
-            value={minLevel}
-            onChange={setMinLevel}
-            className="min-w-[110px] flex-1 sm:w-[120px] sm:flex-none"
-            options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
-          />
-          <Input
-            allowClear
-            placeholder="Tag 过滤 (逗号分隔, 如 RULE,CONFIG)"
-            value={tagFilter}
-            onChange={(e) => setTagFilter(e.target.value)}
-            className="w-full sm:w-[240px]"
-          />
-          <Input
-            allowClear
-            placeholder="关键词搜索"
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            className="w-full sm:w-[220px]"
-          />
+              <Card size="small" className="logs-fill-card">
+        <div className="mb-2.5 flex shrink-0 flex-wrap items-center gap-2">
+          <div className="w-[116px] shrink-0">
+            <Select
+              size="small"
+              allowClear
+              aria-label="最低日志级别"
+              placeholder="最低级别"
+              value={minLevel}
+              onChange={setMinLevel}
+              className="w-full"
+              options={["DEBUG", "INFO", "WARN", "ERROR"].map((l) => ({ label: l, value: l }))}
+            />
+          </div>
+          <div className="min-w-[160px] flex-1 sm:w-[220px] sm:flex-none">
+            <Input
+              size="small"
+              allowClear
+              placeholder="Tag 过滤 (逗号分隔, 如 RULE,CONFIG)"
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+            />
+          </div>
+          <div className="w-full sm:w-[200px] sm:flex-none">
+            <Input
+              size="small"
+              allowClear
+              placeholder="关键词搜索"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </div>
           <Space size={6}>
-            <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
+            <Switch
+              size="small"
+              aria-label="自动滚动底部"
+              checked={autoScroll}
+              onChange={setAutoScroll}
+            />
             <Typography.Text className="text-xs">自动滚动底部</Typography.Text>
           </Space>
           <Space size={6}>
-            <Switch size="small" checked={wrapContext} onChange={setWrapContext} />
+            <Switch
+              size="small"
+              aria-label="强制换行"
+              checked={wrapContext}
+              onChange={setWrapContext}
+            />
             <Typography.Text className="text-xs">强制换行</Typography.Text>
           </Space>
         </div>
 
         <div
           ref={listRef}
-          className="mono h-[60vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 md:h-[calc(100vh-260px)] md:min-h-80 dark:border-white/10 dark:bg-white/[0.02]"
+          className="mono h-[60vh] min-h-72 overflow-auto rounded border border-black/10 bg-black/[0.02] p-2 text-xs leading-5 md:h-auto md:min-h-0 md:flex-1 dark:border-white/10 dark:bg-white/[0.02]"
         >
           {items.length === 0 ? (
             <div className="py-12 text-center opacity-50">暂无匹配的日志</div>
@@ -288,6 +344,16 @@ export default function LogsPage() {
             key: "bridge",
             label: "Bridge 日志",
             children: <M2mLogsPanel source="bridge" active={activeTab === "bridge"} />,
+          },
+          {
+            key: "syncthing",
+            label: "Syncthing 日志",
+            children: <M2mLogsPanel source="syncthing" active={activeTab === "syncthing"} />,
+          },
+          {
+            key: "udp2raw",
+            label: "udp2raw 日志",
+            children: <M2mLogsPanel source="udp2raw" active={activeTab === "udp2raw"} />,
           },
           {
             key: "files",

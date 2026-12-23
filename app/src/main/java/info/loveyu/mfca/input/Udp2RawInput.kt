@@ -86,6 +86,7 @@ class Udp2RawInput(
             }
 
             running = true
+            activeInstances.add(config.name)
             val runStopped = java.util.concurrent.atomic.AtomicBoolean(false)
             currentRunStopped = runStopped
             lastError = null
@@ -103,6 +104,7 @@ class Udp2RawInput(
                     }
                     if (currentRunStopped === runStopped) {
                         running = false
+                        activeInstances.remove(config.name)
                     }
                 }
             }.apply {
@@ -120,6 +122,7 @@ class Udp2RawInput(
         synchronized(lock) {
             currentRunStopped?.set(true)
             running = false
+            activeInstances.remove(config.name)
             plugin.stop()
             // Give it up to 1.5 s to stop gracefully
             val deadline = System.currentTimeMillis() + 1500
@@ -292,7 +295,12 @@ class Udp2RawInput(
     companion object {
         /** Maps instance name → log file for the log viewer. */
         private val registry = ConcurrentHashMap<String, File>()
+        private val activeInstances = ConcurrentHashMap.newKeySet<String>()
 
         fun getLogFile(name: String): File? = registry[name]
+
+        fun isInstanceRunning(name: String): Boolean = activeInstances.contains(name)
+
+        fun getActiveLogFiles(): Set<File> = activeInstances.mapNotNull { registry[it] }.toSet()
     }
 }

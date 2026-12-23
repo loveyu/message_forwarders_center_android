@@ -67,7 +67,7 @@ export function AdminNav({
         collapsed={collapsed}
         trigger={null}
         width={200}
-        className="border-r border-black/10 dark:border-white/10"
+        className="h-full overflow-y-auto border-r border-black/10 dark:border-white/10"
       >
         <div className="flex h-14 items-center justify-center gap-2 border-b border-black/10 px-3 dark:border-white/10">
           <img src="/favicon.svg" alt="FlowGate" className="h-6 w-6 shrink-0" />

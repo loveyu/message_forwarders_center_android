@@ -399,13 +399,18 @@ object LogManager {
      */
     fun flush() {
         fileLogExecutor.execute {
-            try {
-                synchronized(fileLock) {
-                    logFileWriter?.flush()
-                }
-            } catch (e: Exception) {
-                Log.e("LogManager", "Failed to flush log file", e)
+            flushNow()
+        }
+    }
+
+    /** 同步刷出日志文件缓冲（供调试 API 读取/列举日志文件前确保最新内容已落盘）。 */
+    fun flushNow() {
+        try {
+            synchronized(fileLock) {
+                logFileWriter?.flush()
             }
+        } catch (e: Exception) {
+            Log.e("LogManager", "Failed to flush log file", e)
         }
     }
 
@@ -509,6 +514,7 @@ object LogManager {
                 FileOutputStream(target, false).close()
                 logFileStream = FileOutputStream(target, true)
                 logFileWriter = BufferedWriter(OutputStreamWriter(logFileStream, Charsets.UTF_8), 8192)
+                currentLogFileBytes = 0L
                 true
             } catch (e: Exception) {
                 Log.e("LogManager", "Failed to clear active log file", e)

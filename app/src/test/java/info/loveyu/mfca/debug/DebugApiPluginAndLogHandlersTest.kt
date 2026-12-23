@@ -80,6 +80,39 @@ class DebugApiPluginAndLogHandlersTest {
     }
 
     @Test
+    fun `resolveSafeSingleFile only exposes exact whitelisted log file`() {
+        val dir = createTempDirectory("fg-single-log-test").toFile()
+        try {
+            val logFile = File(dir, "syncthing.log").apply { writeText("ok") }
+            File(dir, ".api_key").writeText("secret-key")
+            File(dir, "home").apply {
+                mkdirs()
+                File(this, "key.pem").writeText("private-key")
+            }
+
+            assertEquals(
+                logFile.canonicalFile,
+                DebugApiLogFileHandlers.resolveSafeSingleFile(logFile, "syncthing.log"),
+            )
+            assertNull(DebugApiLogFileHandlers.resolveSafeSingleFile(logFile, ".api_key"))
+            assertNull(DebugApiLogFileHandlers.resolveSafeSingleFile(logFile, "home/key.pem"))
+            assertNull(DebugApiLogFileHandlers.resolveSafeSingleFile(logFile, "../syncthing.log"))
+            assertNull(DebugApiLogFileHandlers.resolveSafeSingleFile(logFile, ""))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `isAllowedLogFileInGroup excludes proxy yaml configs from vpn_debug`() {
+        assertTrue(DebugApiLogFileHandlers.isAllowedLogFileInGroup("vpn_debug", "office-ixgz01/m2m.stdout.log"))
+        assertTrue(DebugApiLogFileHandlers.isAllowedLogFileInGroup("vpn_debug", "app_logs/log_20261219.txt"))
+        assertFalse(DebugApiLogFileHandlers.isAllowedLogFileInGroup("vpn_debug", "config_cache/office-ixgz01.yaml"))
+        assertFalse(DebugApiLogFileHandlers.isAllowedLogFileInGroup("vpn_debug", "profiles/office-ixgz01.runtime.yaml"))
+        assertTrue(DebugApiLogFileHandlers.isAllowedLogFileInGroup("app_logs", "log_20261223.txt"))
+    }
+
+    @Test
     fun `requiredRuntimePermissions derives permissions from active system and quickSettings config`() {
         val fullCfg =
             AppConfig(

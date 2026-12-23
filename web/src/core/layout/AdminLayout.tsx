@@ -100,6 +100,7 @@ function DebugApiCountdownControls({
         <Tooltip title="页面活跃且剩余不足 10 分钟时自动续期，也可点击手动延长 60 分钟">
           <Button
             size="small"
+            className="tabular-nums"
             icon={<ClockCircleOutlined />}
             loading={extending}
             onClick={onExtend}
@@ -208,7 +209,7 @@ export function AdminLayout() {
   }
 
   return (
-    <Layout className="min-h-screen">
+    <Layout className="h-dvh overflow-hidden">
       <AdminNav
         isMobile={isMobile}
         collapsed={collapsed}
@@ -219,7 +220,7 @@ export function AdminLayout() {
         onSelect={handleMenuSelect}
       />
 
-      <Layout className="min-w-0">
+      <Layout className="min-h-0 min-w-0">
         <Header className="flex !h-14 items-center justify-between gap-2 border-b border-black/10 !px-2.5 !leading-normal sm:!px-4 dark:border-white/10">
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             <Button

@@ -10,6 +10,7 @@ import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.syncthing.SyncthingPaths
 import info.loveyu.mfca.syncthing.SyncthingPluginManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -40,14 +41,31 @@ internal data class FileLogSnapshot(
 internal object UnifiedLogDataSource {
     private const val MAX_TAIL_BYTES = 512L * 1024L
 
-    /** 枚举当前配置中所有 udp2raw 实例名（并合并传入的指定实例名）。 */
-    fun listUdp2RawNames(initialName: String?): List<String> {
+    /** 枚举当前配置及历史磁盘目录中所有 udp2raw 实例名（并合并传入的指定实例名）。 */
+    fun listUdp2RawNames(context: Context, initialName: String?): List<String> {
         val names = linkedSetOf<String>()
         initialName?.trim()?.takeIf { it.isNotEmpty() }?.let { names.add(it) }
         ForwardService.currentConfig?.inputs?.udp2raw.orEmpty().forEach { cfg ->
             cfg.name.trim().takeIf { it.isNotEmpty() }?.let { names.add(it) }
         }
+        val runtimeDir = File(context.applicationContext.filesDir, "udp2raw/runtime")
+        runtimeDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && File(child, "udp2raw.log").isFile) {
+                val dirName = child.name
+                if (names.none { SensitiveRedactor.sanitizeSafeFileName(it) == dirName }) {
+                    names.add(dirName)
+                }
+            }
+        }
         return names.toList()
+    }
+
+    private fun resolveUdp2RawLogFile(context: Context, name: String): File? {
+        Udp2RawInput.getLogFile(name)?.let { return it }
+        val runtimeDir = File(context.applicationContext.filesDir, "udp2raw/runtime")
+        val sanitized = SensitiveRedactor.sanitizeSafeFileName(name)
+        val candidate = File(runtimeDir, "$sanitized/udp2raw.log")
+        return candidate.takeIf { it.isFile }
     }
 
     /** 检查文件型日志源当前指纹及运行态；若指纹未变则不重新读磁盘，返回 `null` 表示无需刷新行列表。 */
@@ -79,13 +97,12 @@ internal object UnifiedLogDataSource {
                 running to FileLogSnapshot(out, running, true, fp)
             }
             UnifiedLogSource.SYNCTHING -> {
-                val stStatus = SyncthingPluginManager.getStatus(context, includeRestSummary = false)
+                val (running, loaded) = SyncthingPluginManager.getLightweightRuntimeState(context)
                 val logFile = SyncthingPaths.logFile(context)
-                val running = stStatus.running
                 if (!logFile.exists()) {
                     val fp = "none"
                     if (fp == previousFingerprint) return running to null
-                    return running to FileLogSnapshot(emptyList(), running, stStatus.loaded, fp)
+                    return running to FileLogSnapshot(emptyList(), running, loaded || running, fp)
                 }
                 val fp = "${logFile.lastModified()}:${logFile.length()}"
                 if (fp == previousFingerprint) return running to null
@@ -98,14 +115,14 @@ internal object UnifiedLogDataSource {
             }
             UnifiedLogSource.UDP2RAW -> {
                 val name = udp2rawName?.trim().orEmpty()
-                val logFile = if (name.isNotEmpty()) Udp2RawInput.getLogFile(name) else null
+                val logFile = if (name.isNotEmpty()) resolveUdp2RawLogFile(context, name) else null
                 if (logFile == null || !logFile.exists()) {
                     val fp = "none:$name"
                     if (fp == previousFingerprint) return false to null
                     return false to FileLogSnapshot(emptyList(), false, false, fp)
                 }
                 val mod = logFile.lastModified()
-                val running = mod > System.currentTimeMillis() - 5_000L
+                val running = Udp2RawInput.isInstanceRunning(name)
                 val fp = "$name:$mod:${logFile.length()}"
                 if (fp == previousFingerprint) return running to null
                 val lines = readTailLines(logFile).map { LogLine(it, isStderr = false) }
@@ -138,7 +155,7 @@ internal object UnifiedLogDataSource {
                 UnifiedLogSource.UDP2RAW -> {
                     val name = udp2rawName?.trim().orEmpty()
                     if (name.isNotEmpty()) {
-                        Udp2RawInput.getLogFile(name)?.takeIf { it.exists() }?.writeText("")
+                        resolveUdp2RawLogFile(context, name)?.takeIf { it.exists() }?.writeText("")
                     }
                 }
             }

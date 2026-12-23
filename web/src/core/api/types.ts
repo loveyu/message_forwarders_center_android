@@ -220,7 +220,7 @@ export interface LogsData {
   items: LogItem[]
 }
 
-export type M2mLogSource = "m2m" | "bridge"
+export type M2mLogSource = "m2m" | "bridge" | "syncthing" | "udp2raw"
 
 export interface M2mLogLine {
   text: string
@@ -240,6 +240,8 @@ export interface M2mLogsData {
   notModified?: boolean
   totalCount?: number
   stderrCount?: number
+  instances?: string[]
+  activeInstance?: string
   items: M2mLogLine[]
 }
 

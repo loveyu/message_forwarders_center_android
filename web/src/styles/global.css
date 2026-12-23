@@ -55,6 +55,71 @@ body {
   background-color: rgb(22 119 255 / 35%) !important;
 }
 
+/* 日志页桌面端视口自适应弹性撑满，避免固定 calc 高度溢出产生整页轻微上下抖动 */
+@media (min-width: 768px) {
+  .logs-page-tabs {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .logs-page-tabs > .ant-tabs-nav {
+    flex: none;
+    margin-bottom: 12px !important;
+  }
+
+  .logs-page-tabs > .ant-tabs-body-holder,
+  .logs-page-tabs > .ant-tabs-content-holder {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .logs-page-tabs > .ant-tabs-body-holder > .ant-tabs-body,
+  .logs-page-tabs > .ant-tabs-content-holder > .ant-tabs-content {
+    flex: 1 1 0%;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .logs-page-tabs > .ant-tabs-body-holder > .ant-tabs-body > .ant-tabs-content-active,
+  .logs-page-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+    flex: 1 1 0%;
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .logs-fill-card {
+    flex: 1 1 0%;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .logs-fill-card > .ant-card-head {
+    flex: none;
+  }
+
+  .logs-fill-card > .ant-card-body {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+}
+
 /* 移动端通用布局兼容：防止卡片头部、抽屉头部与表格分页在窄屏下挤压溢出 */
 @media (max-width: 767px) {
   .ant-card-head {

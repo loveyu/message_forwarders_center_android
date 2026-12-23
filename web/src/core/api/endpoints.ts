@@ -115,6 +115,7 @@ export const debugApi = {
   getM2mLogs: (
     params: {
       source: M2mLogSource
+      name?: string
       onlyStderr?: boolean
       q?: string
       limit?: number
@@ -127,10 +128,10 @@ export const debugApi = {
       signal: opt?.signal,
     }),
 
-  clearM2mLogs: (source: M2mLogSource) =>
+  clearM2mLogs: (source: M2mLogSource, name?: string) =>
     debugRequest<{ source: M2mLogSource; cleared: boolean }>("/api/debug/m2m/logs/clear", {
       method: "POST",
-      body: { source },
+      body: name ? { source, name } : { source },
     }),
 
   getLogs: (

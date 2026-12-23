@@ -3,8 +3,13 @@ package info.loveyu.mfca.debug
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD
 import info.loveyu.mfca.config.models.InternalOutputType
+import info.loveyu.mfca.input.Udp2RawInput
+import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
+import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.syncthing.SyncthingPaths
+import info.loveyu.mfca.syncthing.SyncthingPluginManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.StoragePathResolver
 import org.json.JSONArray
@@ -146,6 +151,27 @@ internal class DebugApiLogFileHandlers(
                 null
             }
         }
+        /**
+         * 校验单文件白名单项，严格限定仅匹配允许的单个目标文件名，防止访问同级敏感文件（如密钥/配置）。
+         */
+        internal fun resolveSafeSingleFile(allowedFile: File, relativePath: String): File? {
+            if (relativePath != allowedFile.name) return null
+            return try {
+                val canon = allowedFile.canonicalFile
+                if (canon.isFile) canon else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        /**
+         * 过滤分组内允许暴露的日志文件：VPN 诊断导出目录包含代理配置 YAML，不得作为日志文件暴露。
+         */
+        internal fun isAllowedLogFileInGroup(group: String, relativePath: String): Boolean {
+            if (group != "vpn_debug") return true
+            val lower = relativePath.lowercase()
+            return lower.endsWith(".log") || lower.endsWith(".txt")
+        }
     }
 
     internal data class LogFileChunk(
@@ -163,14 +189,45 @@ internal class DebugApiLogFileHandlers(
         val dir: File,
     )
 
+    private data class SingleLogFile(
+        val group: String,
+        val label: String,
+        val file: File,
+    )
+
     fun handleListLogFiles(): ApiResult {
-        LogManager.flush()
+        LogManager.flushNow()
         OutputManager.flushAllFileOutputs()
 
         val activeLogPath = LogManager.getActiveLogFile()?.canonicalPath
+        val activeNativePaths = collectActiveNativeLogPaths()
+        val syncthingRunning = SyncthingPluginManager.getLightweightRuntimeState(context).first
         val roots = collectLogRoots()
         val items = mutableListOf<JSONObject>()
         var totalSize = 0L
+
+        for (entry in collectSingleLogFiles()) {
+            val f =
+                try {
+                    entry.file.canonicalFile
+                } catch (_: Exception) {
+                    continue
+                }
+            if (!f.exists() || !f.isFile) continue
+            val size = f.length().coerceAtLeast(0L)
+            totalSize += size
+            items +=
+                JSONObject().apply {
+                    put("id", "${entry.group}:${f.name}")
+                    put("group", entry.group)
+                    put("groupLabel", entry.label)
+                    put("name", f.name)
+                    put("relativePath", f.name)
+                    put("sizeBytes", size)
+                    put("lastModifiedMs", f.lastModified())
+                    put("isActive", entry.group == "syncthing_logs" && syncthingRunning)
+                }
+        }
 
         for (root in roots) {
             if (!root.dir.exists() || !root.dir.isDirectory) continue
@@ -184,8 +241,12 @@ internal class DebugApiLogFileHandlers(
             collectFilesRecursive(rootCanon, files, MAX_SCAN_FILES - items.size)
             for (f in files) {
                 val rel = f.relativeTo(rootCanon).path.replace(File.separatorChar, '/')
+                if (!isAllowedLogFileInGroup(root.group, rel)) continue
                 val size = f.length().coerceAtLeast(0L)
                 totalSize += size
+                val canon = f.canonicalPath
+                val isActive =
+                    (activeLogPath != null && canon == activeLogPath) || canon in activeNativePaths
                 items +=
                     JSONObject().apply {
                         put("id", "${root.group}:$rel")
@@ -195,7 +256,7 @@ internal class DebugApiLogFileHandlers(
                         put("relativePath", rel)
                         put("sizeBytes", size)
                         put("lastModifiedMs", f.lastModified())
-                        put("isActive", activeLogPath != null && f.canonicalPath == activeLogPath)
+                        put("isActive", isActive)
                     }
             }
         }
@@ -218,7 +279,7 @@ internal class DebugApiLogFileHandlers(
         if (id.isNullOrEmpty()) {
             return ApiResult.error(NanoHTTPD.Response.Status.BAD_REQUEST, "缺少 id 参数")
         }
-        LogManager.flush()
+        LogManager.flushNow()
         OutputManager.flushAllFileOutputs()
 
         val resolved =
@@ -289,6 +350,7 @@ internal class DebugApiLogFileHandlers(
         val deleted = JSONArray()
         val failed = JSONArray()
         val activeCanon = LogManager.getActiveLogFile()?.canonicalPath
+        val activeNativePaths = collectActiveNativeLogPaths()
 
         for (id in ids) {
             val resolved = resolveAllowedLogFile(id)
@@ -297,6 +359,10 @@ internal class DebugApiLogFileHandlers(
                 continue
             }
             val file = resolved.second
+            if (file.canonicalPath in activeNativePaths) {
+                failed.put(JSONObject().put("id", id).put("error", "文件正被运行中的进程写入，请改用「清空」"))
+                continue
+            }
             val ok =
                 if (activeCanon != null && file.canonicalPath == activeCanon) {
                     LogManager.deleteActiveLogFile()
@@ -336,6 +402,7 @@ internal class DebugApiLogFileHandlers(
             addRoot("vpn_debug", "VPN 调试日志", File(ext, "vpn_debug"))
         }
         addRoot("vpn_logs", "VPN 缓存日志", File(context.cacheDir, "vpn"))
+        addRoot("udp2raw_logs", "udp2raw 日志", File(context.filesDir, "udp2raw/runtime"))
 
         ForwardService.currentConfig?.outputs?.internal?.forEach { out ->
             if (out.type == InternalOutputType.file && !out.basePath.isNullOrBlank()) {
@@ -349,14 +416,49 @@ internal class DebugApiLogFileHandlers(
         return roots
     }
 
+    private fun collectSingleLogFiles(): List<SingleLogFile> =
+        listOf(
+            // Syncthing 目录同级存放 .api_key 与 home/key.pem，仅白名单暴露单个 syncthing.log
+            SingleLogFile("syncthing_logs", "Syncthing 日志", SyncthingPaths.logFile(context)),
+        )
+
     private fun resolveAllowedLogFile(id: String): Pair<LogRoot, File>? {
         val sep = id.indexOf(':')
         if (sep <= 0 || sep >= id.length - 1) return null
         val group = id.substring(0, sep)
         val rel = id.substring(sep + 1)
+        collectSingleLogFiles().firstOrNull { it.group == group }?.let { entry ->
+            val target = resolveSafeSingleFile(entry.file, rel) ?: return null
+            val parent = target.parentFile ?: entry.file.parentFile ?: return null
+            return LogRoot(entry.group, entry.label, parent) to target
+        }
         val root = collectLogRoots().firstOrNull { it.group == group } ?: return null
+        if (!isAllowedLogFileInGroup(root.group, rel)) return null
         val target = resolveSafeFileUnderRoot(root.dir, rel) ?: return null
         return root to target
+    }
+
+    /** 收集正在被运行中原生进程持打开 FD 写入的日志路径，避免删除后导致后续日志写入孤立 inode。 */
+    private fun collectActiveNativeLogPaths(): Set<String> {
+        val paths = hashSetOf<String>()
+        fun addFile(file: File?) {
+            if (file == null) return
+            runCatching { paths += file.canonicalPath }
+        }
+        if (M2mProcessManager.isRunning()) {
+            M2mProcessManager.getLastLogFiles()?.let { (out, err) ->
+                addFile(out)
+                addFile(err)
+            }
+        }
+        if (M2mBridgeProcessManager.isRunning()) {
+            M2mBridgeProcessManager.getLastLogFiles()?.let { (out, err) ->
+                addFile(out)
+                addFile(err)
+            }
+        }
+        Udp2RawInput.getActiveLogFiles().forEach { addFile(it) }
+        return paths
     }
 
     private fun collectFilesRecursive(dir: File, out: MutableList<File>, maxRemaining: Int) {

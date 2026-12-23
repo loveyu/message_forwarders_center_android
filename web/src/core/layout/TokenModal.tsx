@@ -73,7 +73,7 @@ export function TokenModal() {
         disabled: submitting,
         style: { display: canDismiss ? undefined : "none" },
       }}
-      maskClosable={canDismiss}
+      mask={{ closable: canDismiss }}
       closable={canDismiss}
       keyboard={canDismiss}
       confirmLoading={submitting}

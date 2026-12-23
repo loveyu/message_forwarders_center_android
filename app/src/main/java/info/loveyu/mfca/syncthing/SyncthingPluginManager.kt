@@ -267,6 +267,21 @@ internal object SyncthingPluginManager {
         }
     }
 
+    /**
+     * 轻量只读运行态探测（供 1s/2s 日志轮询使用）：
+     * 仅读取 `state.json` 并校验 `:syncthing` PID 存活，避免每轮解析 `config.xml`、写盘或发本地 HTTP ping。
+     * 返回 `running to loaded`。
+     */
+    fun getLightweightRuntimeState(context: Context): Pair<Boolean, Boolean> {
+        val appCtx = context.applicationContext
+        val snapshot = SyncthingRuntimeProbe.readStateJson(appCtx) ?: return false to false
+        val pid = snapshot.optInt("pid", 0)
+        val pidAlive = pid > 0 && SyncthingRuntimeProbe.isProcessAlive(pid, appCtx.packageName)
+        val loaded = snapshot.optBoolean("loaded", false) && pidAlive
+        val running = snapshot.optBoolean("running", false) && pidAlive
+        return running to loaded
+    }
+
     /** 获取完整状态快照（可选通过本地 REST API 补全设备连接数和同步目录状态）。 */
     fun getStatus(context: Context, includeRestSummary: Boolean = true): SyncthingStatus {
         val appCtx = context.applicationContext

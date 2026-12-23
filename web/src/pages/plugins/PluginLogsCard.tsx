@@ -16,6 +16,9 @@ const ALL_PLUGIN_TAGS = [
   "PluginManager",
   "VPN",
   "UDP2RAW",
+  "SYNCTHING_MGR",
+  "SYNCTHING_CFG",
+  "SYNCTHING_BACKUP",
   "Input.Plugin",
   "Output.Plugin",
   ...Array.from({ length: 10 }, (_, i) => `Input.Plugin.${i}`),
@@ -59,6 +62,7 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
       { label: "PluginManager (安装/管理)", value: "PluginManager" },
       { label: "VPN (m2m 核心插件/调度)", value: "VPN" },
       { label: "UDP2RAW (udp2raw 核心插件)", value: "UDP2RAW" },
+      { label: "Syncthing (插件/备份/配置)", value: "SYNCTHING_MGR,SYNCTHING_CFG,SYNCTHING_BACKUP" },
     ]
     slots.forEach((s) => {
       const prefix = s.kind === "input" ? "Input" : "Output"

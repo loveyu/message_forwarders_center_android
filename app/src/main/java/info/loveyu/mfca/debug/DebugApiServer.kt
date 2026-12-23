@@ -180,7 +180,7 @@ internal class DebugApiServer(
         DebugApiSettingsHandlers(context.applicationContext, controlHandlers)
     private val pluginHandlers = DebugApiPluginHandlers(context.applicationContext)
     private val logFileHandlers = DebugApiLogFileHandlers(context.applicationContext)
-    private val m2mLogHandlers = DebugApiM2mLogHandlers()
+    private val m2mLogHandlers = DebugApiM2mLogHandlers(context.applicationContext)
     private val m2mRuntimeHandlers = DebugApiM2mRuntimeHandlers(context)
     private val fileHandlers = DebugApiFileHandlers(context.applicationContext)
     private val backupHandlers = DebugApiBackupHandlers(context.applicationContext)
