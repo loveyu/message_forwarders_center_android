@@ -156,4 +156,36 @@ class SyncthingConfigAndBackupTest {
         assertTrue(DebugApiServer.tokenMatches("secret-token", "secret-token"))
         assertFalse(DebugApiServer.tokenMatches("wrong-token", "secret-token"))
     }
+
+    @Test
+    fun `condition stop debouncer delays shutdown during transient outage and resets on recovery`() {
+        val debouncer = SyncthingConditionStopDebouncer(delayMs = 60_000L)
+
+        // 首次检测到条件不满足：进入观察期但不立即停机
+        val d1 = debouncer.onConditionUnmatched(nowMs = 10_000L)
+        assertFalse(d1.shouldStop)
+        assertTrue(d1.justEntered)
+
+        // 观察期内仍不满足：继续等待
+        val d2 = debouncer.onConditionUnmatched(nowMs = 50_000L)
+        assertFalse(d2.shouldStop)
+        assertFalse(d2.justEntered)
+        assertEquals(40_000L, d2.elapsedMs)
+
+        // 网络恢复后重置观察期
+        assertTrue(debouncer.reset())
+        assertFalse(debouncer.reset())
+
+        // 再次条件不满足时重新计时，持续满 60s 才触发停机
+        val d3 = debouncer.onConditionUnmatched(nowMs = 100_000L)
+        assertFalse(d3.shouldStop)
+        assertTrue(d3.justEntered)
+
+        val d4 = debouncer.onConditionUnmatched(nowMs = 160_000L)
+        assertTrue(d4.shouldStop)
+        assertEquals(60_000L, d4.elapsedMs)
+
+        // 触发停机后自动归零
+        assertFalse(debouncer.reset())
+    }
 }

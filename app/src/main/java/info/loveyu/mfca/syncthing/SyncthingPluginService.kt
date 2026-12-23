@@ -57,19 +57,8 @@ internal class SyncthingPluginService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
-                worker.execute {
-                    stopPlugin()
-                    stopSelf()
-                }
-                return START_NOT_STICKY
-            }
-            ACTION_RESTART_KILL -> {
-                worker.execute {
-                    stopPlugin()
-                    stopSelf()
-                    Process.killProcess(Process.myPid())
-                }
+            ACTION_STOP, ACTION_RESTART_KILL -> {
+                worker.execute { stopPluginAndExitProcess() }
                 return START_NOT_STICKY
             }
             else -> {
@@ -91,12 +80,8 @@ internal class SyncthingPluginService : Service() {
 
     override fun onDestroy() {
         releaseMulticastLock()
-        // 避免在主线程阻塞等待 SQLite 关闭触发 ANR；正常 ACTION_STOP 路径下此时已停机
-        if (core.isRunning()) {
-            worker.execute { stopPlugin() }
-        } else {
-            writeState(running = false, guiPort = activeGuiPort, error = null)
-        }
+        // 避免在主线程阻塞等待 SQLite 关闭触发 ANR；确保在串行 worker 中优雅停机后退出独立进程释放内存
+        worker.execute { stopPluginAndExitProcess() }
         super.onDestroy()
     }
 
@@ -190,15 +175,21 @@ internal class SyncthingPluginService : Service() {
         }
     }
 
-    private fun stopPlugin() {
+    /** 优雅停机并退出 `:syncthing` 独立进程，彻底释放 Go c-shared 运行时与 SQLite 缓存内存。 */
+    private fun stopPluginAndExitProcess() {
         synchronized(lock) {
             stopPluginLocked()
+            stopSelf()
+            Log.i(TAG, ":syncthing 退出独立进程以释放内存 (pid=${Process.myPid()})")
+            Process.killProcess(Process.myPid())
         }
     }
 
     private fun stopPluginLocked() {
         try {
-            core.stop()
+            if (core.isRunning()) {
+                core.stop()
+            }
         } finally {
             releaseMulticastLock()
             writeState(running = false, guiPort = activeGuiPort, error = null)

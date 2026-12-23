@@ -1,6 +1,8 @@
 package info.loveyu.mfca.syncthing
 
 import android.content.Context
+import info.loveyu.mfca.plugin.PluginManager
+import info.loveyu.mfca.util.network.NetworkChecker
 import java.io.File
 import java.io.RandomAccessFile
 import org.json.JSONObject
@@ -68,5 +70,107 @@ internal object SyncthingRuntimeProbe {
             return true
         }
         return isFileLockHeld(SyncthingPaths.lockFile(context))
+    }
+
+    /**
+     * 导出/导入/索引重置前的硬性停机确认：
+     * 通过“状态快照 + 本地 GUI 端口探活 + syncthing.lock 文件锁”多重核验，
+     * 任一条件表明仍在运行即抛出异常，绝不在运行中读写 SQLite 数据库。
+     */
+    fun assertStoppedForDataOp(context: Context, fallbackGuiPort: Int) {
+        val appCtx = context.applicationContext
+        val snapshot = readStateJson(appCtx)
+        val pid = snapshot?.optInt("pid", 0) ?: 0
+        val guiPort = snapshot?.optInt("guiPort", fallbackGuiPort)?.takeIf { it in 1024..65535 } ?: fallbackGuiPort
+        val apiKey = SyncthingConfigHelper.getOrCreateApiKey(appCtx)
+
+        if (SyncthingRestClient.isAlive(guiPort, apiKey)) {
+            throw IllegalStateException("检测到 Syncthing 仍在监听 127.0.0.1:$guiPort，请先停止服务后再执行数据操作")
+        }
+
+        val lockFile = SyncthingPaths.lockFile(appCtx)
+        if (isFileLockHeld(lockFile)) {
+            throw IllegalStateException("Syncthing 数据目录文件锁仍被占用（pid=$pid），请确认服务已完全停止")
+        }
+    }
+
+    /**
+     * 轻量只读运行态探测（供 1s/2s 日志轮询使用）：
+     * 仅读取 `state.json` 并校验 `:syncthing` PID 存活，避免每轮解析 `config.xml`、写盘或发本地 HTTP ping。
+     * 返回 `running to loaded`。
+     */
+    fun getLightweightRuntimeState(context: Context): Pair<Boolean, Boolean> {
+        val appCtx = context.applicationContext
+        val snapshot = readStateJson(appCtx) ?: return false to false
+        val pid = snapshot.optInt("pid", 0)
+        val pidAlive = pid > 0 && isProcessAlive(pid, appCtx.packageName)
+        val loaded = snapshot.optBoolean("loaded", false) && pidAlive
+        val running = snapshot.optBoolean("running", false) && pidAlive
+        return running to loaded
+    }
+
+    /** 采集完整状态快照（可选通过本地 REST API 补全设备连接数和同步目录状态）。 */
+    fun collectStatus(
+        context: Context,
+        fallbackGuiPort: Int,
+        controlMode: SyncthingControlMode,
+        condition: NetworkChecker.EnableResult,
+        includeRestSummary: Boolean,
+    ): SyncthingStatus {
+        val appCtx = context.applicationContext
+        val soFile = PluginManager.getInstalledPath(appCtx, SyncthingPaths.PLUGIN_NAME)
+        val installed = soFile.exists() && soFile.length() > 0L
+        val snapshot = readStateJson(appCtx)
+        val pid = snapshot?.optInt("pid", 0) ?: 0
+        val pidAlive = pid > 0 && isProcessAlive(pid, appCtx.packageName)
+        val guiPort = snapshot?.optInt("guiPort", fallbackGuiPort)?.takeIf { it in 1024..65535 } ?: fallbackGuiPort
+        val apiKey = SyncthingConfigHelper.getOrCreateApiKey(appCtx)
+
+        val restAlive = SyncthingRestClient.isAlive(guiPort, apiKey)
+        val running = restAlive && (pidAlive || isFileLockHeld(SyncthingPaths.lockFile(appCtx)))
+        val runningFromSnapshot = (snapshot?.optBoolean("running", false) == true) && pidAlive
+
+        var deviceId = snapshot?.optString("deviceId")?.takeIf { it.isNotBlank() && it != "null" }
+        var connected = 0
+        var totalDevices = 0
+        var folders = emptyList<SyncthingFolderSummary>()
+
+        if (running && includeRestSummary) {
+            if (deviceId.isNullOrBlank()) {
+                deviceId = SyncthingRestClient.fetchDeviceId(guiPort, apiKey)
+            }
+            val counts = SyncthingRestClient.fetchConnectionCounts(guiPort, apiKey)
+            connected = counts.first
+            totalDevices = counts.second
+            folders = SyncthingRestClient.fetchFolderSummaries(guiPort, apiKey)
+        }
+
+        val error =
+            snapshot?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: if (runningFromSnapshot && !restAlive) "进程存活但本地 Web GUI 未就绪" else null
+
+        return SyncthingStatus(
+            installed = installed,
+            hasBackupSo = PluginManager.hasBackup(appCtx, SyncthingPaths.PLUGIN_NAME),
+            loaded = (snapshot?.optBoolean("loaded", false) == true) && pidAlive,
+            running = running,
+            pid = if (pidAlive) pid else 0,
+            version = snapshot?.optString("version")?.takeIf { it.isNotBlank() && it != "null" },
+            deviceId = deviceId,
+            guiPort = guiPort,
+            guiUrl = "http://127.0.0.1:$guiPort",
+            soPath = soFile.absolutePath,
+            soSizeBytes = if (installed) soFile.length() else 0L,
+            homeDir = SyncthingPaths.homeDir(appCtx).absolutePath,
+            logFile = SyncthingPaths.logFile(appCtx).absolutePath,
+            controlMode = controlMode,
+            conditionMatched = condition.enabled,
+            conditionReason = condition.reason,
+            connectedDevices = connected,
+            totalDevices = totalDevices,
+            folders = folders,
+            error = error,
+            updatedAtMs = snapshot?.optLong("updatedAtMs", 0L) ?: 0L,
+        )
     }
 }
