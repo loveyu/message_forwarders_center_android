@@ -129,34 +129,37 @@ object DebugApiManager {
      */
     fun init(context: Context) {
         val ctx = context.applicationContext
-        RuleTraceRecorder.init(ctx)
-        synchronized(lock) {
-            appContext = ctx
-            val prefs = Preferences(ctx)
-            val savedPort = prefs.debugApiPort
-            val savedToken = prefs.debugApiToken
-            val savedExpiresAt = prefs.debugApiExpiresAtMs
-            val now = System.currentTimeMillis()
+        // 移出 Application.onCreate 主线程，避免 ServerSocket 绑定与网卡枚举触发 StrictMode / 启动卡顿
+        scheduler.execute {
+            RuleTraceRecorder.init(ctx)
+            synchronized(lock) {
+                appContext = ctx
+                val prefs = Preferences(ctx)
+                val savedPort = prefs.debugApiPort
+                val savedToken = prefs.debugApiToken
+                val savedExpiresAt = prefs.debugApiExpiresAtMs
+                val now = System.currentTimeMillis()
 
-            if (savedExpiresAt > now) {
-                val remainingMs = savedExpiresAt - now
-                LogManager.logInfo(
-                    TAG,
-                    "检测到未过期的调试 API 会话，剩余 ${remainingMs / 1000}s，自动恢复监听",
-                )
-                startInternal(ctx, remainingMs)
-            } else {
-                if (savedExpiresAt > 0L) {
-                    prefs.debugApiExpiresAtMs = 0L
-                }
-                _state.value =
-                    DebugApiState(
-                        isRunning = false,
-                        port = savedPort,
-                        token = savedToken,
-                        expiresAtMs = 0L,
-                        lanAddresses = NetworkChecker.getAllLocalIpv4Addresses(),
+                if (savedExpiresAt > now) {
+                    val remainingMs = savedExpiresAt - now
+                    LogManager.logInfo(
+                        TAG,
+                        "检测到未过期的调试 API 会话，剩余 ${remainingMs / 1000}s，自动恢复监听",
                     )
+                    startInternal(ctx, remainingMs)
+                } else {
+                    if (savedExpiresAt > 0L) {
+                        prefs.debugApiExpiresAtMs = 0L
+                    }
+                    _state.value =
+                        DebugApiState(
+                            isRunning = false,
+                            port = savedPort,
+                            token = savedToken,
+                            expiresAtMs = 0L,
+                            lanAddresses = NetworkChecker.getAllLocalIpv4Addresses(),
+                        )
+                }
             }
         }
     }
@@ -233,11 +236,13 @@ object DebugApiManager {
         }
     }
 
-    /** 刷新当前局域网 IP 列表（供设置页展示最新地址）。 */
+    /** 异步刷新当前局域网 IP 列表（避免在 Activity.onResume 主线程遍历网卡接口）。 */
     fun refreshNetworkAddresses() {
-        synchronized(lock) {
-            _state.value =
-                _state.value.copy(lanAddresses = NetworkChecker.getAllLocalIpv4Addresses())
+        scheduler.execute {
+            val addrs = NetworkChecker.getAllLocalIpv4Addresses()
+            synchronized(lock) {
+                _state.value = _state.value.copy(lanAddresses = addrs)
+            }
         }
     }
 

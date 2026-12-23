@@ -120,12 +120,19 @@ object M2mConfigCacheManager {
         val source = sourceFile(context, candidateName)
         if (!source.exists() || source.length() == 0L) return false
         return runCatching {
-            val content = source.readText()
             val currentMeta = loadMeta(context, candidateName)
-            val hash = currentMeta?.contentHash ?: sha256(content)
-            val configuredRuleMode = currentMeta?.configuredRuleMode ?: extractRuleModeFromYamlText(content)
             val prevLastGoodMeta = loadLastGoodMeta(context, candidateName)
             val lastGoodFile = lastGoodSourceFile(context, candidateName)
+            // 先按元数据哈希快速短路，避免每轮运行态巡检全量 readText() 读取大订阅 YAML
+            if (currentMeta != null &&
+                lastGoodFile.exists() &&
+                prevLastGoodMeta?.contentHash == currentMeta.contentHash
+            ) {
+                return@runCatching false
+            }
+            val content = source.readText()
+            val hash = currentMeta?.contentHash ?: sha256(content)
+            val configuredRuleMode = currentMeta?.configuredRuleMode ?: extractRuleModeFromYamlText(content)
             if (lastGoodFile.exists() && prevLastGoodMeta?.contentHash == hash) {
                 return@runCatching false
             }

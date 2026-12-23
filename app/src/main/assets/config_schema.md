@@ -1315,6 +1315,7 @@ QuickJS 动态脚本与触发规则列表（可随主配置托管，支持 confi
 | `content` | string |  |  | JavaScript 源码内容（与 contentUrl 二选一；非空时优先于 contentUrl） |
 | `contentUrl` | string |  |  | 远端或本地脚本源码地址（支持 https://、http://、data://、sdcard://、file://，首次拉取后缓存到本地私有目录并按需手动刷新） |
 | `contentHeaders` | object |  |  | 拉取 contentUrl 时的自定义 HTTP 请求头（如 Authorization） |
+| `insecure` | boolean |  | `false` | 拉取远端脚本源码时是否跳过 SSL 证书校验（独立于全局配置下载开关，默认 false） |
 
 ### `config`
 

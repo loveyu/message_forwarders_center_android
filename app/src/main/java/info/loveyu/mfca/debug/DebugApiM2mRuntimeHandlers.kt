@@ -131,7 +131,7 @@ internal class DebugApiM2mRuntimeHandlers(private val context: Context) {
                         put("updatedAt", p.updatedAt)
                         put("proxyCount", p.proxyCount)
                         put("ruleCount", p.ruleCount)
-                        put("subscriptionUrl", p.subscriptionUrl)
+                        put("subscriptionUrl", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(p.subscriptionUrl))
                         put(
                             "subscriptionInfo",
                             p.subscriptionInfo?.let { s ->
@@ -266,6 +266,13 @@ internal class DebugApiM2mRuntimeHandlers(private val context: Context) {
         if (file == null) {
             return ApiResult.error(Status.NOT_FOUND, "配置 $name 尚未下载缓存")
         }
+        val maxReadBytes = 8L * 1024L * 1024L
+        if (file.length() > maxReadBytes) {
+            return ApiResult.error(
+                Status.PAYLOAD_TOO_LARGE,
+                "配置文件体积过大（${file.length() / (1024 * 1024)}MB > 8MB），请通过文件管理下载查看",
+            )
+        }
         val content =
             runCatching { file.readText(Charsets.UTF_8) }.getOrElse { e ->
                 return ApiResult.error(Status.INTERNAL_ERROR, e.message ?: "读取配置文件失败")
@@ -278,7 +285,7 @@ internal class DebugApiM2mRuntimeHandlers(private val context: Context) {
                 put("sizeBytes", file.length())
                 put("lineCount", content.lines().size)
                 put("lastUpdatedMs", candidate?.configCacheState?.lastUpdatedMs ?: JSONObject.NULL)
-                put("configUrl", candidate?.config?.configUrl ?: "")
+                put("configUrl", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(candidate?.config?.configUrl ?: ""))
                 put("content", content)
             },
         )

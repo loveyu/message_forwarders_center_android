@@ -113,6 +113,7 @@ object PluginManager {
                     if (!staged.renameTo(dest)) {
                         throw java.io.IOException("无法原子回滚共享库: ${dest.name}")
                     }
+                    runCatching { dest.setWritable(false, false) }
                 } catch (e: Exception) {
                     runCatching { staged.delete() }
                     throw e
@@ -133,6 +134,8 @@ object PluginManager {
         if (!staged.renameTo(dest)) {
             throw java.io.IOException("无法原子替换共享库: ${dest.name}")
         }
+        // Android 14+ SAFER_DYNAMIC_CODE_LOADING 要求动态加载的 .so 不可写
+        runCatching { dest.setWritable(false, false) }
     }
 
     /**
@@ -150,20 +153,26 @@ object PluginManager {
         source: File,
         sourceUrl: String? = null,
     ): File {
-        val dest = getInstalledPath(context, pluginName)
-        dest.parentFile?.mkdirs()
-        // 写同目录临时文件、校验 ELF 并备份旧版后原子 rename，避免原地覆写已 dlopen 映射的 .so
-        val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+        val lock = downloadLocks.computeIfAbsent(pluginName) { ReentrantLock() }
+        lock.lock()
         try {
-            source.copyTo(staged, overwrite = true)
-            stageAndReplaceSo(staged, dest)
-        } catch (e: Exception) {
-            runCatching { staged.delete() }
-            throw e
+            val dest = getInstalledPath(context, pluginName)
+            dest.parentFile?.mkdirs()
+            // 写同目录临时文件、校验 ELF 并备份旧版后原子 rename，避免原地覆写已 dlopen 映射的 .so
+            val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+            try {
+                source.copyTo(staged, overwrite = true)
+                stageAndReplaceSo(staged, dest)
+            } catch (e: Exception) {
+                runCatching { staged.delete() }
+                throw e
+            }
+            sourceUrl?.let { sourceMarkerFile(context, pluginName).writeText(it) }
+            LogManager.logInfo(TAG, "Installed plugin '$pluginName' from ${source.absolutePath}")
+            return dest
+        } finally {
+            lock.unlock()
         }
-        sourceUrl?.let { sourceMarkerFile(context, pluginName).writeText(it) }
-        LogManager.logInfo(TAG, "Installed plugin '$pluginName' from ${source.absolutePath}")
-        return dest
     }
 
     /**
@@ -175,20 +184,26 @@ object PluginManager {
      * @return The installed [File] path.
      */
     fun installFromStream(context: Context, pluginName: String, stream: InputStream): File {
-        val dest = getInstalledPath(context, pluginName)
-        dest.parentFile?.mkdirs()
-        val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+        val lock = downloadLocks.computeIfAbsent(pluginName) { ReentrantLock() }
+        lock.lock()
         try {
-            stream.use { input ->
-                staged.outputStream().buffered().use { out -> input.copyTo(out) }
+            val dest = getInstalledPath(context, pluginName)
+            dest.parentFile?.mkdirs()
+            val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
+            try {
+                stream.use { input ->
+                    staged.outputStream().buffered().use { out -> input.copyTo(out) }
+                }
+                stageAndReplaceSo(staged, dest)
+            } catch (e: Exception) {
+                runCatching { staged.delete() }
+                throw e
             }
-            stageAndReplaceSo(staged, dest)
-        } catch (e: Exception) {
-            runCatching { staged.delete() }
-            throw e
+            LogManager.logInfo(TAG, "Installed plugin '$pluginName' from stream")
+            return dest
+        } finally {
+            lock.unlock()
         }
-        LogManager.logInfo(TAG, "Installed plugin '$pluginName' from stream")
-        return dest
     }
 
     /**
@@ -223,10 +238,8 @@ object PluginManager {
                 return getInstalledPath(context, pluginName)
             }
 
-            LogManager.logInfo(TAG, "Downloading plugin '$pluginName' from $url")
-            val proxy = proxyAddress?.trim()?.takeIf { it.isNotBlank() }?.let {
-                HttpDownloader.parseProxy(it)
-            }
+            val redactedUrl = info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url)
+            LogManager.logInfo(TAG, "Downloading plugin '$pluginName' from $redactedUrl")
             val tempFile = File(context.cacheDir, "plugin_download_${pluginName}_${System.currentTimeMillis()}")
             try {
                 HttpDownloader.downloadToFile(
@@ -235,7 +248,7 @@ object PluginManager {
                     HttpDownloader.Config(
                         connectTimeoutMs = 30_000L,
                         readTimeoutMs = 30_000L,
-                        proxy = proxy,
+                        proxyAddress = proxyAddress,
                         tag = "plugin_$pluginName",
                     ),
                     progressCallback = HttpDownloader.ProgressCallback { downloaded, total ->
@@ -262,7 +275,7 @@ object PluginManager {
                 }
 
                 val sizeKB = dest.length() / 1024
-                LogManager.logInfo(TAG, "Installed plugin '$pluginName' from $url (${sizeKB}KB)")
+                LogManager.logInfo(TAG, "Installed plugin '$pluginName' from $redactedUrl (${sizeKB}KB)")
             } finally {
                 tempFile.delete()
             }
@@ -314,10 +327,16 @@ object PluginManager {
      * Delete the installed plugin .so (e.g. to force a fresh download).
      */
     fun uninstall(context: Context, pluginName: String) {
-        getInstalledPath(context, pluginName).delete()
-        getBackupPath(context, pluginName).delete()
-        sourceMarkerFile(context, pluginName).delete()
-        LogManager.logInfo(TAG, "Uninstalled plugin '$pluginName'")
+        val lock = downloadLocks.computeIfAbsent(pluginName) { ReentrantLock() }
+        lock.lock()
+        try {
+            getInstalledPath(context, pluginName).delete()
+            getBackupPath(context, pluginName).delete()
+            sourceMarkerFile(context, pluginName).delete()
+            LogManager.logInfo(TAG, "Uninstalled plugin '$pluginName'")
+        } finally {
+            lock.unlock()
+        }
     }
 
     // ── 插件配置文件缓存与拉取 ──────────────────────────────────────────────
@@ -420,16 +439,13 @@ object PluginManager {
     }
 
     private suspend fun downloadToTempFile(url: String, proxyAddress: String?, dest: File) {
-        val proxy = proxyAddress?.trim()?.takeIf { it.isNotBlank() }?.let {
-            HttpDownloader.parseProxy(it)
-        }
         HttpDownloader.downloadToFileSuspend(
             url,
             dest,
             HttpDownloader.Config(
                 connectTimeoutMs = 30_000L,
                 readTimeoutMs = 30_000L,
-                proxy = proxy,
+                proxyAddress = proxyAddress,
                 tag = "plugin_download",
             ),
         )

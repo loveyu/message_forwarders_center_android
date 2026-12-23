@@ -3,6 +3,7 @@
     <cloud-backup>
         <include domain="sharedpref" path="." />
         <exclude domain="sharedpref" path="mfca_prefs.xml" />
+        <exclude domain="sharedpref" path="vpn_state_store.xml" />
         <exclude domain="sharedpref" path="flowgate_script_storage.xml" />
         <exclude domain="sharedpref" path="syncthing_plugin_prefs.xml" />
         <exclude domain="file" path="scripts" />
@@ -11,6 +12,7 @@
     <device-transfer>
         <include domain="sharedpref" path="." />
         <exclude domain="sharedpref" path="mfca_prefs.xml" />
+        <exclude domain="sharedpref" path="vpn_state_store.xml" />
         <exclude domain="sharedpref" path="flowgate_script_storage.xml" />
         <exclude domain="sharedpref" path="syncthing_plugin_prefs.xml" />
         <exclude domain="file" path="scripts" />

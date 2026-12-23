@@ -14,7 +14,7 @@ interface BackupImportResult {
 
 /** 应用私有数据（shared_prefs、databases、files）导出与恢复卡片。 */
 export function AppDataBackupCard() {
-  const { message } = AntdApp.useApp()
+  const { message, modal } = AntdApp.useApp()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [includePlugins, setIncludePlugins] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -99,8 +99,16 @@ export function AppDataBackupCard() {
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0]
-              if (file) void handleImportFile(file)
               e.target.value = ""
+              if (!file) return
+              modal.confirm({
+                title: "确认恢复应用私有数据？",
+                content: `即将使用「${file.name}」覆盖手机上的配置、数据库与私有数据文件，此操作不可撤销且恢复后建议重启 App。`,
+                okText: "确认覆盖恢复",
+                okButtonProps: { danger: true },
+                cancelText: "取消",
+                onOk: () => handleImportFile(file),
+              })
             }}
           />
           <Button

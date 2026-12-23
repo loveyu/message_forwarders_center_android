@@ -56,8 +56,9 @@ export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExe
   const [saving, setSaving] = useState(false)
   const [form] = Form.useForm<TermuxConfigFormValues>()
 
+  // 仅在抽屉由关到开时初始化表单，避免编辑期间被后台 env 刷新静默覆写草稿
   useEffect(() => {
-    if (!env) return
+    if (!open || !env) return
     form.setFieldsValue({
       defaultRuntime: env.termux.defaultRuntime,
       packageName: env.termux.packageName,
@@ -66,7 +67,8 @@ export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExe
       permission: env.termux.permission,
       workDir: env.termux.workDir,
     })
-  }, [env, form])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, form])
 
   const handleExec = async () => {
     const trimmed = command.trim()

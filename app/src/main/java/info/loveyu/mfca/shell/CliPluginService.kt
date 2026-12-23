@@ -2,12 +2,15 @@ package info.loveyu.mfca.shell
 
 import android.app.Service
 import android.content.Intent
+import android.os.Binder
 import android.os.IBinder
 import android.os.Process
 import android.util.Log
 import info.loveyu.mfca.plugin.CliPluginCore
 import info.loveyu.mfca.plugin.PluginManager
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,21 +30,33 @@ internal class CliPluginService : Service() {
 
         private val lock = Any()
         private val core = CliPluginCore()
+        private val startSeq = AtomicLong(0L)
+        private val worker =
+            Executors.newSingleThreadExecutor { r ->
+                Thread(r, "cli-service-worker").apply { isDaemon = true }
+            }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private val localBinder = Binder()
+
+    override fun onBind(intent: Intent?): IBinder {
+        // 绑定即可触发启动，绕过 Android 8+ 后台 startService 限制并继承宿主前台保活优先级
+        if (intent?.action == ACTION_START) {
+            startSeq.incrementAndGet()
+            worker.execute { startPlugin() }
+        }
+        return localBinder
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startPlugin()
-            ACTION_STOP -> {
-                stopPlugin()
-                stopSelf()
+            ACTION_START -> {
+                startSeq.incrementAndGet()
+                worker.execute { startPlugin() }
             }
-            ACTION_RESTART_KILL -> {
-                stopPlugin()
-                stopSelf()
-                Process.killProcess(Process.myPid())
+            ACTION_STOP, ACTION_RESTART_KILL -> {
+                val expectedSeq = startSeq.get()
+                worker.execute { stopPluginAndExitProcess(expectedSeq) }
             }
             else -> stopSelf(startId)
         }
@@ -49,7 +64,8 @@ internal class CliPluginService : Service() {
     }
 
     override fun onDestroy() {
-        stopPlugin()
+        val expectedSeq = startSeq.get()
+        worker.execute { stopPluginAndExitProcess(expectedSeq) }
         super.onDestroy()
     }
 
@@ -68,6 +84,9 @@ internal class CliPluginService : Service() {
                 writeState(running = true, version = core.version(), commands = cmds, error = null)
                 return
             }
+
+            // 加载 .so 前先落盘本进程 PID，确保主进程热更新或停服能准确识别并等待进程退出
+            writeState(running = false, version = core.version(), commands = emptyList(), error = null)
 
             try {
                 if (!core.isLoaded()) {
@@ -93,12 +112,24 @@ internal class CliPluginService : Service() {
         }
     }
 
-    private fun stopPlugin() {
+    /** 优雅停机并退出 `:cli` 进程释放 Go 运行时内存；若期间收到新启动代次则放弃退出防误杀。 */
+    private fun stopPluginAndExitProcess(expectedSeq: Long) {
         synchronized(lock) {
-            core.stop()
-            runCatching { CliPluginManager.socketFile(applicationContext).delete() }
-            writeState(running = false, version = core.version(), commands = emptyList(), error = null)
+            if (startSeq.get() != expectedSeq) {
+                Log.i(TAG, ":cli 忽略过期停机任务 (expectedSeq=$expectedSeq, currentSeq=${startSeq.get()})")
+                return
+            }
+            stopPluginLocked()
+            stopSelf()
+            Log.i(TAG, ":cli 退出独立进程释放内存 (pid=${Process.myPid()})")
+            Process.killProcess(Process.myPid())
         }
+    }
+
+    private fun stopPluginLocked() {
+        runCatching { core.stop() }
+        runCatching { CliPluginManager.socketFile(applicationContext).delete() }
+        writeState(running = false, version = core.version(), commands = emptyList(), error = null)
     }
 
     private fun writeState(
@@ -108,7 +139,7 @@ internal class CliPluginService : Service() {
         error: String?,
     ) {
         val stateFile = CliPluginManager.stateFile(applicationContext)
-        val tmp = File(stateFile.parentFile, ".${stateFile.name}.tmp")
+        val tmp = File(stateFile.parentFile, ".${stateFile.name}.${System.nanoTime()}.tmp")
         val json =
             JSONObject().apply {
                 put("pid", Process.myPid())

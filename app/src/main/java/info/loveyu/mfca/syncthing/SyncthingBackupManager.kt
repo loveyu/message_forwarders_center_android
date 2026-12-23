@@ -5,6 +5,7 @@ import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.StoragePathResolver
 import java.io.File
 import net.lingala.zip4j.ZipFile
+import net.lingala.zip4j.model.UnzipParameters
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.CompressionLevel
@@ -180,13 +181,28 @@ internal object SyncthingBackupManager {
                     if (isEncrypted && password.isNullOrEmpty()) {
                         throw IllegalArgumentException("该备份包已加密，请输入解压密码")
                     }
-                    // 校验必需文件并防路径穿越
+                    // 校验必需文件、拒绝符号链接并限制总解压体积（防路径穿越与 ZIP 炸弹）
+                    val maxExtractBytes = 512L * 1024L * 1024L
                     val headers = zf.fileHeaders
                     val normalizedNames = mutableSetOf<String>()
+                    var totalUncompressedBytes = 0L
                     for (h in headers) {
+                        val ext = h.externalFileAttributes
+                        val isUnixSymlink =
+                            ext != null && ext.size >= 4 &&
+                                ((((ext[3].toInt() and 0xFF) shl 8) or (ext[2].toInt() and 0xFF)) and 0xF000) == 0xA000
+                        require(!isUnixSymlink) {
+                            "备份包包含不允许的符号链接条目: ${h.fileName}"
+                        }
                         val name = h.fileName.replace('\\', '/')
                         require(!name.startsWith("/") && !name.split('/').contains("..")) {
                             "备份包包含非法路径条目: $name"
+                        }
+                        if (h.uncompressedSize > 0L) {
+                            totalUncompressedBytes += h.uncompressedSize
+                            require(totalUncompressedBytes <= maxExtractBytes) {
+                                "备份包解压体积超过 512MB 安全上限"
+                            }
                         }
                         normalizedNames.add(name.trimStart('.').trimStart('/'))
                     }
@@ -204,7 +220,8 @@ internal object SyncthingBackupManager {
                         ZipFile(srcFile)
                     }
                 extractZip.use { zf ->
-                    zf.extractAll(stagingDir.absolutePath)
+                    val unzipParams = UnzipParameters().apply { isExtractSymbolicLinks = false }
+                    zf.extractAll(stagingDir.absolutePath, unzipParams)
                 }
 
                 // 清理旧客户端私有偏好文件及锁文件，避免干扰

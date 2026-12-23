@@ -84,7 +84,10 @@ private fun TerminalScreen(onBack: () -> Unit) {
     var singleExecRunning by remember { mutableStateOf(false) }
     var singleExecResult by remember { mutableStateOf<ShellExecResult?>(null) }
 
-    val envStatus = remember(showSingleExec) { ShellEnvironmentInspector.inspect(context) }
+    var envStatus by remember { mutableStateOf<info.loveyu.mfca.shell.ShellEnvironmentStatus?>(null) }
+    LaunchedEffect(showSingleExec) {
+        envStatus = withContext(Dispatchers.IO) { ShellEnvironmentInspector.inspect(context) }
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -293,9 +296,9 @@ private fun TerminalScreen(onBack: () -> Unit) {
 
     if (showSingleExec) {
         SingleExecDialog(
-            termuxLabel = envStatus.config.packageName,
-            termuxAvailable = envStatus.termuxInstalled,
-            termuxDiagnostic = envStatus.termuxDiagnostic,
+            termuxLabel = envStatus?.config?.packageName ?: "com.termux",
+            termuxAvailable = envStatus?.termuxInstalled == true,
+            termuxDiagnostic = envStatus?.termuxDiagnostic,
             running = singleExecRunning,
             result = singleExecResult,
             onExecute = { rt, cmd ->
@@ -313,11 +316,12 @@ private fun TerminalScreen(onBack: () -> Unit) {
                 }
             },
             onOpenExternalTermux = {
-                val launch = context.packageManager.getLaunchIntentForPackage(envStatus.config.packageName)
+                val pkgName = envStatus?.config?.packageName ?: "com.termux"
+                val launch = context.packageManager.getLaunchIntentForPackage(pkgName)
                 if (launch != null) {
                     context.startActivity(launch)
                 } else {
-                    Toast.makeText(context, "无法启动 ${envStatus.config.packageName}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "无法启动 $pkgName", Toast.LENGTH_SHORT).show()
                 }
             },
             onDismiss = { showSingleExec = false },

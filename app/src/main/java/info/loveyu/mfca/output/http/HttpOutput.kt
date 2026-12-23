@@ -185,11 +185,14 @@ class HttpOutput(
             client.newCall(request).execute().use { response ->
                 val responseCode = response.code
                 if (responseCode !in 200..299) {
-                    val errBody = try {
-                        response.body?.string()
-                    } catch (_: Exception) {
-                        null
-                    }
+                    val errBody =
+                        runCatching {
+                            response.body?.byteStream()?.use { stream ->
+                                info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 8 * 1024)
+                                    .first
+                                    .toString(Charsets.UTF_8)
+                            }
+                        }.getOrNull()
                     return OutputResult.Failure(
                         error = formatHttpError(responseCode, errBody),
                         retryable = isRetryableHttpStatus(responseCode),
@@ -197,7 +200,13 @@ class HttpOutput(
                 }
                 val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
                 if (successExpr != null) {
-                    val respBytes = response.body?.bytes() ?: ByteArray(0)
+                    val (respBytes, truncated) =
+                        response.body?.byteStream()?.use { stream ->
+                            info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 4 * 1024 * 1024)
+                        } ?: (ByteArray(0) to false)
+                    if (truncated) {
+                        return OutputResult.Failure("HTTP $responseCode response body exceeded 4MB limit")
+                    }
                     val respHeaders =
                         response.headers.names().associateWith { h -> response.headers[h] ?: "" }
                     if (!verifyResponseSuccess(successExpr, respBytes, respHeaders)) {
@@ -323,7 +332,7 @@ class HttpOutput(
         return if (eval.enabled) null else "output 网络条件不满足: ${eval.reason ?: "disabled"}"
     }
 
-    fun shutdown() {
+    override fun shutdown() {
         scope.cancel()
     }
 }
@@ -348,12 +357,17 @@ internal class OkHttpLoggingInterceptor(private val outputName: String) : Interc
 
         val request = chain.request()
 
-        // Log request (body is read non-destructively via peek)
+        // 仅在请求体 <= 64KB 时记录预览，避免 DEBUG 下发送大图时无界 writeTo(buffer) 导致 OOM
         val reqBodyStr = request.body?.let { body ->
-            val buffer = okio.Buffer()
-            body.writeTo(buffer)
-            buffer.readUtf8().take(500).let { s ->
-                if (buffer.size > 0) "$s…(${body.contentLength()}B)" else s
+            val len = runCatching { body.contentLength() }.getOrDefault(-1L)
+            if (len < 0L || len > 64 * 1024L) {
+                "(${if (len >= 0) "${len}B" else "stream"} body omitted)"
+            } else {
+                val buffer = okio.Buffer()
+                body.writeTo(buffer)
+                buffer.readUtf8().take(500).let { s ->
+                    if (len > 500) "$s…(${len}B)" else s
+                }
             }
         } ?: "(no body)"
 

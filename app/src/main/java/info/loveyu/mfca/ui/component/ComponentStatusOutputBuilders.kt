@@ -20,7 +20,7 @@ internal fun buildHttpOutputStatus(
         enableResult.enabled && (OutputManager.getOutput(config.name)?.isAvailable() ?: false)
     val details = buildString {
         append("Type: HTTP")
-        append("\nURL: ${config.url}")
+        append("\nURL: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.url)}")
         append("\nMethod: ${config.method}")
         config.timeout.let { append("\nTimeout: ${it.value}") }
         config.retry?.let {
@@ -158,6 +158,10 @@ internal fun buildInternalOutputStatus(
         config.basePath?.let { append("\nPath: $it") }
         config.fileName?.let { append("\nFile: $it") }
         config.channel?.let { append("\nChannel: $it") }
+        if (config.type == InternalOutputType.syncthing) {
+            val action = (config.options?.get("action") as? String)?.trim().orEmpty()
+            append("\nAction: ${action.ifEmpty { "from message" }}")
+        }
         if (config.whenCondition != null || config.deny != null) {
             append(
                 "\n\n${NetworkChecker.getMatchedConditions(context, config.whenCondition, config.deny)}"

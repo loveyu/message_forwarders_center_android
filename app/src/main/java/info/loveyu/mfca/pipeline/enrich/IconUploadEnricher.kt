@@ -162,8 +162,12 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
                     .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
-                val text = resp.body?.string() ?: return null
-                val obj = JSONObject(text)
+                val (bytes, truncated) =
+                    resp.body?.byteStream()?.use { stream ->
+                        info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 2 * 1024 * 1024)
+                    } ?: return null
+                if (truncated) return null
+                val obj = JSONObject(bytes.toString(Charsets.UTF_8))
                 if (!obj.optBoolean("success", false)) return null
                 val resources = obj.optJSONObject("data")?.optJSONArray("resources") ?: return null
                 if (resources.length() == 0) return null
@@ -201,8 +205,12 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
                     .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
-                val text = resp.body?.string() ?: return null
-                val obj = JSONObject(text)
+                val (bytes, truncated) =
+                    resp.body?.byteStream()?.use { stream ->
+                        info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 2 * 1024 * 1024)
+                    } ?: return null
+                if (truncated) return null
+                val obj = JSONObject(bytes.toString(Charsets.UTF_8))
                 if (obj.optInt("code", -1) != 0) return null
                 return obj.optJSONObject("data")
                     ?.optJSONObject("result")

@@ -6,12 +6,18 @@ import type { Terminal } from "@xterm/xterm"
  */
 export async function copyTerminalText(text: string): Promise<boolean> {
   if (!text) return false
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+  // 仅在安全上下文中优先调用 Clipboard API，避免局域网 HTTP 跨 await 丢失用户手势激活态
+  if (
+    typeof window !== "undefined" &&
+    window.isSecureContext &&
+    typeof navigator !== "undefined" &&
+    navigator.clipboard?.writeText
+  ) {
     try {
       await navigator.clipboard.writeText(text)
       return true
     } catch {
-      // HTTP 局域网环境常抛出 NotAllowedError，继续降级
+      // 回退至同步 execCommand
     }
   }
   const textarea = document.createElement("textarea")

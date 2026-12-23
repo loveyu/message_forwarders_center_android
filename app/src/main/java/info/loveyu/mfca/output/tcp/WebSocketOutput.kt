@@ -38,6 +38,10 @@ class WebSocketOutput(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    override fun shutdown() {
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
     private val wsLink: info.loveyu.mfca.link.WebSocketLink?
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.WebSocketLink
 

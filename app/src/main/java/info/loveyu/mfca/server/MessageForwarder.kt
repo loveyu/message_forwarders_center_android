@@ -34,13 +34,15 @@ object MessageForwarder {
                     .url(targetUrl)
                     .post(body)
                     .build()
+                val redactedUrl = info.loveyu.mfca.util.SensitiveRedactor.redactUrl(targetUrl)
                 val response = client.newCall(request).execute()
                 response.use {
-                    LogManager.log(LogLevel.DEBUG, TAG, "Forwarded to $targetUrl, response: ${it.code}")
+                    LogManager.log(LogLevel.DEBUG, TAG, "Forwarded to $redactedUrl, response: ${it.code}")
                     callback?.invoke(it.isSuccessful)
                 }
             } catch (e: Exception) {
-                LogManager.log(LogLevel.ERROR, TAG, "Failed to forward message to $targetUrl", e)
+                val redactedUrl = info.loveyu.mfca.util.SensitiveRedactor.redactUrl(targetUrl)
+                LogManager.log(LogLevel.ERROR, TAG, "Failed to forward message to $redactedUrl", e)
                 callback?.invoke(false)
             }
         }

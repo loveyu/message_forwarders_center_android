@@ -25,8 +25,12 @@ object StoragePathResolver {
     }
 
     fun resolveFile(context: Context, path: String, allowRawPath: Boolean = false): File {
+        val normalizedPath = path.trim()
+        if (normalizedPath.startsWith(FILE_PREFIX)) {
+            return File(normalizedPath.removePrefix(FILE_PREFIX))
+        }
         return resolveFile(
-            path = path,
+            path = normalizedPath,
             externalFilesDir = context.getExternalFilesDir(null),
             filesDir = context.filesDir,
             cacheDir = context.cacheDir,

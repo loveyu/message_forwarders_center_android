@@ -234,7 +234,7 @@ internal class DebugApiServer(
                     false
                 }
             if (!headerOrCookieAuth && !ticketConsumed) {
-                return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
+                return jsonError(Response.Status.UNAUTHORIZED, "unauthorized", closeConnection = true)
             }
             return syncthingHandlers.handleProxyWebGui(
                 session = session,
@@ -249,7 +249,7 @@ internal class DebugApiServer(
                 TAG,
                 "未授权访问调试 API: ${method.name} $uri from=$clientIp",
             )
-            return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
+            return jsonError(Response.Status.UNAUTHORIZED, "unauthorized", closeConnection = true)
         }
 
         // NanoHTTPD 2.3.1 在 HTTP Keep-Alive 复用连接时，若后续请求不含 `?` 不会重置 queryParameterString，
@@ -278,16 +278,19 @@ internal class DebugApiServer(
                                 return jsonError(
                                     Response.Status.LENGTH_REQUIRED,
                                     e.message ?: "length required",
+                                    closeConnection = true,
                                 )
                             } catch (e: PayloadTooLargeException) {
                                 return jsonError(
                                     Response.Status.PAYLOAD_TOO_LARGE,
                                     e.message ?: "body too large",
+                                    closeConnection = true,
                                 )
                             } catch (e: Exception) {
                                 return jsonError(
                                     Response.Status.BAD_REQUEST,
                                     "读取请求体失败: ${e.message}",
+                                    closeConnection = true,
                                 )
                             }
                         } else {
@@ -600,7 +603,8 @@ internal class DebugApiServer(
     private fun readRequestBody(session: IHTTPSession): String {
         val rawLength = session.headers["content-length"]?.trim()
         val transferEncoding = session.headers["transfer-encoding"]?.trim()
-        if (rawLength == null && transferEncoding?.contains("chunked", ignoreCase = true) == true) {
+        // 凡含 Transfer-Encoding: chunked（即便同时带 Content-Length）均明确拒绝，防 RFC 9112 帧错位
+        if (transferEncoding?.contains("chunked", ignoreCase = true) == true) {
             throw LengthRequiredException("暂不支持 chunked 编码，请提供 Content-Length")
         }
         val contentLength =
@@ -634,13 +638,15 @@ internal class DebugApiServer(
         return newFixedLengthResponse(status, MIME_JSON, body.toString())
     }
 
-    private fun jsonError(status: Response.Status, message: String): Response {
+    private fun jsonError(status: Response.Status, message: String, closeConnection: Boolean = false): Response {
         val payload =
             JSONObject().apply {
                 put("ok", false)
                 put("error", message)
             }
-        return jsonResponse(status, payload)
+        return jsonResponse(status, payload).apply {
+            if (closeConnection) addHeader("Connection", "close")
+        }
     }
 
     private class PayloadTooLargeException(message: String) : IOException(message)

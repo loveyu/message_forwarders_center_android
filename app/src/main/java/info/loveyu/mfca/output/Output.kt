@@ -25,6 +25,9 @@ interface Output {
     fun send(item: QueueItem, callback: ((Boolean) -> Unit)? = null)
     fun isAvailable(): Boolean
 
+    /** 释放输出持有的协程作用域、连接池或文件句柄（配置重载/停服时由 OutputManager 统一调用）。 */
+    fun shutdown() {}
+
     /**
      * 返回输出当前不可用的具体诊断原因；可用时返回 null。
      */

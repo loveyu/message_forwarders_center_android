@@ -31,6 +31,7 @@ data class ScriptItemConfig(
     val content: String = "",
     val contentUrl: String = "",
     val contentHeaders: Map<String, String> = emptyMap(),
+    val insecure: Boolean = false,
 )
 
 data class AppConfig(

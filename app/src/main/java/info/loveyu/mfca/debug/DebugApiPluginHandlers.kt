@@ -69,7 +69,7 @@ internal class DebugApiPluginHandlers(
         val data =
             JSONObject().apply {
                 put("abi", PluginManager.deviceAbi)
-                put("downloadProxy", config?.plugin?.downloadProxy ?: "")
+                put("downloadProxy", SensitiveRedactor.redactUrl(config?.plugin?.downloadProxy ?: ""))
                 put(
                     "summary",
                     JSONObject().apply {

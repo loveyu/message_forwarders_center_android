@@ -59,6 +59,9 @@ internal class TerminalWebViewController(
                 settings.domStorageEnabled = true
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 isFocusable = true
                 isFocusableInTouchMode = true
                 setBackgroundColor(0xFF0D1117.toInt())
@@ -194,6 +197,20 @@ internal class TerminalWebViewController(
     private class LocalAssetWebViewClient(
         private val appContext: Context,
     ) : WebViewClient() {
+        override fun shouldOverrideUrlLoading(
+            view: WebView?,
+            request: WebResourceRequest?,
+        ): Boolean {
+            val uri = request?.url ?: return true
+            val urlStr = uri.toString()
+            if (urlStr == "about:blank") return false
+            val allowed = "https".equals(uri.scheme, ignoreCase = true) && ASSET_HOST.equals(uri.host, ignoreCase = true)
+            if (!allowed) {
+                LogManager.logWarn("TERMINAL_WEB", "拦截终端 WebView 外域导航: ${uri.scheme}://${uri.host}")
+            }
+            return !allowed
+        }
+
         override fun shouldInterceptRequest(
             view: WebView?,
             request: WebResourceRequest?,

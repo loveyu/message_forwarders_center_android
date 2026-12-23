@@ -95,12 +95,9 @@ object GeoFileManager {
 
             when {
                 url.startsWith("http://") || url.startsWith("https://") -> {
-                    val proxy = downloadProxy?.takeIf { it.isNotBlank() }?.let {
-                        HttpDownloader.parseProxy(it)
-                    }
                     val config = HttpDownloader.Config(
                         tag = TAG,
-                        proxy = proxy,
+                        proxyAddress = downloadProxy,
                         connectTimeoutMs = 30_000L,
                         readTimeoutMs = 120_000L,
                         sslRetryCount = 2,

@@ -181,8 +181,8 @@ object M2mBridgeProcessManager {
                         "VPN bridge exited immediately (${process.exitValue()}): ${readFailureOutput(stdoutLog, stderrLog)}",
                     )
                 }
-            } catch (e: Exception) {
-                // 任意启动失败分支彻底回收子进程（含 SIGKILL 兜底）与控制套接字，防止孤儿进程
+            } catch (t: Throwable) {
+                // 任意启动失败分支（含 LinkageError）彻底回收子进程（含 SIGKILL 兜底）与控制套接字，防止孤儿进程
                 runCatching { controlSocket?.close() }
                 runCatching { controlServer.close() }
                 runCatching {
@@ -192,7 +192,7 @@ object M2mBridgeProcessManager {
                         process.waitFor(1500, TimeUnit.MILLISECONDS)
                     }
                 }
-                throw e
+                throw t
             }
 
             val acceptedControlSocket = controlSocket

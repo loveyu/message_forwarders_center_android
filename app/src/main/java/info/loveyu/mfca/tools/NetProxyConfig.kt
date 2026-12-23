@@ -87,7 +87,8 @@ internal object NetProxyResolver {
             "不支持的代理协议：$scheme（仅支持 http / https / socks5）"
         }
         val host = uri.host?.takeIf { it.isNotBlank() } ?: error("代理主机不能为空")
-        val port = uri.port
+        val defaultPort = if (scheme.startsWith("socks")) 1080 else 8080
+        val port = if (uri.port > 0) uri.port else defaultPort
         require(port in 1..65535) { "代理端口无效（1-65535）：$port" }
         var username: String? = null
         var password: String? = null
@@ -129,6 +130,35 @@ internal object NetProxyResolver {
         }
     }
 
+    /** 将解析后的代理（含 HTTP/SOCKS5 实例级认证）安全应用到 OkHttpClient.Builder，不覆写全局 Authenticator。 */
+    internal fun applyProxyToBuilder(
+        builder: OkHttpClient.Builder,
+        proxy: ResolvedProxy,
+        timeoutMs: Long = 15_000L,
+    ) {
+        val safeTimeout = timeoutMs.coerceIn(1_000L, 120_000L)
+        val user = proxy.username
+        val pass = proxy.password ?: ""
+        if (proxy.isSocks && !user.isNullOrEmpty()) {
+            builder.proxy(Proxy.NO_PROXY)
+            builder.socketFactory(Socks5AuthSocketFactory(proxy, safeTimeout.toInt()))
+        } else {
+            builder.proxy(proxy.toJavaProxy())
+            if (!user.isNullOrEmpty()) {
+                builder.proxyAuthenticator { _, response ->
+                    if (response.request.header("Proxy-Authorization") != null) {
+                        null
+                    } else {
+                        response.request
+                            .newBuilder()
+                            .header("Proxy-Authorization", Credentials.basic(user, pass))
+                            .build()
+                    }
+                }
+            }
+        }
+    }
+
     /** 基于代理配置从基础实例派生 OkHttpClient（不修改任何 JVM 全局状态）。 */
     fun buildOkHttpClient(
         proxy: ResolvedProxy?,
@@ -148,27 +178,7 @@ internal object NetProxyResolver {
                 .followSslRedirects(followRedirects)
 
         if (proxy != null) {
-            val user = proxy.username
-            val pass = proxy.password ?: ""
-            if (proxy.isSocks && !user.isNullOrEmpty()) {
-                // 使用实例级 SocketFactory 走 SOCKS5 认证，避免覆写 JVM 全局 Authenticator
-                builder.proxy(Proxy.NO_PROXY)
-                builder.socketFactory(Socks5AuthSocketFactory(proxy, safeTimeout.toInt()))
-            } else {
-                builder.proxy(proxy.toJavaProxy())
-                if (!user.isNullOrEmpty()) {
-                    builder.proxyAuthenticator { _, response ->
-                        if (response.request.header("Proxy-Authorization") != null) {
-                            null
-                        } else {
-                            response.request
-                                .newBuilder()
-                                .header("Proxy-Authorization", Credentials.basic(user, pass))
-                                .build()
-                        }
-                    }
-                }
-            }
+            applyProxyToBuilder(builder, proxy, safeTimeout)
         }
 
         if (insecureSsl) {

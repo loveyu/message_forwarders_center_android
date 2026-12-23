@@ -1,11 +1,17 @@
 package info.loveyu.mfca.queue
 
+import android.content.ContextWrapper
 import info.loveyu.mfca.config.models.BackoffConfig
 import info.loveyu.mfca.config.models.BackoffType
 import info.loveyu.mfca.config.models.Duration
+import info.loveyu.mfca.config.models.InternalOutputConfig
+import info.loveyu.mfca.config.models.InternalOutputType
 import info.loveyu.mfca.config.models.MemoryQueueConfig
 import info.loveyu.mfca.config.models.OverflowStrategy
+import info.loveyu.mfca.output.file.FileOutput
 import info.loveyu.mfca.util.network.NetworkChecker
+import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -99,5 +105,43 @@ class QueueAndNetworkHardeningTest {
         assertFalse(NetworkChecker.isIpInRange("192.168.1.10", "192.168.1.0/-1"))
         assertFalse(NetworkChecker.isIpInRange("999.168.1.10", "192.168.1.0/24"))
         assertFalse(NetworkChecker.isIpInRange("not.an.ip.addr", "192.168.1.0/24"))
+    }
+
+    @Test
+    fun `FileOutput buffered append writes each item exactly once and flushes on shutdown`() {
+        val tempDir = Files.createTempDirectory("mfca-file-out-").toFile()
+        try {
+            val output =
+                FileOutput(
+                    context = ContextWrapper(null),
+                    name = "test_file",
+                    config =
+                        InternalOutputConfig(
+                            name = "test_file",
+                            type = InternalOutputType.file,
+                            basePath = "file://${tempDir.absolutePath}",
+                            fileName = "out.log",
+                            options = mapOf("append" to true, "eof" to "\n"),
+                        ),
+                )
+            var cb1 = false
+            var cb2 = false
+            output.send(QueueItem(id = 1, data = "line-1".toByteArray())) { cb1 = it }
+            output.send(QueueItem(id = 2, data = "line-2".toByteArray())) { cb2 = it }
+            output.shutdown()
+
+            assertTrue(cb1)
+            assertTrue(cb2)
+            assertEquals("line-1\nline-2\n", File(tempDir, "out.log").readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SqliteQueueCodec parses legacy semicolon format safely`() {
+        val legacy = SqliteQueueCodec.deserializeMetadata("a=1;b=x=y")
+        assertEquals("1", legacy["a"])
+        assertEquals("x=y", legacy["b"])
     }
 }

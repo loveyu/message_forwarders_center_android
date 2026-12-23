@@ -166,10 +166,10 @@ internal fun buildUdp2RawInputStatus(
     val details = buildString {
         append("Type: udp2raw")
         if (config.dsn != null) {
-            append("\nDSN: ${config.dsn}")
+            append("\nDSN: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(config.dsn)}")
         }
         if (config.args.isNotEmpty()) {
-            append("\nArgs: ${config.args.joinToString(" ")}")
+            append("\nArgs: ${info.loveyu.mfca.util.SensitiveRedactor.redactCliArgs(config.args)}")
         } else if (config.dsn == null) {
             append("\nArgs: (none)")
         }

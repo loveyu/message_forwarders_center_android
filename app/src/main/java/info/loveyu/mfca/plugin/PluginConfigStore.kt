@@ -62,9 +62,6 @@ internal object PluginConfigStore {
                     require(trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")) {
                         "不支持的 configUrl 协议: $redactedUrl"
                     }
-                    val proxy = proxyAddress?.trim()?.takeIf { it.isNotBlank() }?.let {
-                        HttpDownloader.parseProxy(it)
-                    }
                     val insecure = Preferences(context).insecureConfigDownload
                     HttpDownloader.downloadString(
                         trimmedUrl,
@@ -72,7 +69,7 @@ internal object PluginConfigStore {
                             connectTimeoutMs = 15_000L,
                             readTimeoutMs = 30_000L,
                             callTimeoutMs = 60_000L,
-                            proxy = proxy,
+                            proxyAddress = proxyAddress,
                             sslRetryCount = 2,
                             tag = "plugin_config_$pluginName",
                             userAgent = "FlowGate-Android",

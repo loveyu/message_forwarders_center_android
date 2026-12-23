@@ -41,6 +41,7 @@ export function AppCheckTargetModal({
     staleTime: 60_000,
   })
 
+  // 仅在弹窗打开或切换目标 ID 时初始化表单，避免后台列表刷新覆写草稿
   useEffect(() => {
     if (!open) return
     form.setFieldsValue({
@@ -53,7 +54,8 @@ export function AppCheckTargetModal({
       tcpPort: editing?.tcpPort ?? 0,
       enabled: editing?.enabled ?? true,
     })
-  }, [open, editing, form])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id, form])
 
   const appOptions = (appsQuery.data?.apps ?? []).map((app) => ({
     value: app.packageName,
@@ -68,8 +70,12 @@ export function AppCheckTargetModal({
   }))
 
   const handleOk = async () => {
-    const values = await form.validateFields()
-    onSubmit({ id: editing?.id, ...values })
+    try {
+      const values = await form.validateFields()
+      onSubmit({ id: editing?.id, ...values })
+    } catch {
+      // 表单校验未通过时 Antd 已在字段下方提示，避免产生未捕获 Promise rejection
+    }
   }
 
   return (

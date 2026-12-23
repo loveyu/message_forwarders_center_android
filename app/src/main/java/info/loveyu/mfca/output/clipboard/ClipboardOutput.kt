@@ -139,19 +139,22 @@ class ClipboardOutput(
      * 缓冲消息，等待亮屏后刷入
      */
     private fun bufferItem(item: QueueItem) {
+        val currentSize: Int
+        val limit = maxDeferredItems.coerceAtLeast(1)
         synchronized(bufferLock) {
             // 淘汰过期项
             val cutoff = System.currentTimeMillis() - deferTtlMs
             deferredItems.removeAll { it.enqueuedAt < cutoff }
 
             // 容量控制：保留最新 N 条
-            while (deferredItems.size >= maxDeferredItems) {
+            while (deferredItems.size >= limit) {
                 deferredItems.removeAt(0)
             }
 
             deferredItems.add(item)
+            currentSize = deferredItems.size
         }
-        LogManager.logDebug("INTERNAL", "Clipboard deferred: $name (buffered=${deferredItems.size}, max=$maxDeferredItems)")
+        LogManager.logDebug("INTERNAL", "Clipboard deferred: $name (buffered=$currentSize, max=$limit)")
     }
 
     /**

@@ -100,9 +100,12 @@ class MfcaM2mService : VpnService() {
                 }
             }
 
-            else -> LogManager.logWarn("VPN", "Unknown action received: $action")
+            else -> {
+                LogManager.logWarn("VPN", "Unknown action received: $action")
+                stopSelf(startId)
+            }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onRevoke() {
@@ -205,7 +208,7 @@ class MfcaM2mService : VpnService() {
         if (selected == null) {
             if (!M2mManager.state.value.hasVpnConfig) {
                 LogManager.logWarn("VPN", "No m2m config present, stopping and disabling VPN")
-                stopRuntimeLocked(disableVpn = true, stopService = false)
+                stopRuntimeLocked(disableVpn = true, stopService = true)
                 return
             }
             if (!M2mManager.state.value.hasActiveNetwork && (current != null || currentBridge != null)) {

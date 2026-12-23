@@ -11,11 +11,11 @@ object SensitiveRedactor {
     private const val REDACTED = "***"
 
     private val URL_USERINFO_REGEX =
-        Regex("""((?:https?|wss?|mqtts?|tcp|socks[45][ah]?)://)([^/\s@]+)@""", RegexOption.IGNORE_CASE)
+        Regex("""((?:https?|wss?|mqtts?|tcp|ssl|udp2raw|socks[45][ah]?)://)([^/\s]+)@""", RegexOption.IGNORE_CASE)
 
     private val QUERY_SECRET_REGEX =
         Regex(
-            """([?&])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret)=([^&\s#'",}\])]+)""",
+            """([?&])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret|bearer[_-]?token|query[_-]?token[_-]?value|cookie[_-]?token[_-]?value)=([^&\s#'",}\])]+)""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -27,6 +27,15 @@ object SensitiveRedactor {
             """^(\s*(?:-\s*)?(?:secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key)\s*:\s*)(.+)$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
         )
+
+    // 匹配 Clash/mihomo 订阅高频使用的 YAML Flow-Style 单行节点密钥（如 `- { name: ..., password: "xxx", uuid: yyy }`）
+    private val YAML_FLOW_SECRET_REGEX =
+        Regex(
+            """([{,]\s*(?:["']?)(?:secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key)(?:["']?)\s*:\s*)(?:"[^"]*"|'[^']*'|[^,}\r\n]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    private val QUERY_HEADER_NAMES = setOf("queryraw", "x-query-params")
 
     private val SENSITIVE_HEADER_NAMES =
         setOf(
@@ -76,14 +85,29 @@ object SensitiveRedactor {
         return result
     }
 
-    /** 对单值 Header Map 做脱敏副本。 */
+    /** 对单值 Header Map 做脱敏副本（含 queryRaw / X-Query-Params 值级敏感参数脱敏）。 */
     fun redactHeaders(headers: Map<String, String>): Map<String, String> {
         if (headers.isEmpty()) return headers
         val result = LinkedHashMap<String, String>(headers.size)
         for ((k, v) in headers) {
-            result[k] = if (isSensitiveHeader(k)) REDACTED else v
+            val lower = k.trim().lowercase()
+            result[k] =
+                when {
+                    isSensitiveHeader(k) -> REDACTED
+                    lower in QUERY_HEADER_NAMES -> redactQueryString(v)
+                    else -> v
+                }
         }
         return result
+    }
+
+    /** 对原始查询参数串或 JSON 化的查询参数执行敏感键脱敏。 */
+    private fun redactQueryString(raw: String): String {
+        if (raw.isBlank()) return raw
+        val prefixed = if (raw.startsWith("?")) raw else "?$raw"
+        val maskedQuery = QUERY_SECRET_REGEX.replace(prefixed) { m -> "${m.groupValues[1]}${m.groupValues[2]}=$REDACTED" }
+        val restored = if (raw.startsWith("?")) maskedQuery else maskedQuery.removePrefix("?")
+        return YAML_FLOW_SECRET_REGEX.replace(restored) { m -> "${m.groupValues[1]}\"$REDACTED\"" }
     }
 
     /** 脱敏命令行参数列表（如 udp2raw `-k <key>`）。 */
@@ -120,11 +144,15 @@ object SensitiveRedactor {
         return result
     }
 
-    /** 对诊断导出的 YAML 文本执行密钥行与 URL 凭据脱敏。 */
+    /** 对诊断导出的 YAML 文本执行密钥行、Flow-Style 单行节点密钥与 URL 凭据脱敏。 */
     fun redactYamlSecrets(yaml: String): String {
         if (yaml.isBlank()) return yaml
         val urlRedacted = redactUrl(yaml)
-        return YAML_SECRET_LINE_REGEX.replace(urlRedacted) { match ->
+        val lineRedacted =
+            YAML_SECRET_LINE_REGEX.replace(urlRedacted) { match ->
+                "${match.groupValues[1]}\"$REDACTED\""
+            }
+        return YAML_FLOW_SECRET_REGEX.replace(lineRedacted) { match ->
             "${match.groupValues[1]}\"$REDACTED\""
         }
     }

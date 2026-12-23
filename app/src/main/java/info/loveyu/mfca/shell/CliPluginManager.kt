@@ -1,9 +1,13 @@
 package info.loveyu.mfca.shell
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.IBinder
+import android.os.Process
 import android.system.Os
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.util.LogManager
@@ -64,10 +68,30 @@ internal object CliPluginManager {
     private const val TAG = "CLI_PLUGIN"
     const val PLUGIN_NAME = "cli"
     private const val FGCMD_LIB_NAME = "libfgcmd.so"
-    private const val START_WAIT_MS = 3_000L
+    private const val START_WAIT_MS = 4_000L
+    private const val STOP_WAIT_MS = 2_500L
     private val CMD_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+$")
 
     private val lock = Any()
+    private val bindGuard = Any()
+    private var serviceBound = false
+    private var boundContext: Context? = null
+    private val serviceConnection =
+        object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                unbindIfBound()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                unbindIfBound()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                unbindIfBound()
+            }
+        }
 
     fun binDir(context: Context): File = File(context.filesDir, "shell/bin").apply { mkdirs() }
 
@@ -109,7 +133,8 @@ internal object CliPluginManager {
                     Intent(appCtx, CliPluginService::class.java).apply {
                         action = CliPluginService.ACTION_START
                     }
-                appCtx.startService(intent)
+                bind(appCtx, intent)
+                runCatching { appCtx.startService(intent) }
                 val deadline = System.currentTimeMillis() + START_WAIT_MS
                 while (System.currentTimeMillis() < deadline) {
                     if (isSocketAlive(socketFile(appCtx))) {
@@ -118,6 +143,7 @@ internal object CliPluginManager {
                     Thread.sleep(60)
                 }
             } catch (e: Exception) {
+                unbind(appCtx)
                 LogManager.logWarn(TAG, "启动 :cli 插件服务失败: ${e.message}")
             }
             return getStatus(appCtx)
@@ -136,31 +162,33 @@ internal object CliPluginManager {
             return Result.failure(IllegalArgumentException("插件来源路径或 URL 不能为空"))
         }
         return runCatching {
-            // 先停止旧的 :cli 独立进程，确保新 .so 立即热生效
-            runCatching {
-                appCtx.startService(
-                    Intent(appCtx, CliPluginService::class.java).apply {
-                        action = CliPluginService.ACTION_RESTART_KILL
-                    },
-                )
-            }
-            Thread.sleep(150)
-
-            val installedFile =
-                if (trimmed.startsWith("http://", ignoreCase = true) ||
-                    trimmed.startsWith("https://", ignoreCase = true)
-                ) {
-                    PluginManager.installFromUrl(appCtx, PLUGIN_NAME, trimmed, proxyAddress)
-                } else {
-                    val localPath = trimmed.removePrefix("file://")
-                    val f = File(localPath)
-                    if (!f.exists() || !f.isFile) {
-                        throw IllegalArgumentException("本地插件文件不存在: $localPath")
+            synchronized(lock) {
+                // 先完成下载/ELF 校验并原子替换磁盘文件，失败不破坏当前仍在运行的旧 :cli 进程
+                val installedFile =
+                    if (trimmed.startsWith("http://", ignoreCase = true) ||
+                        trimmed.startsWith("https://", ignoreCase = true)
+                    ) {
+                        PluginManager.installFromUrl(
+                            appCtx,
+                            PLUGIN_NAME,
+                            trimmed,
+                            proxyAddress = proxyAddress,
+                            forceRedownload = true,
+                        )
+                    } else {
+                        val localPath = trimmed.removePrefix("file://")
+                        val f = File(localPath)
+                        if (!f.exists() || !f.isFile) {
+                            throw IllegalArgumentException("本地插件文件不存在: $localPath")
+                        }
+                        PluginManager.installFromFile(appCtx, PLUGIN_NAME, f, trimmed)
                     }
-                    PluginManager.installFromFile(appCtx, PLUGIN_NAME, f, trimmed)
-                }
-            runCatching { installedFile.setWritable(false, false) }
-            ensureStarted(appCtx)
+                runCatching { installedFile.setWritable(false, false) }
+
+                // 再确保旧 :cli 独立进程彻底退出并清理旧 socket，随后拉起新进程加载新 .so
+                stopAndWaitProcessExitLocked(appCtx)
+                ensureStarted(appCtx)
+            }
         }
     }
 
@@ -194,12 +222,21 @@ internal object CliPluginManager {
 
     fun stop(context: Context) {
         val appCtx = context.applicationContext
-        runCatching {
-            appCtx.startService(
-                Intent(appCtx, CliPluginService::class.java).apply {
-                    action = CliPluginService.ACTION_STOP
-                },
-            )
+        synchronized(lock) {
+            stopAndWaitProcessExitLocked(appCtx)
+        }
+    }
+
+    /** 宿主停服时异步联动停止 `:cli` 并解绑，防止孤儿进程驻留内存。 */
+    fun stopOnHostServiceShutdown(context: Context) {
+        val appCtx = context.applicationContext
+        Thread({
+            synchronized(lock) {
+                stopAndWaitProcessExitLocked(appCtx)
+            }
+        }, "cli-host-stop").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -245,7 +282,100 @@ internal object CliPluginManager {
     internal fun clearSymlinks(context: Context) {
         val dir = File(context.filesDir, "shell/bin")
         if (!dir.isDirectory) return
-        dir.listFiles()?.forEach { runCatching { it.delete() } }
+        // 保留内置 zsh 符号链接入口，避免未安装 CLI 插件时误删终端 Shell
+        dir.listFiles()?.forEach { f ->
+            if (f.name != "zsh") {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    private fun stopAndWaitProcessExitLocked(appCtx: Context) {
+        val persisted = readState(appCtx)
+        val oldPid = persisted?.pid ?: 0
+        val sock = socketFile(appCtx)
+        val pidAlive = oldPid > 0 && isCliProcessAlive(oldPid, appCtx.packageName)
+        val sockAlive = isSocketAlive(sock)
+
+        unbind(appCtx)
+        if (pidAlive || sockAlive) {
+            runCatching {
+                appCtx.startService(
+                    Intent(appCtx, CliPluginService::class.java).apply {
+                        action = CliPluginService.ACTION_STOP
+                    },
+                )
+            }
+        }
+        runCatching { appCtx.stopService(Intent(appCtx, CliPluginService::class.java)) }
+
+        if (pidAlive) {
+            val deadline = System.currentTimeMillis() + STOP_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (!isCliProcessAlive(oldPid, appCtx.packageName)) break
+                Thread.sleep(60)
+            }
+            if (isCliProcessAlive(oldPid, appCtx.packageName)) {
+                runCatching { Process.killProcess(oldPid) }
+                val killDeadline = System.currentTimeMillis() + 800L
+                while (System.currentTimeMillis() < killDeadline) {
+                    if (!isCliProcessAlive(oldPid, appCtx.packageName)) break
+                    Thread.sleep(40)
+                }
+            }
+        }
+        if (sock.exists() && !isSocketAlive(sock)) {
+            runCatching { sock.delete() }
+        }
+    }
+
+    private fun isCliProcessAlive(pid: Int, packageName: String): Boolean {
+        if (pid <= 0) return false
+        val cmdline = File("/proc/$pid/cmdline")
+        if (!cmdline.exists()) return false
+        return runCatching {
+            cmdline.readText(Charsets.UTF_8).replace('\u0000', ' ').trim().startsWith("$packageName:cli")
+        }.getOrDefault(false)
+    }
+
+    private fun bind(context: Context, intent: Intent) {
+        val appCtx = context.applicationContext
+        synchronized(bindGuard) {
+            if (serviceBound) return
+            runCatching {
+                val ok = appCtx.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+                if (ok) {
+                    serviceBound = true
+                    boundContext = appCtx
+                } else {
+                    runCatching { appCtx.unbindService(serviceConnection) }
+                }
+            }.onFailure { e ->
+                LogManager.logWarn(TAG, "bindService(:cli) 失败: ${e.message}")
+            }
+        }
+    }
+
+    private fun unbind(context: Context) {
+        synchronized(bindGuard) {
+            if (!serviceBound) return
+            serviceBound = false
+            val targetCtx = boundContext ?: context.applicationContext
+            boundContext = null
+            runCatching { targetCtx.unbindService(serviceConnection) }
+        }
+    }
+
+    private fun unbindIfBound() {
+        synchronized(bindGuard) {
+            val ctx = boundContext
+            if (!serviceBound && ctx == null) return
+            serviceBound = false
+            boundContext = null
+            if (ctx != null) {
+                runCatching { ctx.unbindService(serviceConnection) }
+            }
+        }
     }
 
     private fun isSocketAlive(sock: File): Boolean {
@@ -261,6 +391,7 @@ internal object CliPluginManager {
     }
 
     private data class PersistedState(
+        val pid: Int,
         val loaded: Boolean,
         val version: String?,
         val commands: List<CliCommandSpec>,
@@ -274,6 +405,7 @@ internal object CliPluginManager {
             val obj = JSONObject(file.readText())
             val cmdsArr = obj.optJSONArray("commands")?.toString() ?: "[]"
             PersistedState(
+                pid = obj.optInt("pid", 0),
                 loaded = obj.optBoolean("loaded", false),
                 version = obj.optString("version", "").takeIf { it.isNotBlank() && it != "null" },
                 commands = parseCommandsJson(cmdsArr),

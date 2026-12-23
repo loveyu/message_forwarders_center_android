@@ -42,7 +42,7 @@ internal fun buildLinkStatus(context: Context, config: LinkConfig): ComponentSta
             config.port?.let { append(":$it") }
         }
         if (!connDetails.containsKey("host") && connDetails.isEmpty()) {
-            config.dsn?.let { append("\nDSN: $it") }
+            config.dsn?.let { append("\nDSN: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(it)}") }
         }
         if (config.whenCondition != null || config.deny != null) {
             append(

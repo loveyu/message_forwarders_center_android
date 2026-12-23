@@ -132,7 +132,7 @@ fun ConfigScreenContent(
 
         val targetUrl = configUrl
         isLoading = true
-        LogManager.logDebug("CONFIG", "开始下载配置: $targetUrl")
+        LogManager.logDebug("CONFIG", "开始下载配置: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(targetUrl)}")
 
         ConfigDownloader.downloadConfig(context, targetUrl, insecure = preferences.insecureConfigDownload) { result ->
             result.fold(

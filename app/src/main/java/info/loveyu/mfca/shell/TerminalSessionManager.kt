@@ -74,6 +74,7 @@ internal object TerminalSessionManager {
     private const val SIGKILL = 9
 
     private val sessions = ConcurrentHashMap<String, ManagedPtySession>()
+    private val sessionCreateLock = Any()
     private val titleCounter = AtomicInteger(1)
 
     fun listSessions(): List<TerminalSessionInfo> {
@@ -100,70 +101,70 @@ internal object TerminalSessionManager {
                 IllegalStateException("PTY 原生库未加载: ${PtyNative.getLoadError() ?: "unknown"}"),
             )
         }
-        // 自动清理已退出且超出上限的旧会话
-        if (sessions.size >= MAX_SESSIONS) {
-            val deadOldest =
-                sessions.values
-                    .filter { !it.isAlive() }
-                    .minByOrNull { it.createdAtMs }
-            if (deadOldest != null) {
-                closeSession(deadOldest.id)
+        // 自动清理已退出且超出上限的旧会话（加锁防并发突破 MAX_SESSIONS）
+        synchronized(sessionCreateLock) {
+            if (sessions.size >= MAX_SESSIONS) {
+                val deadOldest =
+                    sessions.values
+                        .filter { !it.isAlive() }
+                        .minByOrNull { it.createdAtMs }
+                if (deadOldest != null) {
+                    closeSession(deadOldest.id)
+                }
             }
+            if (sessions.size >= MAX_SESSIONS) {
+                return Result.failure(IllegalStateException("活跃终端会话已达上限 ($MAX_SESSIONS)，请先关闭无用会话"))
+            }
+            val (shellPath, shellLabel) =
+                ShellEnvironmentInspector.resolveInteractiveShell(context, preferredShell)
+            val homeDir = ShellEnvironmentInspector.ensureLocalHomeDir(context)
+            val effectiveCwd =
+                cwd?.takeIf { it.isNotBlank() && java.io.File(it).isDirectory }
+                    ?: homeDir.absolutePath
+            val safeRows = rows.coerceIn(5, 200)
+            val safeCols = cols.coerceIn(20, 400)
+
+            val envMap = ShellEnvironmentInspector.buildLocalEnv(context)
+            val envArray = envMap.entries.map { (k, v) -> "$k=$v" }.toTypedArray()
+            val argv = if (shellLabel == "zsh") arrayOf("zsh", "-i") else arrayOf(shellPath, "-i")
+            val pidOut = IntArray(1)
+
+            val masterFd =
+                PtyNative.nativeCreateSubprocess(
+                    cmd = shellPath,
+                    args = argv,
+                    envp = envArray,
+                    cwd = effectiveCwd,
+                    rows = safeRows,
+                    cols = safeCols,
+                    pidOut = pidOut,
+                )
+            if (masterFd < 0 || pidOut[0] <= 0) {
+                return Result.failure(
+                    IllegalStateException("创建 PTY 会话失败 (errno=${-masterFd})"),
+                )
+            }
+
+            val id = UUID.randomUUID().toString().substring(0, 8)
+            val resolvedTitle =
+                title?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "$shellLabel #${titleCounter.getAndIncrement()}"
+            val session =
+                ManagedPtySession(
+                    id = id,
+                    title = resolvedTitle,
+                    runtime = ShellRuntimeType.local.name,
+                    cwd = effectiveCwd,
+                    masterFd = masterFd,
+                    pid = pidOut[0],
+                    initialRows = safeRows,
+                    initialCols = safeCols,
+                )
+            sessions[id] = session
+            session.startLoops()
+            LogManager.logInfo(TAG, "创建终端会话 [$id] pid=${pidOut[0]} cwd=$effectiveCwd")
+            return Result.success(session.snapshot())
         }
-        if (sessions.size >= MAX_SESSIONS) {
-            return Result.failure(IllegalStateException("活跃终端会话已达上限 ($MAX_SESSIONS)，请先关闭无用会话"))
-        }
-
-        val (shellPath, shellLabel) =
-            ShellEnvironmentInspector.resolveInteractiveShell(context, preferredShell)
-        val homeDir = ShellEnvironmentInspector.ensureLocalHomeDir(context)
-        val effectiveCwd =
-            cwd?.takeIf { it.isNotBlank() && java.io.File(it).isDirectory }
-                ?: homeDir.absolutePath
-        val safeRows = rows.coerceIn(5, 200)
-        val safeCols = cols.coerceIn(20, 400)
-
-        val envMap = ShellEnvironmentInspector.buildLocalEnv(context)
-        val envArray = envMap.entries.map { (k, v) -> "$k=$v" }.toTypedArray()
-        // zsh 使用 argv[0]="zsh" 确保进入标准 zsh 模式并加载 $ZDOTDIR/.zshrc
-        val argv = if (shellLabel == "zsh") arrayOf("zsh", "-i") else arrayOf(shellPath, "-i")
-        val pidOut = IntArray(1)
-
-        val masterFd =
-            PtyNative.nativeCreateSubprocess(
-                cmd = shellPath,
-                args = argv,
-                envp = envArray,
-                cwd = effectiveCwd,
-                rows = safeRows,
-                cols = safeCols,
-                pidOut = pidOut,
-            )
-        if (masterFd < 0 || pidOut[0] <= 0) {
-            return Result.failure(
-                IllegalStateException("创建 PTY 会话失败 (errno=${-masterFd})"),
-            )
-        }
-
-        val id = UUID.randomUUID().toString().substring(0, 8)
-        val resolvedTitle =
-            title?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "$shellLabel #${titleCounter.getAndIncrement()}"
-        val session =
-            ManagedPtySession(
-                id = id,
-                title = resolvedTitle,
-                runtime = ShellRuntimeType.local.name,
-                cwd = effectiveCwd,
-                masterFd = masterFd,
-                pid = pidOut[0],
-                initialRows = safeRows,
-                initialCols = safeCols,
-            )
-        sessions[id] = session
-        session.startLoops()
-        LogManager.logInfo(TAG, "创建终端会话 [$id] pid=${pidOut[0]} cwd=$effectiveCwd")
-        return Result.success(session.snapshot())
     }
 
     fun write(sessionId: String, data: ByteArray): Result<Int> {
@@ -233,6 +234,7 @@ internal object TerminalSessionManager {
 
         // 环形输出缓冲区（受 lock 保护）
         private val ring = ByteArray(RING_BUFFER_CAPACITY)
+        private val fdLock = java.util.concurrent.locks.ReentrantReadWriteLock()
         private var headOffset: Long = 0L // 缓冲区中最早可读字节的全局偏移
         private var nextOffset: Long = 0L // 下一个写入字节的全局偏移
 
@@ -312,32 +314,44 @@ internal object TerminalSessionManager {
         }
 
         fun write(data: ByteArray): Result<Int> {
-            if (closed || !alive) {
-                return Result.failure(IllegalStateException("会话已结束"))
+            val readLock = fdLock.readLock()
+            readLock.lock()
+            try {
+                if (closed || !alive || fdClosed.get()) {
+                    return Result.failure(IllegalStateException("会话已结束"))
+                }
+                if (data.isEmpty()) return Result.success(0)
+                val written = PtyNative.nativeWrite(masterFd, data, 0, data.size)
+                if (written < 0) {
+                    return Result.failure(IllegalStateException("写入终端失败 (errno=${-written})"))
+                }
+                lastActiveAtMs = System.currentTimeMillis()
+                return Result.success(written)
+            } finally {
+                readLock.unlock()
             }
-            if (data.isEmpty()) return Result.success(0)
-            val written = PtyNative.nativeWrite(masterFd, data, 0, data.size)
-            if (written < 0) {
-                return Result.failure(IllegalStateException("写入终端失败 (errno=${-written})"))
-            }
-            lastActiveAtMs = System.currentTimeMillis()
-            return Result.success(written)
         }
 
         fun resize(newRows: Int, newCols: Int): Result<TerminalSessionInfo> {
-            if (closed || !alive) {
-                return Result.failure(IllegalStateException("会话已结束"))
+            val readLock = fdLock.readLock()
+            readLock.lock()
+            try {
+                if (closed || !alive || fdClosed.get()) {
+                    return Result.failure(IllegalStateException("会话已结束"))
+                }
+                val r = newRows.coerceIn(5, 200)
+                val c = newCols.coerceIn(20, 400)
+                val rc = PtyNative.nativeSetPtyWindowSize(masterFd, r, c)
+                if (rc != 0) {
+                    return Result.failure(IllegalStateException("调整终端尺寸失败 (errno=${-rc})"))
+                }
+                rows = r
+                cols = c
+                lastActiveAtMs = System.currentTimeMillis()
+                return Result.success(snapshot())
+            } finally {
+                readLock.unlock()
             }
-            val r = newRows.coerceIn(5, 200)
-            val c = newCols.coerceIn(20, 400)
-            val rc = PtyNative.nativeSetPtyWindowSize(masterFd, r, c)
-            if (rc != 0) {
-                return Result.failure(IllegalStateException("调整终端尺寸失败 (errno=${-rc})"))
-            }
-            rows = r
-            cols = c
-            lastActiveAtMs = System.currentTimeMillis()
-            return Result.success(snapshot())
         }
 
         fun readOutput(cursor: Long, waitMs: Long): TerminalOutputChunk {
@@ -418,8 +432,14 @@ internal object TerminalSessionManager {
         }
 
         private fun closeFdOnce() {
-            if (fdClosed.compareAndSet(false, true)) {
-                PtyNative.nativeClose(masterFd)
+            val writeLock = fdLock.writeLock()
+            writeLock.lock()
+            try {
+                if (fdClosed.compareAndSet(false, true)) {
+                    PtyNative.nativeClose(masterFd)
+                }
+            } finally {
+                writeLock.unlock()
             }
         }
     }

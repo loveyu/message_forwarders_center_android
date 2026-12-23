@@ -46,6 +46,7 @@ internal class AppMonitorInput(
 
     @Volatile
     private var running = false
+    private val lifecycleLock = Any()
     private var messageListener: ((InputMessage) -> Unit)? = null
     private var scheduler: ScheduledExecutorService? = null
     private var popupExecutor: ExecutorService? = null
@@ -53,54 +54,58 @@ internal class AppMonitorInput(
     private val popupInFlight = ConcurrentHashMap<String, AtomicBoolean>()
 
     override fun start() {
-        if (running) return
-        running = true
-        val sched =
-            Executors.newSingleThreadScheduledExecutor { r ->
-                Thread(r, "app-monitor-$inputName").apply { isDaemon = true }
-            }
-        val popExec =
-            Executors.newCachedThreadPool { r ->
-                Thread(r, "app-monitor-popup-$inputName").apply { isDaemon = true }
-            }
-        scheduler = sched
-        popupExecutor = popExec
-        AppMonitorRegistry.register(this)
+        synchronized(lifecycleLock) {
+            if (running) return
+            running = true
+            val sched =
+                Executors.newSingleThreadScheduledExecutor { r ->
+                    Thread(r, "app-monitor-$inputName").apply { isDaemon = true }
+                }
+            val popExec =
+                Executors.newCachedThreadPool { r ->
+                    Thread(r, "app-monitor-popup-$inputName").apply { isDaemon = true }
+                }
+            scheduler = sched
+            popupExecutor = popExec
+            AppMonitorRegistry.register(this)
 
-        val enabledTargets = config.targets.filter { it.enabled }
-        enabledTargets.forEachIndexed { idx, target ->
-            val intervalMs = target.effectiveCheckIntervalMs(config.checkIntervalMs)
-            // 多个目标轻微错峰 300ms，避免启动瞬间集中 IO/TCP 探活
-            val initialDelay = INITIAL_DELAY_MS + idx * 300L
-            sched.scheduleWithFixedDelay(
-                {
-                    if (!running) return@scheduleWithFixedDelay
-                    runCatching { checkTargetOnce(target, triggerPopupByPolicy = true) }
-                        .onFailure { e ->
-                            LogManager.logWarn(TAG, "[$inputName/${target.id}] 巡检异常: ${e.message}")
-                        }
-                },
-                initialDelay,
-                intervalMs,
-                TimeUnit.MILLISECONDS,
+            val enabledTargets = config.targets.filter { it.enabled }
+            enabledTargets.forEachIndexed { idx, target ->
+                val intervalMs = target.effectiveCheckIntervalMs(config.checkIntervalMs)
+                // 多个目标轻微错峰 300ms，避免启动瞬间集中 IO/TCP 探活
+                val initialDelay = INITIAL_DELAY_MS + idx * 300L
+                sched.scheduleWithFixedDelay(
+                    {
+                        if (!running) return@scheduleWithFixedDelay
+                        runCatching { checkTargetOnce(target, triggerPopupByPolicy = true) }
+                            .onFailure { e ->
+                                LogManager.logWarn(TAG, "[$inputName/${target.id}] 巡检异常: ${e.message}")
+                            }
+                    },
+                    initialDelay,
+                    intervalMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            }
+            LogManager.logInfo(
+                TAG,
+                "[$inputName] AppMonitorInput started: targets=${enabledTargets.size}/${config.targets.size}, defaultInterval=${config.checkIntervalMs / 1000}s",
             )
         }
-        LogManager.logInfo(
-            TAG,
-            "[$inputName] AppMonitorInput started: targets=${enabledTargets.size}/${config.targets.size}, defaultInterval=${config.checkIntervalMs / 1000}s",
-        )
     }
 
     override fun stop() {
-        if (!running) return
-        running = false
-        AppMonitorRegistry.unregister(this)
-        scheduler?.shutdownNow()
-        scheduler = null
-        popupExecutor?.shutdownNow()
-        popupExecutor = null
-        popupInFlight.clear()
-        LogManager.logDebug(TAG, "[$inputName] AppMonitorInput stopped")
+        synchronized(lifecycleLock) {
+            if (!running) return
+            running = false
+            AppMonitorRegistry.unregister(this)
+            scheduler?.shutdownNow()
+            scheduler = null
+            popupExecutor?.shutdownNow()
+            popupExecutor = null
+            popupInFlight.clear()
+            LogManager.logDebug(TAG, "[$inputName] AppMonitorInput stopped")
+        }
     }
 
     override fun isRunning(): Boolean = running
@@ -260,9 +265,11 @@ internal class AppMonitorInput(
         actionId: String?,
         recordPopupState: Boolean,
     ) {
+        if (!running) return
         when (actionId) {
             AppMonitorPolicy.ACTION_OPEN_APP -> openTargetApp(target)
             AppMonitorPolicy.ACTION_SNOOZE -> {
+                if (!recordPopupState) return
                 val until = System.currentTimeMillis() + popup.snoozeDurationMs
                 states.compute(target.id) { _, prev ->
                     (prev ?: AppMonitorTargetState()).copy(snoozedUntilMs = until)
@@ -271,6 +278,7 @@ internal class AppMonitorInput(
                 LogManager.logInfo(TAG, "[$inputName/${target.id}] 用户点击暂缓提醒，静音 ${mins} 分钟")
             }
             AppMonitorPolicy.ACTION_RECHECK -> {
+                if (!running) return
                 val latest = checkTargetOnce(target, triggerPopupByPolicy = false)
                 val kind =
                     if (latest.status == "healthy") AppMonitorPopupKind.ONLINE else AppMonitorPopupKind.WARNING

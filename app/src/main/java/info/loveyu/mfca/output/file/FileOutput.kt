@@ -54,8 +54,8 @@ class FileOutput(
     private val handles = ConcurrentHashMap<String, BufferedFileHandle>()
 
     // 缓冲配置（send 时从 options 解析，相同 output 的配置固定）
-    private var configuredBufferSize: Int? = null
-    private var configuredMaxIdleMs: Long = 5 * 60 * 1000L // 默认 5 分钟
+    @Volatile private var configuredBufferSize: Int? = null
+    @Volatile private var configuredMaxIdleMs: Long = 5 * 60 * 1000L // 默认 5 分钟
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
         try {
@@ -124,13 +124,13 @@ class FileOutput(
                 val resolvedPath = file.absolutePath
                 // 若获取到的句柄恰巧已被 flushAll 关闭回收，则重建新句柄，避免脱管 FD 泄漏
                 var written = false
-                repeat(3) {
-                    val handle = handles.getOrPut(resolvedPath) {
+                for (attempt in 0 until 3) {
+                    val handle = handles.computeIfAbsent(resolvedPath) {
                         BufferedFileHandle(resolvedPath, effectiveBufferSize, name)
                     }
                     if (handle.writeIfOpen(dataToWrite)) {
                         written = true
-                        return@repeat
+                        break
                     }
                     handles.remove(resolvedPath, handle)
                 }
@@ -317,19 +317,26 @@ class FileOutput(
         snapshot.forEach { it.close() }
     }
 
+    override fun shutdown() {
+        closeAll()
+    }
+
     /**
      * 解析 duration 字符串，如 "5m", "30s", "1h"
      */
     private fun parseDuration(value: Any?): Long {
-        val str = value?.toString() ?: return 5 * 60 * 1000L
+        val str = value?.toString()?.trim() ?: return 5 * 60 * 1000L
+        if (str.isEmpty()) return 5 * 60 * 1000L
         return try {
-            val trimmed = str.trim()
-            val number = trimmed.dropLast(trimmed.length - trimmed.indexOfFirst { !it.isDigit() }.coerceAtLeast(0)).toLongOrNull() ?: 300_000L
+            val firstNonDigit = str.indexOfFirst { !it.isDigit() }
+            val numStr = if (firstNonDigit == -1) str else str.substring(0, firstNonDigit)
+            val number = numStr.toLongOrNull() ?: return 300_000L
             when {
-                trimmed.endsWith("s") -> number * 1000
-                trimmed.endsWith("m") -> number * 60 * 1000
-                trimmed.endsWith("h") -> number * 60 * 60 * 1000
-                trimmed.endsWith("d") -> number * 24 * 60 * 60 * 1000
+                str.endsWith("ms") -> number
+                str.endsWith("s") -> number * 1000L
+                str.endsWith("m") -> number * 60 * 1000L
+                str.endsWith("h") -> number * 60 * 60 * 1000L
+                str.endsWith("d") -> number * 24 * 60 * 60 * 1000L
                 else -> number
             }
         } catch (e: Exception) {

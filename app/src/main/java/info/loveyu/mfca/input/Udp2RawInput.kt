@@ -15,40 +15,67 @@ class Udp2RawInput(
     private val context: Context,
     private val config: Udp2RawInputConfig,
     private val pluginUrl: String? = null,
+    private val downloadProxy: String? = null,
 ) : InputSource {
     override val inputName: String = config.name
     override val inputType: InputType = InputType.udp2raw
 
     @Volatile private var running = false
-    @Volatile private var stopping = false
     @Volatile private var fatalError: String? = null
     @Volatile private var lastError: String? = null
     @Volatile private var resolvedRemote: String? = null
+    @Volatile private var nextRetryAllowedMs = 0L
+    @Volatile private var consecutiveFailures = 0
+    private val starting = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val stopRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val lock = Any()
 
     private val plugin: PluginCore = Udp2RawPluginCore()
 
     override fun start() {
-        synchronized(lock) {
-            if (running) return
-
-            val effectiveArgs = resolveEffectiveArgs()
-            if (effectiveArgs.isEmpty()) {
-                fatalError = "udp2raw: no args and no valid dsn configured"
-                throw IllegalArgumentException(fatalError)
+        if (running) return
+        val now = System.currentTimeMillis()
+        if (now < nextRetryAllowedMs) return
+        if (!starting.compareAndSet(false, true)) return
+        stopRequested.set(false)
+        // 异步执行 DNS、.so 下载与 1.2s 就绪探测，绝不阻塞 ForwardService.appScheduler 单线程
+        Thread({
+            try {
+                startInternal()
+            } catch (t: Throwable) {
+                consecutiveFailures++
+                val backoffMs = (30_000L * (1L shl (consecutiveFailures - 1).coerceAtMost(2))).coerceAtMost(120_000L)
+                nextRetryAllowedMs = System.currentTimeMillis() + backoffMs
+                if (lastError == null && fatalError == null) {
+                    lastError = t.message ?: t::class.java.simpleName
+                }
+                LogManager.logWarn("UDP2RAW", "udp2raw '${config.name}' 启动失败（${backoffMs / 1000}s 后重试）: ${getError()}")
+            } finally {
+                starting.set(false)
             }
+        }, "udp2raw-start-${sanitize(config.name)}").apply {
+            isDaemon = true
+            start()
+        }
+    }
 
-            val resolvedArgs = resolveDomainsInArgs(effectiveArgs)
-
-            // Ensure plugin .so is installed
-            val soFile = try {
+    private fun startInternal() {
+        val effectiveArgs = resolveEffectiveArgs()
+        if (effectiveArgs.isEmpty()) {
+            fatalError = "udp2raw: no args and no valid dsn configured"
+            throw IllegalArgumentException(fatalError)
+        }
+        val resolvedArgs = resolveDomainsInArgs(effectiveArgs)
+        val soFile =
+            try {
                 ensurePlugin()
             } catch (e: Exception) {
-                fatalError = "udp2raw plugin not available: ${e.message}"
-                throw IllegalStateException(fatalError, e)
+                lastError = "udp2raw plugin not available: ${e.message}"
+                throw IllegalStateException(lastError, e)
             }
 
-            // Load the .so (idempotent — System.load tracks already-loaded libs)
+        synchronized(lock) {
+            if (running || stopRequested.get()) return
             if (!plugin.isLoaded()) {
                 try {
                     plugin.load(soFile.absolutePath)
@@ -66,19 +93,26 @@ class Udp2RawInput(
                 if (!exists()) createNewFile()
                 else if (length() > 10L * 1024L * 1024L) writeText("")
             }
-
             registry[config.name] = logFile
 
             LogManager.logInfo("UDP2RAW", "Starting udp2raw '${config.name}': ${info.loveyu.mfca.util.SensitiveRedactor.redactCliArgs(resolvedArgs)}")
 
             val ret = plugin.start(resolvedArgs, logFile.absolutePath)
             if (ret != 0) {
-                lastError = "udp2raw plugin start failed (code $ret)"
+                lastError = if (ret == -2) "udp2raw 原生库仅支持单实例运行（已有实例在运行中）" else "udp2raw plugin start failed (code $ret)"
                 throw IllegalStateException(lastError)
             }
 
-            // Give the event loop a moment to initialise; if it exits immediately it's a fatal arg error
-            Thread.sleep(1200)
+            // 短探测启动稳定态；若期间收到 stop() 则立即退出
+            val probeEnd = System.currentTimeMillis() + 1200L
+            while (System.currentTimeMillis() < probeEnd && !stopRequested.get()) {
+                Thread.sleep(100)
+                if (!plugin.isRunning()) break
+            }
+            if (stopRequested.get()) {
+                plugin.stop()
+                return
+            }
             if (!plugin.isRunning()) {
                 val tail = logFile.readTailOrEmpty()
                 lastError = "udp2raw exited immediately: $tail"
@@ -86,25 +120,31 @@ class Udp2RawInput(
             }
 
             running = true
+            consecutiveFailures = 0
+            nextRetryAllowedMs = 0L
             activeInstances.add(config.name)
             val runStopped = java.util.concurrent.atomic.AtomicBoolean(false)
             currentRunStopped = runStopped
             lastError = null
 
-            // Watch for unexpected exit（绑定本次运行代次标志，消除 stop() 释放锁后误报异常退出的竞态）
+            // Watch for unexpected exit（try/finally 确保任意异常均复位 running 与 activeInstances）
             Thread {
-                while (plugin.isRunning()) Thread.sleep(500)
-                synchronized(lock) {
-                    if (!runStopped.get()) {
-                        val tail = logFile.readTailOrEmpty()
-                        lastError = "udp2raw exited unexpectedly: $tail"
-                        LogManager.logError("UDP2RAW", "udp2raw '${config.name}' exited unexpectedly: $lastError")
-                    } else {
-                        LogManager.logDebug("UDP2RAW", "udp2raw '${config.name}' stopped")
-                    }
-                    if (currentRunStopped === runStopped) {
-                        running = false
-                        activeInstances.remove(config.name)
+                try {
+                    while (plugin.isRunning()) Thread.sleep(500)
+                } catch (_: Throwable) {
+                } finally {
+                    synchronized(lock) {
+                        if (!runStopped.get()) {
+                            val tail = logFile.readTailOrEmpty()
+                            lastError = "udp2raw exited unexpectedly: $tail"
+                            LogManager.logError("UDP2RAW", "udp2raw '${config.name}' exited unexpectedly: $lastError")
+                        } else {
+                            LogManager.logDebug("UDP2RAW", "udp2raw '${config.name}' stopped")
+                        }
+                        if (currentRunStopped === runStopped) {
+                            running = false
+                            activeInstances.remove(config.name)
+                        }
                     }
                 }
             }.apply {
@@ -119,12 +159,12 @@ class Udp2RawInput(
     private var currentRunStopped: java.util.concurrent.atomic.AtomicBoolean? = null
 
     override fun stop() {
+        stopRequested.set(true)
         synchronized(lock) {
             currentRunStopped?.set(true)
             running = false
             activeInstances.remove(config.name)
             plugin.stop()
-            // Give it up to 1.5 s to stop gracefully
             val deadline = System.currentTimeMillis() + 1500
             while (plugin.isRunning() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(100)
@@ -150,7 +190,7 @@ class Udp2RawInput(
         }
         // Not installed or URL changed — download if URL is provided
         if (!url.isNullOrBlank()) {
-            return PluginManager.installFromUrl(context, "udp2raw", url)
+            return PluginManager.installFromUrl(context, "udp2raw", url, proxyAddress = downloadProxy?.ifBlank { null })
         }
         // No URL — check if manually installed
         if (PluginManager.isInstalled(context, "udp2raw")) {
@@ -208,7 +248,7 @@ class Udp2RawInput(
                 }
             }
         } catch (e: Exception) {
-            fatalError = "udp2raw DSN parse failed: ${e.message}"
+            fatalError = "udp2raw DSN parse failed: ${info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName)}"
             emptyList()
         }
     }

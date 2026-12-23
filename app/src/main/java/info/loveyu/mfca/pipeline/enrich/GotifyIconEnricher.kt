@@ -121,8 +121,12 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
                                 )
                                 return@use null
                             }
-                            val body = response.body?.string() ?: return@use null
-                            parseAppList(apiConfig.baseUrl, body)
+                            val (bytes, truncated) =
+                                response.body?.byteStream()?.use { stream ->
+                                    info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 2 * 1024 * 1024)
+                                } ?: return@use null
+                            if (truncated) return@use null
+                            parseAppList(apiConfig.baseUrl, bytes.toString(Charsets.UTF_8))
                         }
                     if (parsed != null) {
                         appIconCache[parameter] = System.currentTimeMillis() to parsed

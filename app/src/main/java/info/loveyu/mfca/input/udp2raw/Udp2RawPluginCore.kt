@@ -22,25 +22,45 @@ class Udp2RawPluginCore : PluginCore {
 
     @Volatile private var loaded = false
 
-    override fun load(soPath: String) {
-        System.load(soPath)
-        loaded = true
+    companion object {
+        // libudp2raw_plugin.so 在 C 层持有全局单实例状态，跨实例统一串行保护
+        internal val nativeInstanceLock = Any()
+        @Volatile private var processLoaded = false
     }
 
-    override fun isLoaded(): Boolean = loaded
+    override fun load(soPath: String) {
+        synchronized(nativeInstanceLock) {
+            if (!processLoaded) {
+                System.load(soPath)
+                processLoaded = true
+            }
+            loaded = true
+        }
+    }
 
-    override fun version(): String? = if (loaded) runCatching { nativeGetVersion() }.getOrNull() else null
+    override fun isLoaded(): Boolean = loaded || processLoaded
+
+    override fun version(): String? = if (isLoaded()) runCatching { nativeGetVersion() }.getOrNull() else null
 
     override fun start(args: List<String>, logFile: String?): Int {
-        check(loaded) { "Plugin not loaded; call load() first" }
-        return nativeStart(args.toTypedArray(), logFile)
+        synchronized(nativeInstanceLock) {
+            check(isLoaded()) { "Plugin not loaded; call load() first" }
+            if (isRunning()) {
+                return -2
+            }
+            return nativeStart(args.toTypedArray(), logFile)
+        }
     }
 
     override fun stop() {
-        if (loaded) nativeStop()
+        synchronized(nativeInstanceLock) {
+            if (isLoaded()) {
+                runCatching { nativeStop() }
+            }
+        }
     }
 
-    override fun isRunning(): Boolean = loaded && nativeIsRunning()
+    override fun isRunning(): Boolean = isLoaded() && runCatching { nativeIsRunning() }.getOrDefault(false)
 
     // ── JNI declarations ─────────────────────────────────────────────────────
     // Resolved from libudp2raw_plugin.so after System.load().

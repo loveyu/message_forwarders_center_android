@@ -39,9 +39,9 @@ class MemoryQueue(
     private val counter = AtomicInteger(0)
     private val started = AtomicBoolean(false)
     private var consumer: QueueConsumer? = null
-    private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @Volatile private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val workers = mutableListOf<Job>()
-    private var wakeSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     companion object {
         private const val BLOCK_ENQUEUE_TIMEOUT_MS = 5_000L
@@ -198,7 +198,10 @@ class MemoryQueue(
         )
         scope.launch {
             delay(backoffMs)
-            enqueue(item.copy(retryCount = nextRetry))
+            val reEnqueued = enqueue(item.copy(retryCount = nextRetry))
+            if (!reEnqueued) {
+                finalizeFailedItem(item, nextRetry, "Retry re-enqueue rejected (queue full): $error", nonRetryable = false)
+            }
         }
     }
 

@@ -42,15 +42,19 @@ class RuleEngine(
 
     internal val enrichers = ConcurrentHashMap<String, Enricher>()
 
-    private val callHttpClient by lazy {
+    private val callHttpClientLazy = lazy {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
+    private val callHttpClient: OkHttpClient
+        get() = callHttpClientLazy.value
 
-    internal val callHandler = RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine, context)
+    internal val callHandler by lazy {
+        RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine, context)
+    }
     internal val outputDispatcher =
         RuleEngineOutputDispatcher(
             dispatcherLookup = { name -> OutputManager.getOutputPluginDispatcher(name) },
@@ -268,11 +272,16 @@ class RuleEngine(
             when (enricher) {
                 is GotifyIconEnricher -> enricher.shutdown()
                 is IconUploadEnricher -> enricher.shutdown()
+                is ClipboardRelayEnricher -> enricher.shutdown()
             }
         }
         runCatching {
-            callHttpClient.dispatcher.executorService.shutdown()
-            callHttpClient.connectionPool.evictAll()
+            val client =
+                if (callHttpClientLazy.isInitialized()) callHttpClientLazy.value else null
+            client?.let {
+                it.dispatcher.executorService.shutdown()
+                it.connectionPool.evictAll()
+            }
         }
     }
 }

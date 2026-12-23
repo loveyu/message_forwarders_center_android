@@ -191,7 +191,7 @@ object InputManager {
             }
         }
 
-        registerUdp2RawInputs(ctx, config.inputs.udp2raw, config.plugin.udp2rawCore, newEntries)
+        registerUdp2RawInputs(ctx, config.inputs.udp2raw, config.plugin.udp2rawCore, config.plugin.downloadProxy, newEntries)
         registerNotificationInputs(ctx, config.inputs.notification, inputPluginEngine, timestampedHandler, newEntries)
         registerActionInputs(config.inputs.action, inputPluginEngine, timestampedHandler, newEntries)
         registerSystemInputs(ctx, config.inputs.system, inputPluginEngine, timestampedHandler, newEntries)

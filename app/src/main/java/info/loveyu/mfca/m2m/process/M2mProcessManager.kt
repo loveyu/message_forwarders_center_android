@@ -125,11 +125,11 @@ object M2mProcessManager {
                         stdoutLog = stdoutLog,
                         stderrLog = stderrLog,
                     )
-                } catch (e: Exception) {
-                    // 启动后等待就绪失败时务必停止已启动的 native core，防止端口被永久占用
+                } catch (t: Throwable) {
+                    // 启动后等待就绪失败（含 LinkageError）时务必停止已启动的 native core，防止端口被永久占用
                     runCatching { closeAllConnectionsIfReady(artifacts.apiPort, artifacts.apiSecret) }
                     runCatching { core.stop() }
-                    throw e
+                    throw t
                 }
 
             val running =

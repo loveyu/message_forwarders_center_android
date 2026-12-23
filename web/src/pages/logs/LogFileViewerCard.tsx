@@ -131,9 +131,7 @@ export function LogFileViewerCard({
                 清空
               </Button>
             </Popconfirm>
-            {selectedFile.isActive &&
-            selectedFile.group !== "app_logs" &&
-            selectedFile.group !== "syncthing_logs" ? (
+            {selectedFile.isActive && selectedFile.group !== "app_logs" ? (
               <Tooltip title="运行中进程正在写入此文件，请改用「清空」">
                 <Button size="small" danger icon={<DeleteOutlined />} disabled>
                   删除

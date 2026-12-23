@@ -45,8 +45,9 @@ class HttpInput(
         parsedConfig = try {
             HttpInputDsnParser.parse(httpConfig.dsn)
         } catch (e: Exception) {
-            fatalError = "DSN 解析失败: ${e.message}"
-            LogManager.logError("HTTP", "DSN parse error for $inputName: ${e.message}")
+            val safeErr = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName)
+            fatalError = "DSN 解析失败: $safeErr"
+            LogManager.logError("HTTP", "DSN parse error for $inputName: $safeErr")
             // Fallback config so NanoHTTPD doesn't crash
             HttpInputParsedConfig(listen = "0.0.0.0", port = 0)
         }
@@ -460,8 +461,9 @@ class HttpVirtualInput(
         parsedConfig = try {
             HttpInputDsnParser.parse(httpConfig.dsn)
         } catch (e: Exception) {
-            error = "DSN 解析失败: ${e.message}"
-            LogManager.logError("HTTP", "DSN parse error for virtual input $inputName: ${e.message}")
+            val safeErr = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName)
+            error = "DSN 解析失败: $safeErr"
+            LogManager.logError("HTTP", "DSN parse error for virtual input $inputName: $safeErr")
             HttpInputParsedConfig(listen = "0.0.0.0", port = 0)
         }
     }

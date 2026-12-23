@@ -191,12 +191,7 @@ object OutputManager {
         outputPluginDispatchers = emptyMap()
         outputs = emptyMap()
         prevOutputs.forEach { out ->
-            runCatching {
-                when (out) {
-                    is HttpOutput -> out.shutdown()
-                    is FileOutput -> out.closeAll()
-                }
-            }
+            runCatching { out.shutdown() }
         }
         outputPluginEngine?.unloadAll()
         outputPluginEngine = null

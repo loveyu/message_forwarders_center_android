@@ -112,8 +112,11 @@ internal class ForwardServiceTickController(
                 m2mDebounceFuture =
                     appScheduler.schedule(
                         {
+                            if (!ForwardService.isRunning) return@schedule
+                            // 防抖到期前重新采样最新网络状态，防止 5s 内网络恢复后凭过期快照误切
+                            M2mManager.refresh()
                             val state = M2mManager.state.value
-                            if (ForwardService.isRunning && state.isEnabled) {
+                            if (state.isEnabled) {
                                 val recheckTarget = state.activeCandidateName
                                 if (recheckTarget == null && !state.hasActiveNetwork && state.runningCandidateName != null) {
                                     return@schedule
@@ -301,7 +304,19 @@ internal class ForwardServiceTickController(
                                     val remainingMs = M2mManager.checkSwitchDebounceRemainingMs(target)
                                     if (remainingMs <= 0L) {
                                         cancelM2mDebounceRecheck()
-                                        MfcaM2mService.sync(appCtx)
+                                        val alreadyHealthyRunning =
+                                            target != null &&
+                                                target == state.runningCandidateName &&
+                                                state.runtimeStatus == M2mRuntimeStatus.running &&
+                                                !state.needsRestart
+                                        val alreadyIdleNoMatch =
+                                            target == null &&
+                                                state.runningCandidateName == null &&
+                                                state.runtimeStatus == M2mRuntimeStatus.idle &&
+                                                state.candidates.none { it.config.enabled && it.networkMatched && !it.configCacheState.isCached }
+                                        if (!alreadyHealthyRunning && !alreadyIdleNoMatch) {
+                                            MfcaM2mService.sync(appCtx)
+                                        }
                                     } else {
                                         // 5 秒防抖到期后再触发一次同步确认，避免网络抖动反复重建 TUN
                                         scheduleM2mDebounceRecheck(appCtx, remainingMs + 100L)
@@ -385,9 +400,8 @@ internal class ForwardServiceTickController(
             }
 
             if (now - lastNotificationPresenceCheckMs >= NOTIFICATION_PRESENCE_CHECK_INTERVAL_MS) {
-                service.checkNotificationPresenceNow("periodic_10m")
                 service.invalidateNotificationStatsCache()
-                service.updateNotification()
+                service.checkNotificationPresenceNow("periodic_10m")
             }
 
             if (now - lastNotifyHistoryCleanupMs >= NOTIFY_HISTORY_CLEANUP_INTERVAL_MS) {

@@ -45,12 +45,13 @@ object M2mCoreManager {
     fun downloadCore(context: Context, pluginUrl: String, proxyAddress: String? = null): Result<File> = runCatching {
         // 禁止先删旧核心再下载：由 PluginManager 校验 ELF 并自动备份旧 .so 为 .bak 后再原子替换，
         // 确保下载失败或新核心异常时旧版本始终可恢复。
+        val redactedUrl = info.loveyu.mfca.util.SensitiveRedactor.redactUrl(pluginUrl)
         val plugin =
             if (isLocalUrl(pluginUrl)) {
-                LogManager.logInfo("VPN", "Installing m2m core from local path: $pluginUrl")
+                LogManager.logInfo("VPN", "Installing m2m core from local path: $redactedUrl")
                 installFromLocalPath(context, pluginUrl)
             } else {
-                LogManager.logInfo("VPN", "Re-downloading m2m core from $pluginUrl")
+                LogManager.logInfo("VPN", "Re-downloading m2m core from $redactedUrl")
                 PluginManager.installFromUrl(context, PLUGIN_NAME, pluginUrl, proxyAddress, forceRedownload = true)
             }
         require(plugin.exists() && plugin.length() > 0) { "Downloaded plugin file is empty or missing" }

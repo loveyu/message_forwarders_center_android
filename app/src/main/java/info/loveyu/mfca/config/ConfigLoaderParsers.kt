@@ -667,6 +667,7 @@ internal fun parseScripts(raw: Any?): List<ScriptItemConfig> {
             content = content,
             contentUrl = contentUrl,
             contentHeaders = contentHeaders,
+            insecure = map["insecure"] as? Boolean ?: false,
         )
     }
 }

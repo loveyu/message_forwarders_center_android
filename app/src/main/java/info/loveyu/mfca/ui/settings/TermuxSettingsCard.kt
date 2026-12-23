@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.shell.CliPluginManager
+import info.loveyu.mfca.shell.CliPluginStatus
 import info.loveyu.mfca.shell.ShellEnvironmentInspector
+import info.loveyu.mfca.shell.ShellEnvironmentStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 终端与外部 Termux / 专用包插件配置卡片。
@@ -47,9 +52,18 @@ internal fun TermuxSettingsCard() {
     val context = LocalContext.current
 
     var refreshTick by remember { mutableIntStateOf(0) }
-    val status = remember(refreshTick) { ShellEnvironmentInspector.inspect(context) }
-    val cliStatus = remember(refreshTick) { CliPluginManager.getStatus(context) }
+    var status by remember { mutableStateOf<ShellEnvironmentStatus?>(null) }
+    var cliStatus by remember { mutableStateOf<CliPluginStatus?>(null) }
     var expanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(refreshTick) {
+        val (envSnap, cliSnap) =
+            withContext(Dispatchers.IO) {
+                ShellEnvironmentInspector.inspect(context) to CliPluginManager.getStatus(context)
+            }
+        status = envSnap
+        cliStatus = cliSnap
+    }
 
     val permLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -61,16 +75,20 @@ internal fun TermuxSettingsCard() {
             ).show()
         }
 
+    val curStatus = status
+    val curCli = cliStatus
     val termuxStateLabel =
         when {
-            !status.termuxInstalled -> "未安装"
-            !status.termuxPermissionGranted -> "待授权"
+            curStatus == null -> "检测中…"
+            !curStatus.termuxInstalled -> "未安装"
+            !curStatus.termuxPermissionGranted -> "待授权"
             else -> "就绪"
         }
     val cliLabel =
         when {
-            cliStatus.running -> "${cliStatus.commands.size} 条命令"
-            cliStatus.installed -> "已安装"
+            curCli == null -> "检测中…"
+            curCli.running -> "${curCli.commands.size} 条命令"
+            curCli.installed -> "已安装"
             else -> "未安装"
         }
 
@@ -101,29 +119,32 @@ internal fun TermuxSettingsCard() {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                TermuxStatusBadge("Shell: ${if (status.zshAvailable) "zsh" else "sh"}", ready = true)
-                TermuxStatusBadge("PTY: ${if (status.ptyAvailable) "就绪" else "不可用"}", ready = status.ptyAvailable)
-                TermuxStatusBadge("CLI 插件: $cliLabel", ready = cliStatus.installed || cliStatus.running)
+                TermuxStatusBadge("Shell: ${if (curStatus?.zshAvailable == true) "zsh" else "sh"}", ready = true)
+                TermuxStatusBadge(
+                    "PTY: ${if (curStatus?.ptyAvailable == true) "就绪" else if (curStatus == null) "检测中" else "不可用"}",
+                    ready = curStatus?.ptyAvailable == true,
+                )
+                TermuxStatusBadge("CLI 插件: $cliLabel", ready = curCli?.installed == true || curCli?.running == true)
                 TermuxStatusBadge(
                     "Termux: $termuxStateLabel",
-                    ready = status.termuxInstalled && status.termuxPermissionGranted,
+                    ready = curStatus?.termuxInstalled == true && curStatus.termuxPermissionGranted,
                 )
             }
 
-            if (status.termuxInstalled && !status.termuxPermissionGranted && status.config.permission.isNotBlank()) {
+            if (curStatus != null && curStatus.termuxInstalled && !curStatus.termuxPermissionGranted && curStatus.config.permission.isNotBlank()) {
                 Button(
-                    onClick = { permLauncher.launch(status.config.permission) },
+                    onClick = { permLauncher.launch(curStatus.config.permission) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("申请 Termux 执行权限")
                 }
             }
 
-            if (expanded) {
+            if (expanded && curStatus != null) {
                 TermuxSettingsExpandedForm(
                     refreshTick = refreshTick,
-                    initialConfig = status.config,
-                    termuxInstalled = status.termuxInstalled,
+                    initialConfig = curStatus.config,
+                    termuxInstalled = curStatus.termuxInstalled,
                     onConfigUpdated = { refreshTick++ },
                 )
             }

@@ -29,7 +29,7 @@ class ScriptEngine(
         context: ScriptExecutionContext = ScriptExecutionContext(scriptName = "inline"),
     ): ScriptResult {
         val startMs = System.currentTimeMillis()
-        val capturedLogs = Collections.synchronizedList(mutableListOf<String>())
+        val capturedLogs = BoundedScriptLogList()
 
         return try {
             val output =
@@ -164,4 +164,40 @@ class ScriptEngine(
             is String -> raw
             else -> raw.toString()
         }
+
+    /** 有界线程安全脚本日志缓冲：限制总条数、单条长度与总字符数，防止死循环打日志引发 OOM。 */
+    private class BoundedScriptLogList(
+        private val maxEntries: Int = 500,
+        private val maxLineChars: Int = 4_096,
+        private val maxTotalChars: Int = 256 * 1024,
+    ) : AbstractMutableList<String>() {
+        private val delegate = ArrayList<String>()
+        private var totalChars = 0
+        private var truncatedMarkerAdded = false
+
+        override val size: Int
+            @Synchronized get() = delegate.size
+
+        @Synchronized
+        override fun get(index: Int): String = delegate[index]
+
+        @Synchronized
+        override fun add(index: Int, element: String) {
+            if (truncatedMarkerAdded) return
+            val clipped = if (element.length > maxLineChars) element.take(maxLineChars) + "…(truncated)" else element
+            if (delegate.size >= maxEntries || totalChars + clipped.length > maxTotalChars) {
+                truncatedMarkerAdded = true
+                delegate.add("[WARN] 脚本日志已达上限（${maxEntries}条/${maxTotalChars / 1024}KB），后续输出已截断")
+                return
+            }
+            delegate.add(index, clipped)
+            totalChars += clipped.length
+        }
+
+        @Synchronized
+        override fun removeAt(index: Int): String = delegate.removeAt(index)
+
+        @Synchronized
+        override fun set(index: Int, element: String): String = delegate.set(index, element)
+    }
 }

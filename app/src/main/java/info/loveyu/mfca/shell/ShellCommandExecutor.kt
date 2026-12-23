@@ -213,6 +213,10 @@ internal object ShellCommandExecutor {
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 process.destroyForcibly()
+                closeProcessStreams(process)
+                stdoutThread.interrupt()
+                stderrThread.interrupt()
+                stdinThread.interrupt()
                 return ShellExecResult(
                     exitCode = -1,
                     stdout = "",
@@ -230,6 +234,7 @@ internal object ShellCommandExecutor {
             } else {
                 timedOut = true
                 process.destroyForcibly()
+                closeProcessStreams(process)
                 try {
                     process.waitFor(500, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
@@ -241,11 +246,23 @@ internal object ShellCommandExecutor {
         runCatching { stdoutThread.join(500) }
         runCatching { stderrThread.join(500) }
         runCatching { stdinThread.join(200) }
+        if (stdoutThread.isAlive || stderrThread.isAlive || stdinThread.isAlive) {
+            // 若孙进程仍持有管道写端导致读线程阻塞，强制关流并中断防止线程/FD 泄漏
+            closeProcessStreams(process)
+            stdoutThread.interrupt()
+            stderrThread.interrupt()
+            stdinThread.interrupt()
+            runCatching { stdoutThread.join(200) }
+            runCatching { stderrThread.join(200) }
+        }
+
+        val stdoutText = synchronized(stdoutBuf) { stdoutBuf.toByteArray().toString(Charsets.UTF_8) }
+        val stderrText = synchronized(stderrBuf) { stderrBuf.toByteArray().toString(Charsets.UTF_8) }
 
         return ShellExecResult(
             exitCode = exitCode,
-            stdout = stdoutBuf.toByteArray().toString(Charsets.UTF_8),
-            stderr = stderrBuf.toByteArray().toString(Charsets.UTF_8),
+            stdout = stdoutText,
+            stderr = stderrText,
             timedOut = timedOut,
             truncated = truncated.get(),
             durationMs = System.currentTimeMillis() - startMs,
@@ -260,6 +277,12 @@ internal object ShellCommandExecutor {
             if (dir.isDirectory) return dir
         }
         return context?.let { ShellEnvironmentInspector.ensureLocalHomeDir(it) }
+    }
+
+    private fun closeProcessStreams(process: Process) {
+        runCatching { process.outputStream.close() }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
     }
 
     private fun readBounded(
@@ -277,7 +300,7 @@ internal object ShellCommandExecutor {
                     if (n <= 0) break
                     if (written < maxBytes) {
                         val toWrite = minOf(n, maxBytes - written)
-                        out.write(buf, 0, toWrite)
+                        synchronized(out) { out.write(buf, 0, toWrite) }
                         written += toWrite
                         if (toWrite < n) truncated.set(true)
                     } else {

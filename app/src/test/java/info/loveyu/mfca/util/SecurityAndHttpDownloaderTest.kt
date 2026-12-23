@@ -69,6 +69,50 @@ class SecurityAndHttpDownloaderTest {
         val httpDefault = HttpDownloader.parseProxy("http://proxy.local")
         assertEquals(Proxy.Type.HTTP, httpDefault!!.type())
         assertEquals(8080, (httpDefault.address() as InetSocketAddress).port)
+
+        val resolved = info.loveyu.mfca.tools.NetProxyResolver.parseCustomProxyUrl("socks5://alice:p%40ss@127.0.0.1").getOrThrow()
+        assertEquals("alice", resolved.username)
+        assertEquals("p@ss", resolved.password)
+        assertEquals(1080, resolved.port)
+
+        // 畸形代理地址报错不得泄露明文密码
+        val err = runCatching { HttpDownloader.parseProxy("socks5://alice:topSecret@bad host:1080") }.exceptionOrNull()
+        assertNotNull(err)
+        assertFalse(err!!.message.orEmpty().contains("topSecret"))
+    }
+
+    @Test
+    fun `redactUrl redactHeaders and redactYamlSecrets cover udp2raw ssl queryRaw and flow-style yaml`() {
+        assertEquals(
+            "udp2raw://***@1.2.3.4:4096?rawMode=faketcp",
+            SensitiveRedactor.redactUrl("udp2raw://mySecret@1.2.3.4:4096?rawMode=faketcp"),
+        )
+        assertEquals(
+            "ssl://***@broker.example.com:8883",
+            SensitiveRedactor.redactUrl("ssl://user:p@ss@broker.example.com:8883"),
+        )
+        assertEquals(
+            "http://0.0.0.0:8080?bearerToken=***&queryTokenValue=***",
+            SensitiveRedactor.redactUrl("http://0.0.0.0:8080?bearerToken=abc&queryTokenValue=def"),
+        )
+
+        val hdrs = SensitiveRedactor.redactHeaders(
+            mapOf(
+                "queryRaw" to "token=secret123&mode=1",
+                "X-Query-Params" to """{"token":"secret456","k":"v"}""",
+            ),
+        )
+        assertFalse(hdrs["queryRaw"].orEmpty().contains("secret123"))
+        assertFalse(hdrs["X-Query-Params"].orEmpty().contains("secret456"))
+
+        val flowYaml =
+            """
+            proxies:
+              - { name: "hk", type: trojan, server: 1.2.3.4, password: "myTrojanPassword", uuid: "1111-2222" }
+            """.trimIndent()
+        val maskedYaml = SensitiveRedactor.redactYamlSecrets(flowYaml)
+        assertFalse(maskedYaml.contains("myTrojanPassword"))
+        assertFalse(maskedYaml.contains("1111-2222"))
     }
 
     @Test

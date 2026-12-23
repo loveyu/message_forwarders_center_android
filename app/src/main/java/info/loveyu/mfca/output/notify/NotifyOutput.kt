@@ -121,13 +121,14 @@ class NotifyOutput(
             val id = notifyOptions.id?.let { expandTemplate(it, item, channelId) }?.toIntOrNull()
                 ?: generateDefaultId()
 
-            // 去重检查
+            // 去重检查并立即占位，防止异步拉取图标窗口内并发相同消息穿透去重
             val lastEntry = lastNotify[name]
             if (lastEntry != null && lastEntry.first == text && now - lastEntry.second < DEDUP_INTERVAL_MS) {
                 LogManager.logWarn("INTERNAL", "Notify skipped (duplicated): $name")
                 callback?.invoke(true)
                 return
             }
+            lastNotify[name] = text to now
 
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("NOTIFY", "[$name] sending - tag=$tag, group=$group, id=$id, title=$title, hasIcon=${iconUrl != null}, popup=$popup")
@@ -138,7 +139,6 @@ class NotifyOutput(
                 try {
                     val iconBitmap = iconCacheManager.getIcon(iconUrl, fixedIconId)
                     showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
-                    lastNotify[name] = text to now
                     // 记录通知到历史数据库
                     saveNotifyHistory(
                         notifyId = id, title = title, content = content,
@@ -149,6 +149,8 @@ class NotifyOutput(
                         popup = popup, persistent = persistent
                     )
                     callback?.invoke(true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LogManager.logError("INTERNAL", "Notify failed: $name - ${e.message}")
                     callback?.invoke(false)
@@ -158,6 +160,10 @@ class NotifyOutput(
             LogManager.logError("INTERNAL", "Notify error: $name - ${e.message}")
             callback?.invoke(false)
         }
+    }
+
+    override fun shutdown() {
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 
     /**

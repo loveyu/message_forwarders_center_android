@@ -193,6 +193,10 @@ object ScriptsNode {
                 description = "拉取 contentUrl 时的自定义 HTTP 请求头（如 Authorization）"
                 any("*") { description = "HTTP 请求头值" }
             }
+            boolean("insecure") {
+                description = "拉取远端脚本源码时是否跳过 SSL 证书校验（独立于全局配置下载开关，默认 false）"
+                default = false
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useSearchParams } from "react-router"
 import { Alert, Button, Space, Tabs } from "antd"
 import {
@@ -8,6 +8,7 @@ import {
   ReloadOutlined,
 } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
+import { useAppStore } from "@/core/store/app"
 import type {
   M2mConnectionsData,
   M2mProvidersData,
@@ -31,6 +32,9 @@ export default function M2mProxiesPage() {
 
   const [error, setError] = useState<string | null>(null)
   const [polling, setPolling] = useState(true)
+  const authRequired = useAppStore((s) => s.authRequired)
+  const abortRef = useRef<AbortController | null>(null)
+  const connInFlightRef = useRef(false)
 
   const setActiveTab = useCallback(
     (next: TabKey) => {
@@ -71,50 +75,83 @@ export default function M2mProxiesPage() {
   const [connections, setConnections] = useState<M2mConnectionsData | null>(null)
   const [connectionsLoading, setConnectionsLoading] = useState(false)
 
+  const isAbortError = (err: unknown): boolean =>
+    err instanceof DOMException && err.name === "AbortError"
+
+  const nextController = useCallback(() => {
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+    return ctrl
+  }, [])
+
   const loadProxies = useCallback(async () => {
+    if (authRequired) return
+    const ctrl = nextController()
     setProxiesLoading(true)
     setError(null)
     try {
-      setProxies(await debugApi.getM2mProxies())
+      setProxies(await debugApi.getM2mProxies({ signal: ctrl.signal }))
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取策略组失败")
+      if (!isAbortError(err)) {
+        setError(err instanceof Error ? err.message : "读取策略组失败")
+      }
     } finally {
-      setProxiesLoading(false)
+      if (abortRef.current === ctrl) setProxiesLoading(false)
     }
-  }, [])
+  }, [authRequired, nextController])
 
   const loadProviders = useCallback(async () => {
+    if (authRequired) return
+    const ctrl = nextController()
     setProvidersLoading(true)
     setError(null)
     try {
-      setProviders(await debugApi.getM2mProviders())
+      setProviders(await debugApi.getM2mProviders({ signal: ctrl.signal }))
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取 Provider 失败")
+      if (!isAbortError(err)) {
+        setError(err instanceof Error ? err.message : "读取 Provider 失败")
+      }
     } finally {
-      setProvidersLoading(false)
+      if (abortRef.current === ctrl) setProvidersLoading(false)
     }
-  }, [])
+  }, [authRequired, nextController])
 
-  const loadConnections = useCallback(async (showLoading = false) => {
-    if (showLoading) setConnectionsLoading(true)
-    try {
-      setConnections(await debugApi.getM2mConnections())
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "读取连接列表失败")
-    } finally {
-      if (showLoading) setConnectionsLoading(false)
-    }
-  }, [])
+  const loadConnections = useCallback(
+    async (showLoading = false) => {
+      if (authRequired) return
+      if (!showLoading && connInFlightRef.current) return
+      const ctrl = showLoading ? nextController() : new AbortController()
+      if (!showLoading) abortRef.current = ctrl
+      connInFlightRef.current = true
+      if (showLoading) setConnectionsLoading(true)
+      try {
+        setConnections(await debugApi.getM2mConnections({ signal: ctrl.signal }))
+        setError(null)
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setError(err instanceof Error ? err.message : "读取连接列表失败")
+        }
+      } finally {
+        connInFlightRef.current = false
+        if (showLoading && abortRef.current === ctrl) setConnectionsLoading(false)
+      }
+    },
+    [authRequired, nextController],
+  )
 
   useEffect(() => {
+    if (authRequired) return
     if (activeTab === "proxies") void loadProxies()
     else if (activeTab === "providers") void loadProviders()
     else if (activeTab === "connections") void loadConnections(true)
-  }, [activeTab, loadProxies, loadProviders, loadConnections])
+    return () => {
+      abortRef.current?.abort()
+    }
+  }, [activeTab, authRequired, loadProxies, loadProviders, loadConnections])
 
   useEffect(() => {
-    if (activeTab !== "connections" || !polling) return
+    if (activeTab !== "connections" || !polling || authRequired) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void loadConnections(false)
@@ -129,8 +166,9 @@ export default function M2mProxiesPage() {
     return () => {
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisible)
+      abortRef.current?.abort()
     }
-  }, [activeTab, polling, loadConnections])
+  }, [activeTab, polling, authRequired, loadConnections])
 
   const handleRefresh = () => {
     if (activeTab === "proxies") void loadProxies()

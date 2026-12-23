@@ -201,8 +201,10 @@ fun ClipboardHistoryContent(
                                 ClipboardPreviewActivity.start(context, record.id)
                             },
                             onTogglePin = {
-                                scope.launch(Dispatchers.IO) {
-                                    dbHelper.updatePinned(record.id, !record.pinned)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        dbHelper.updatePinned(record.id, !record.pinned)
+                                    }
                                     loadRecords()
                                 }
                             },

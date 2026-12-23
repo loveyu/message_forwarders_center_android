@@ -24,6 +24,9 @@ internal class ForwardServiceConfigManager(
     private val appScheduler: ScheduledExecutorService
 ) {
     private val isApplyingConfig = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingLock = Any()
+    private var pendingConfig: AppConfig? = null
+    private var pendingReloadStored = false
     private var httpServer: HttpServer? = null
     private var legacyMode = false
     private lateinit var preferences: Preferences
@@ -65,6 +68,14 @@ internal class ForwardServiceConfigManager(
             return false
         }
         if (!isApplyingConfig.compareAndSet(false, true)) {
+            if (onComplete == null) {
+                synchronized(pendingLock) {
+                    pendingConfig = config
+                    pendingReloadStored = false
+                }
+                LogManager.logDebug("CONFIG", "Config application in progress, queued latest config for replay")
+                return true
+            }
             LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
             return false
         }
@@ -81,6 +92,7 @@ internal class ForwardServiceConfigManager(
                     ForwardService.isStarting = false
                     ForwardService.notifyStatsChanged()
                     onComplete?.invoke(error)
+                    replayPendingConfigIfAny()
                 }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
@@ -119,17 +131,12 @@ internal class ForwardServiceConfigManager(
             config.scripts,
             config.plugin.downloadProxy,
         )
-        // 异步同步 Syncthing 独立进程配置与条件启停，避免阻塞主配置应用链路
-        Thread({
-            runCatching {
-                info.loveyu.mfca.syncthing.SyncthingPluginManager.syncFromAppConfig(service.applicationContext, config)
-            }.onFailure { e ->
-                LogManager.logWarn("CONFIG", "同步 Syncthing 插件配置失败: ${e.message}")
-            }
-        }, "syncthing-config-sync").apply {
-            isDaemon = true
-            start()
-        }
+        // 经 Syncthing 单线程串行生命周期队列异步同步，消除与停服收口并发乱序竞态
+        info.loveyu.mfca.syncthing.SyncthingPluginManager.syncFromAppConfigAsync(
+            context = service.applicationContext,
+            appConfig = config,
+            shouldProceed = { !service.isDestroyedFlag && ForwardService.serviceInstance === service },
+        )
         val m2mSyncAction =
             M2mManager.initialize(
                 service,
@@ -141,6 +148,7 @@ internal class ForwardServiceConfigManager(
         when (m2mSyncAction) {
             M2mManager.ConfigSyncAction.STOP -> {
                 LogManager.logInfo("CONFIG", "New config removed all m2m candidates, stopping MfcaM2mService")
+                M2mManager.setEnabled(false)
                 runCatching { service.stopService(Intent(service, MfcaM2mService::class.java)) }
             }
             M2mManager.ConfigSyncAction.RESTART -> {
@@ -239,7 +247,10 @@ internal class ForwardServiceConfigManager(
     fun startWithStoredConfig(): Boolean {
         if (service.isDestroyedFlag) return false
         if (!isApplyingConfig.compareAndSet(false, true)) {
-            LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate")
+            synchronized(pendingLock) {
+                if (pendingConfig == null) pendingReloadStored = true
+            }
+            LogManager.logDebug("CONFIG", "Config application in progress, queued stored config reload")
             return true
         }
         ForwardService.isStarting = true
@@ -262,6 +273,7 @@ internal class ForwardServiceConfigManager(
                     isApplyingConfig.set(false)
                     ForwardService.isStarting = false
                     ForwardService.notifyStatsChanged()
+                    replayPendingConfigIfAny()
                 }
             }
             return true
@@ -271,6 +283,22 @@ internal class ForwardServiceConfigManager(
             ForwardService.notifyStatsChanged()
             LogManager.logWarn("CONFIG", "Scheduler already shut down, aborting stored config load")
             return false
+        }
+    }
+
+    private fun replayPendingConfigIfAny() {
+        if (service.isDestroyedFlag) return
+        val nextCfg: AppConfig?
+        val reloadStored: Boolean
+        synchronized(pendingLock) {
+            nextCfg = pendingConfig
+            reloadStored = pendingReloadStored
+            pendingConfig = null
+            pendingReloadStored = false
+        }
+        when {
+            nextCfg != null -> applyConfigInternalAsync(nextCfg, onComplete = null)
+            reloadStored -> startWithStoredConfig()
         }
     }
 

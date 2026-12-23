@@ -5,8 +5,10 @@ import android.util.Base64
 import info.loveyu.mfca.config.models.ClipboardRelayConfig
 import info.loveyu.mfca.config.models.ClipboardRelayEndpointConfig
 import info.loveyu.mfca.input.InputManager
-import info.loveyu.mfca.util.network.NetworkChecker
+import info.loveyu.mfca.tools.NetProxyResolver
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
+import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -102,7 +104,7 @@ class ClipboardRelayEnricher(private val context: Context?) : Enricher {
         json.put("relayType", v2Type)
         LogManager.logInfo(
             "ENRICH",
-            "clipboardRelay uploaded ${rawBytes.size}B (${endpoint.encoding}) -> ${endpoint.url}/client/$clientName/$msgId ($v2Type)",
+            "clipboardRelay uploaded ${rawBytes.size}B (${endpoint.encoding}) -> ${SensitiveRedactor.redactUrl(endpoint.url)}/client/$clientName/$msgId ($v2Type)",
         )
         return json
     }
@@ -129,19 +131,30 @@ class ClipboardRelayEnricher(private val context: Context?) : Enricher {
         if (endpoint.token.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer ${endpoint.token}")
         }
+        val redactedUrl = SensitiveRedactor.redactUrl(url)
         return try {
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string()?.take(200).orEmpty()
-                    LogManager.logWarn("ENRICH", "clipboardRelay PUT failed: HTTP ${resp.code} $url $errBody")
+                    val errBody =
+                        resp.body?.byteStream()?.use { stream ->
+                            NetProxyResolver.readCappedBytes(stream, 4 * 1024).first.toString(Charsets.UTF_8).take(200)
+                        }.orEmpty()
+                    LogManager.logWarn("ENRICH", "clipboardRelay PUT failed: HTTP ${resp.code} $redactedUrl $errBody")
                     false
                 } else {
                     true
                 }
             }
         } catch (e: Exception) {
-            LogManager.logWarn("ENRICH", "clipboardRelay PUT error: $url ${e.message}")
+            LogManager.logWarn("ENRICH", "clipboardRelay PUT error: $redactedUrl ${e.message}")
             false
+        }
+    }
+
+    fun shutdown() {
+        runCatching {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
         }
     }
 

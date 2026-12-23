@@ -31,7 +31,7 @@ class BroadcastOutput(
     override val queueRef get() = config.queue
 
     companion object {
-        private val broadcastReceivers = mutableMapOf<String, (Intent) -> Unit>()
+        private val broadcastReceivers = java.util.concurrent.ConcurrentHashMap<String, (Intent) -> Unit>()
 
         fun registerBroadcastReceiver(channel: String, callback: (Intent) -> Unit) {
             broadcastReceivers[channel] = callback

@@ -164,23 +164,23 @@ internal class DebugApiBackupHandlers(
     fun handleImport(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         val rawLength = session.headers["content-length"]?.trim()
         val transferEncoding = session.headers["transfer-encoding"]?.trim()
-        if (rawLength == null && transferEncoding?.contains("chunked", ignoreCase = true) == true) {
+        if (transferEncoding?.contains("chunked", ignoreCase = true) == true) {
             return errorResponse(
                 NanoHTTPD.Response.Status.LENGTH_REQUIRED,
                 "暂不支持 chunked 编码，请提供 Content-Length",
-            )
+            ).apply { addHeader("Connection", "close") }
         }
         val contentLength =
             rawLength?.toLongOrNull()?.takeIf { it > 0L }
                 ?: return errorResponse(
                     NanoHTTPD.Response.Status.BAD_REQUEST,
                     "无效或空的 Content-Length",
-                )
+                ).apply { addHeader("Connection", "close") }
         if (contentLength > MAX_IMPORT_BYTES) {
             return errorResponse(
                 NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE,
                 "备份文件超过上限 (${MAX_IMPORT_BYTES / (1024 * 1024)} MB)",
-            )
+            ).apply { addHeader("Connection", "close") }
         }
 
         val tempZip = File(context.cacheDir, "debug_import_${System.nanoTime()}.zip")

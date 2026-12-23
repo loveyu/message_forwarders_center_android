@@ -73,7 +73,15 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <Tag
-              color={r.name === "m2m" ? "geekblue" : r.name === "cli" ? "cyan" : "volcano"}
+              color={
+                r.name === "m2m"
+                  ? "geekblue"
+                  : r.name === "cli"
+                    ? "cyan"
+                    : r.name === "syncthing"
+                      ? "purple"
+                      : "volcano"
+              }
               className="!m-0 shrink-0"
             >
               {r.name.toUpperCase()}
@@ -108,7 +116,7 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
             {r.activeCandidate && (
               <Tooltip title={r.activeCandidate}>
                 <Typography.Text className="truncate text-xs">
-                  当前候选：{r.activeCandidate}
+                  {r.name === "syncthing" ? "Device ID" : "当前候选"}：{r.activeCandidate}
                 </Typography.Text>
               </Tooltip>
             )}
@@ -225,7 +233,9 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                     {r.activeCandidate && (
                       <span>
-                        <span className="opacity-60">当前候选：</span>
+                        <span className="opacity-60">
+                          {r.name === "syncthing" ? "Device ID：" : "当前候选："}
+                        </span>
                         <Typography.Text strong className="text-xs">
                           {r.activeCandidate}
                         </Typography.Text>

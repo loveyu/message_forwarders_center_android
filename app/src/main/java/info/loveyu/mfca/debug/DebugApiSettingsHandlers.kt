@@ -338,7 +338,7 @@ internal class DebugApiSettingsHandlers(
             return ApiResult.ok(
                 JSONObject().apply {
                     put("downloaded", true)
-                    put("url", url)
+                    put("url", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url))
                     put("insecure", insecure)
                     put("length", downloadedYaml.length)
                     put("persisted", persist)
@@ -358,7 +358,7 @@ internal class DebugApiSettingsHandlers(
         if (applyResult.body.optBoolean("ok", false)) {
             applyResult.body.optJSONObject("data")?.apply {
                 put("downloaded", true)
-                put("url", url)
+                put("url", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(url))
                 put("insecure", insecure)
                 if (backupFileName != null) put("backupFile", backupFileName)
             }
@@ -387,7 +387,7 @@ internal class DebugApiSettingsHandlers(
             put("forwardingEnabled", ForwardService.isForwardingEnabled)
             put("wakeLockEnabled", ForwardService.isWakeLockEnabled)
             put("wifiLockEnabled", ForwardService.isWifiLockEnabled)
-            put("configUrl", preferences.configFilePath)
+            put("configUrl", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(preferences.configFilePath))
             put("backupCount", backupsCount)
             put(
                 "iconCache",

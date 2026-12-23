@@ -337,6 +337,8 @@ class ForwardService : Service() {
         }
         tickController.stop()
         appScheduler.shutdownNow()
+        // 主线程同步释放当前实例持有的 WakeLock/WifiLock，防止自重启后新代次跳过 stopAllAsync 造成锁泄漏
+        releaseLocks()
         markStoppedState()
         val finalStopGen = lifecycleGeneration.get()
         stopAllAsync(expectedGen = maxOf(stopGen, finalStopGen))
@@ -424,6 +426,7 @@ class ForwardService : Service() {
             if (!preserveM2mRuntime) {
                 M2mManager.clear()
                 info.loveyu.mfca.syncthing.SyncthingPluginManager.stopOnHostServiceShutdown(applicationContext)
+                info.loveyu.mfca.shell.CliPluginManager.stopOnHostServiceShutdown(applicationContext)
             }
             releaseLocks()
             tickController.cancelEarlyTick()

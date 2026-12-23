@@ -330,7 +330,7 @@ internal fun buildDetailJson(
     events: List<TraceTimelineEvent>,
 ): String {
     val hdrObj = JSONObject()
-    inputHeaders.forEach { (k, v) -> hdrObj.put(k, v) }
+    info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(inputHeaders).forEach { (k, v) -> hdrObj.put(k, v) }
 
     val fullJson =
         JSONObject()

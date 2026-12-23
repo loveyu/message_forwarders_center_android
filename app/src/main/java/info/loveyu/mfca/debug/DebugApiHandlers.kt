@@ -63,7 +63,7 @@ internal class DebugApiHandlers(private val context: Context) {
                         put("inputCount", ForwardService.inputCount)
                         put("outputCount", ForwardService.outputCount)
                         put("hasConfig", ForwardService.currentConfig != null)
-                        put("configUrl", ForwardService.currentConfigUrl)
+                        put("configUrl", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(ForwardService.currentConfigUrl))
                     },
                 )
                 put(

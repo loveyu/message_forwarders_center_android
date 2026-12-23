@@ -128,14 +128,21 @@ internal class MfcaM2mRetryHandler(
             }
 
             if (shouldAttemptCoreRollback(message) && M2mCoreManager.hasBackupCore(service)) {
-                val rolledBack = M2mManager.rollbackCorePlugin(service).isSuccess
-                if (rolledBack) {
-                    val notice = "候选 $candidateName 连续启动失败，已自动回滚上一版本核心并重试"
-                    LogManager.logWarn("VPN", "$notice (cause=$message)")
-                    M2mManager.clearRunningCandidate(M2mRuntimeStatus.error, notice)
-                    MfcaM2mNotificationHelper.updateNotification(service)
-                    scheduleImmediateRecovery("core rollback for $candidateName")
-                    return
+                if (info.loveyu.mfca.plugin.M2mPluginCore.everLoadedInProcess) {
+                    LogManager.logWarn(
+                        "VPN",
+                        "候选 $candidateName 核心启动失败：当前主进程已 dlopen 新版 .so，跳过原地自动回滚（保留 .bak 备份，请在 UI 回滚并重启应用生效）",
+                    )
+                } else {
+                    val rolledBack = M2mManager.rollbackCorePlugin(service).isSuccess
+                    if (rolledBack) {
+                        val notice = "候选 $candidateName 连续启动失败，已自动回滚上一版本核心并重试"
+                        LogManager.logWarn("VPN", "$notice (cause=$message)")
+                        M2mManager.clearRunningCandidate(M2mRuntimeStatus.error, notice)
+                        MfcaM2mNotificationHelper.updateNotification(service)
+                        scheduleImmediateRecovery("core rollback for $candidateName")
+                        return
+                    }
                 }
             }
 

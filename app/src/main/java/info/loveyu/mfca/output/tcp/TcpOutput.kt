@@ -38,6 +38,10 @@ class TcpOutput(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    override fun shutdown() {
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
     private val tcpLink: info.loveyu.mfca.link.TcpLink?
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.TcpLink
 

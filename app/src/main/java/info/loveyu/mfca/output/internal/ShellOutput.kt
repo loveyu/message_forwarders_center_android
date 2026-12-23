@@ -12,7 +12,10 @@ import info.loveyu.mfca.shell.ShellExecRequest
 import info.loveyu.mfca.shell.ShellRuntimeType
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Shell 命令内部输出目标：支持调用本地 `/system/bin/sh` 或外部 Termux / 专用包。
@@ -33,8 +36,15 @@ internal class ShellOutput(
 
     companion object {
         private const val TAG = "SHELL_OUTPUT"
+        private const val MAX_QUEUED_TASKS = 64
         private val workerPool =
-            Executors.newFixedThreadPool(4) { r ->
+            ThreadPoolExecutor(
+                4,
+                4,
+                0L,
+                TimeUnit.MILLISECONDS,
+                ArrayBlockingQueue(MAX_QUEUED_TASKS),
+            ) { r ->
                 Thread(r, "fg-shell-output").apply { isDaemon = true }
             }
 
@@ -148,20 +158,25 @@ internal class ShellOutput(
                 background = spec.background,
             )
 
-        workerPool.execute {
-            val result = ShellCommandExecutor.execute(context, request)
-            if (result.ok) {
-                LogManager.logDebug(
-                    TAG,
-                    "[$name] (${spec.runtime}) exit=0 duration=${result.durationMs}ms stdoutLen=${result.stdout.length}",
-                )
-            } else {
-                LogManager.logWarn(
-                    TAG,
-                    "[$name] (${spec.runtime}) 失败 exit=${result.exitCode} timedOut=${result.timedOut} err=${result.error ?: result.stderr.take(200)}",
-                )
+        try {
+            workerPool.execute {
+                val result = ShellCommandExecutor.execute(context, request)
+                if (result.ok) {
+                    LogManager.logDebug(
+                        TAG,
+                        "[$name] (${spec.runtime}) exit=0 duration=${result.durationMs}ms stdoutLen=${result.stdout.length}",
+                    )
+                } else {
+                    LogManager.logWarn(
+                        TAG,
+                        "[$name] (${spec.runtime}) 失败 exit=${result.exitCode} timedOut=${result.timedOut} err=${result.error ?: result.stderr.take(200)}",
+                    )
+                }
+                callback?.invoke(result.ok)
             }
-            callback?.invoke(result.ok)
+        } catch (_: RejectedExecutionException) {
+            LogManager.logWarn(TAG, "[$name] 执行队列已满（>$MAX_QUEUED_TASKS），拒绝本次 Shell 输出以防内存堆积")
+            callback?.invoke(false)
         }
     }
 }

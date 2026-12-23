@@ -1,6 +1,8 @@
 package info.loveyu.mfca.util.http
 
+import info.loveyu.mfca.tools.NetProxyResolver
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -45,6 +47,7 @@ object HttpDownloader {
         val writeTimeoutMs: Long = 15_000L,
         val callTimeoutMs: Long = 0L,
         val proxy: Proxy? = null,
+        val proxyAddress: String? = null,
         val sslRetryCount: Int = 0,
         val sslRetryDelayMs: Long = 1_000L,
         val followRedirects: Boolean = true,
@@ -175,7 +178,10 @@ object HttpDownloader {
             try {
                 URI(withScheme)
             } catch (e: Exception) {
-                throw IllegalArgumentException("Invalid proxy address: ${e.message}", e)
+                throw IllegalArgumentException(
+                    "Invalid proxy address: ${SensitiveRedactor.redactUrl(e.message ?: "malformed URI")}",
+                    e,
+                )
             }
         val scheme = (uri.scheme ?: "http").lowercase()
         val type =
@@ -400,7 +406,19 @@ object HttpDownloader {
             }
             followRedirects(config.followRedirects)
             followSslRedirects(config.followRedirects)
-            config.proxy?.let { proxy(it) }
+            val rawProxyAddr = config.proxyAddress?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawProxyAddr != null) {
+                val resolved =
+                    NetProxyResolver.parseCustomProxyUrl(rawProxyAddr).getOrElse { e ->
+                        throw IllegalArgumentException(
+                            "Invalid proxy address: ${SensitiveRedactor.redactUrl(e.message ?: "malformed URI")}",
+                            e,
+                        )
+                    }
+                NetProxyResolver.applyProxyToBuilder(this, resolved, config.connectTimeoutMs)
+            } else {
+                config.proxy?.let { proxy(it) }
+            }
         }.build()
     }
 

@@ -217,11 +217,11 @@ internal class DebugApiFileHandlers(
 
         val rawLength = session.headers["content-length"]?.trim()
         val transferEncoding = session.headers["transfer-encoding"]?.trim()
-        if (rawLength == null && transferEncoding?.contains("chunked", ignoreCase = true) == true) {
+        if (transferEncoding?.contains("chunked", ignoreCase = true) == true) {
             return errorResponse(
                 NanoHTTPD.Response.Status.LENGTH_REQUIRED,
                 "暂不支持 chunked 编码，请提供 Content-Length",
-            )
+            ).apply { addHeader("Connection", "close") }
         }
         val contentLength =
             if (rawLength == null) {
@@ -231,13 +231,13 @@ internal class DebugApiFileHandlers(
                     ?: return errorResponse(
                         NanoHTTPD.Response.Status.BAD_REQUEST,
                         "无效的 Content-Length: $rawLength",
-                    )
+                    ).apply { addHeader("Connection", "close") }
             }
         if (contentLength > MAX_UPLOAD_BYTES) {
             return errorResponse(
                 NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE,
                 "文件大小超过上限 (${MAX_UPLOAD_BYTES / (1024 * 1024)} MB)",
-            )
+            ).apply { addHeader("Connection", "close") }
         }
 
         val parent = target.parentFile

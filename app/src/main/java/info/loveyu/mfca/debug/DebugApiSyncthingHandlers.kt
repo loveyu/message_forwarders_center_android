@@ -237,8 +237,13 @@ internal class DebugApiSyncthingHandlers(
                         readBoundedBody(session)
                     } catch (e: ChunkedNotSupportedException) {
                         return NanoHTTPD.newFixedLengthResponse(Status.LENGTH_REQUIRED, "text/plain; charset=utf-8", e.message ?: "length required")
+                            .apply { addHeader("Connection", "close") }
                     } catch (e: PayloadLimitExceededException) {
                         return NanoHTTPD.newFixedLengthResponse(Status.PAYLOAD_TOO_LARGE, "text/plain; charset=utf-8", e.message ?: "payload too large")
+                            .apply { addHeader("Connection", "close") }
+                    } catch (e: IllegalArgumentException) {
+                        return NanoHTTPD.newFixedLengthResponse(Status.BAD_REQUEST, "text/plain; charset=utf-8", e.message ?: "bad request")
+                            .apply { addHeader("Connection", "close") }
                     }
                 val contentType = session.headers["content-type"]?.toMediaTypeOrNull()
                 bytes.toRequestBody(contentType)
@@ -283,13 +288,20 @@ internal class DebugApiSyncthingHandlers(
             throw ChunkedNotSupportedException()
         }
         val rawLen = session.headers["content-length"]?.trim()
-        val len = rawLen?.toIntOrNull() ?: 0
-        if (len <= 0) return ByteArray(0)
-        if (len > MAX_PROXY_BODY_BYTES) {
+        val lenLong =
+            if (rawLen.isNullOrEmpty()) {
+                0L
+            } else {
+                rawLen.toLongOrNull()?.takeIf { it >= 0L }
+                    ?: throw IllegalArgumentException("无效的 Content-Length: $rawLen")
+            }
+        if (lenLong == 0L) return ByteArray(0)
+        if (lenLong > MAX_PROXY_BODY_BYTES.toLong()) {
             throw PayloadLimitExceededException("代理请求体超过 16MB 限制")
         }
+        val len = lenLong.toInt()
         val input = session.inputStream
-        val out = ByteArrayOutputStream(len)
+        val out = ByteArrayOutputStream(len.coerceAtMost(65_536))
         val buf = ByteArray(8192)
         var remaining = len
         while (remaining > 0) {

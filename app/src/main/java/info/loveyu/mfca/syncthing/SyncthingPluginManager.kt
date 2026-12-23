@@ -22,6 +22,10 @@ internal object SyncthingPluginManager {
     internal const val ACTION_SYNC_DEBOUNCE_MS = 1_500L
 
     private val lock = Any()
+    private val lifecycleExecutor =
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "syncthing-lifecycle").apply { isDaemon = true }
+        }
     private val policy =
         SyncthingPolicyCoordinator(
             lock = lock,
@@ -88,6 +92,21 @@ internal object SyncthingPluginManager {
             policy.proxyChangeDebouncer.reset()
             policy.cancelDebouncedSyncLocked()
             evaluateAndSyncLocked(appCtx, autoDownloadIfConfigured = true, immediateProxyChange = true)
+        }
+    }
+
+    /** 经单线程生命周期队列异步同步主配置，确保与停服收口严格保序、不拉起孤儿进程。 */
+    fun syncFromAppConfigAsync(
+        context: Context,
+        appConfig: AppConfig?,
+        shouldProceed: () -> Boolean = { true },
+    ) {
+        val appCtx = context.applicationContext
+        lifecycleExecutor.execute {
+            if (!shouldProceed()) return@execute
+            runCatching { syncFromAppConfig(appCtx, appConfig) }.onFailure { e ->
+                LogManager.logWarn(TAG, "同步 Syncthing 插件配置失败: ${e.message}")
+            }
         }
     }
 
@@ -205,10 +224,10 @@ internal object SyncthingPluginManager {
         }
     }
 
-    /** ForwardService 主动停服时异步联动停止 `:syncthing` 并解除绑定，防止孤儿进程和 MulticastLock 残留。 */
+    /** ForwardService 主动停服时经串行生命周期队列联动停止 `:syncthing` 并解绑，防止孤儿进程与竞态。 */
     fun stopOnHostServiceShutdown(context: Context) {
         val appCtx = context.applicationContext
-        Thread({
+        lifecycleExecutor.execute {
             synchronized(lock) {
                 policy.resetAllLocked()
                 if (isActuallyRunning(appCtx)) {
@@ -217,9 +236,6 @@ internal object SyncthingPluginManager {
                     SyncthingProcessController.unbind(appCtx)
                 }
             }
-        }, "syncthing-host-stop").apply {
-            isDaemon = true
-            start()
         }
     }
 
@@ -344,6 +360,9 @@ internal object SyncthingPluginManager {
                 if (decision.justEntered) {
                     val reason = condResult.reason ?: "条件不满足"
                     LogManager.logInfo(TAG, "Syncthing 条件暂不满足（$reason），将在 ${CONDITION_STOP_DELAY_MS / 1000}s 后停止并退出进程")
+                    policy.scheduleDebouncedSyncLocked(CONDITION_STOP_DELAY_MS + 200L) {
+                        evaluateAndSyncLocked(context, autoDownloadIfConfigured = false, immediateProxyChange = false)
+                    }
                 }
                 return
             }

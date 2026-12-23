@@ -15,6 +15,7 @@ class M2mPluginCore : PluginCore {
     override fun load(soPath: String) {
         System.load(soPath)
         loaded = true
+        everLoadedInProcess = true
     }
 
     override fun isLoaded(): Boolean = loaded
@@ -73,6 +74,11 @@ class M2mPluginCore : PluginCore {
     companion object {
         @Volatile
         var socketProtector: SocketProtector? = null
+
+        /** 标识当前主进程是否已执行过 `System.load(libm2m_plugin.so)`（已 dlopen 后原地替换磁盘文件需重启进程才生效）。 */
+        @Volatile
+        var everLoadedInProcess: Boolean = false
+            private set
 
         @JvmStatic
         fun notifyMarkSocket(fd: Int) {

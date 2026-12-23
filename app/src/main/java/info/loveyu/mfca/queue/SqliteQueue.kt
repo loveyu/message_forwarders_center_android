@@ -30,24 +30,29 @@ class SqliteQueue(
 
     override val type: QueueType = QueueType.sqlite
 
-    private val dbHelper: QueueDbHelper
+    private val dbHelper: SqliteQueueDbHelper
     private val counter = AtomicInteger(0)
     private val isProcessing = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
+    private val dbClosed = AtomicBoolean(false)
+    private val dbLifecycleLock = Any()
     private var consumer: QueueConsumer? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var lastProcessTime = 0L
 
     companion object {
-        private const val LEASE_DURATION_MS = 60_000L
+        // 须大于 OutputManager 队列消费者 90s 超时，防止慢消费期间租约提前过期被重复认领
+        private const val LEASE_DURATION_MS = 120_000L
         private const val MAX_QUEUE_ITEMS = 50_000
+        // 低于 Android 2MB CursorWindow 硬上限，防止大 BLOB 毒丸卡死队头查询
+        private const val MAX_ITEM_DATA_BYTES = 1_500_000
     }
 
     init {
         val dbPath = StoragePathResolver.resolvePath(context, config.path)
         val dbFile = File(dbPath)
         dbFile.parentFile?.mkdirs()
-        dbHelper = QueueDbHelper(context.applicationContext, dbFile.absolutePath)
+        dbHelper = SqliteQueueDbHelper(context.applicationContext, dbFile.absolutePath)
         // 启动时回收上次进程异常退出残留的 in-flight 租约
         recoverStaleLeases()
         initializeCounter()
@@ -80,26 +85,32 @@ class SqliteQueue(
             LogManager.logWarn("QUEUE", "SQLite queue $name reached max capacity ($MAX_QUEUE_ITEMS), rejecting item")
             return false
         }
-        val db = dbHelper.writableDatabase
-        val values =
-            ContentValues().apply {
-                put("data", item.data)
-                put("priority", item.priority)
-                put("enqueued_at", item.enqueuedAt)
-                put("retry_count", item.retryCount)
-                put("next_attempt_at", item.nextAttemptAt)
-                put("inflight_until", 0L)
-                put("metadata", serializeMetadata(item.metadata))
-                put("headers", serializeHeaders(item.headers))
-                put("tag", item.tag)
-            }
-
-        val id = db.insert("queue_items", null, values)
-        if (id != -1L) {
-            counter.incrementAndGet()
-            return true
+        if (item.data.size > MAX_ITEM_DATA_BYTES) {
+            LogManager.logWarn("QUEUE", "SQLite queue $name rejected oversized item (${item.data.size}B > ${MAX_ITEM_DATA_BYTES}B)")
+            return false
         }
-        return false
+        synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return false
+            val db = dbHelper.writableDatabase
+            val values =
+                ContentValues().apply {
+                    put("data", item.data)
+                    put("priority", item.priority)
+                    put("enqueued_at", item.enqueuedAt)
+                    put("retry_count", item.retryCount)
+                    put("next_attempt_at", item.nextAttemptAt)
+                    put("inflight_until", 0L)
+                    put("metadata", SqliteQueueCodec.serializeMetadata(item.metadata))
+                    put("headers", SqliteQueueCodec.serializeHeaders(item.headers))
+                    put("tag", item.tag)
+                }
+            val id = db.insert("queue_items", null, values)
+            if (id != -1L) {
+                counter.incrementAndGet()
+                return true
+            }
+            return false
+        }
     }
 
     override fun dequeue(): QueueItem? {
@@ -139,56 +150,78 @@ class SqliteQueue(
         }
     }
 
-    /** 事务内原子认领一条到期且未被占用的消息，并授予租约，防止崩溃丢消息与并发重复投递。 */
-    private fun claimReady(now: Long): QueueItem? {
-        val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
-            val item =
-                db.query(
-                    "queue_items",
-                    null,
-                    "next_attempt_at <= ? AND inflight_until <= ?",
-                    arrayOf(now.toString(), now.toString()),
-                    null,
-                    null,
-                    "priority DESC, next_attempt_at ASC, enqueued_at ASC",
-                    "1",
-                ).use { cursor ->
-                    if (cursor.moveToFirst()) cursorToItem(cursor) else null
-                } ?: run {
-                    db.setTransactionSuccessful()
-                    return null
-                }
-            val leaseUntil = now + LEASE_DURATION_MS
-            val cv = ContentValues().apply { put("inflight_until", leaseUntil) }
-            val updated =
-                db.update(
-                    "queue_items",
-                    cv,
-                    "id = ? AND inflight_until <= ?",
-                    arrayOf(item.id.toString(), now.toString()),
-                )
-            db.setTransactionSuccessful()
-            return if (updated > 0) item else null
-        } finally {
-            db.endTransaction()
+    /** 事务内原子认领一条到期且未被占用的消息，并授予租约；遇超限 BLOB 毒丸自动摘除防队列卡死。 */
+    private fun claimReady(): QueueItem? {
+        synchronized(dbLifecycleLock) {
+            if (stopped.get() || dbClosed.get()) return null
+            val now = System.currentTimeMillis()
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                val item =
+                    try {
+                        db.query(
+                            "queue_items",
+                            null,
+                            "next_attempt_at <= ? AND inflight_until <= ?",
+                            arrayOf(now.toString(), now.toString()),
+                            null,
+                            null,
+                            "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+                            "1",
+                        ).use { cursor -> if (cursor.moveToFirst()) cursorToItem(cursor) else null }
+                    } catch (e: android.database.sqlite.SQLiteBlobTooBigException) {
+                        evictOversizedHeadItem(db, now)
+                        db.setTransactionSuccessful()
+                        return null
+                    } ?: run {
+                        db.setTransactionSuccessful()
+                        return null
+                    }
+                val cv = ContentValues().apply { put("inflight_until", now + LEASE_DURATION_MS) }
+                val updated = db.update("queue_items", cv, "id = ? AND inflight_until <= ?", arrayOf(item.id.toString(), now.toString()))
+                db.setTransactionSuccessful()
+                return if (updated > 0) item else null
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    private fun evictOversizedHeadItem(db: SQLiteDatabase, now: Long) {
+        val badId =
+            db.query(
+                "queue_items",
+                arrayOf("id"),
+                "next_attempt_at <= ? AND inflight_until <= ?",
+                arrayOf(now.toString(), now.toString()),
+                null,
+                null,
+                "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+                "1",
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        if (badId != null) {
+            val deleted = db.delete("queue_items", "id = ?", arrayOf(badId.toString()))
+            if (deleted > 0) counter.updateAndGet { (it - 1).coerceAtLeast(0) }
+            LogManager.logError("QUEUE", "SQLite queue $name evicted oversized poison item id=$badId (>2MB CursorWindow)")
         }
     }
 
     private fun ackItem(itemId: Long) {
-        if (stopped.get()) return
-        val deleted = dbHelper.writableDatabase.delete("queue_items", "id = ?", arrayOf(itemId.toString()))
-        if (deleted > 0) {
-            counter.updateAndGet { (it - 1).coerceAtLeast(0) }
+        synchronized(dbLifecycleLock) {
+            if (dbClosed.get()) return
+            val deleted = dbHelper.writableDatabase.delete("queue_items", "id = ?", arrayOf(itemId.toString()))
+            if (deleted > 0) counter.updateAndGet { (it - 1).coerceAtLeast(0) }
         }
     }
 
     private fun releaseLease(itemId: Long) {
         runCatching {
-            if (stopped.get()) return
-            val cv = ContentValues().apply { put("inflight_until", 0L) }
-            dbHelper.writableDatabase.update("queue_items", cv, "id = ?", arrayOf(itemId.toString()))
+            synchronized(dbLifecycleLock) {
+                if (dbClosed.get()) return
+                val cv = ContentValues().apply { put("inflight_until", 0L) }
+                dbHelper.writableDatabase.update("queue_items", cv, "id = ?", arrayOf(itemId.toString()))
+            }
         }
     }
 
@@ -239,14 +272,20 @@ class SqliteQueue(
     override fun stop() {
         if (!stopped.compareAndSet(false, true)) return
         scope.cancel()
-        runCatching { dbHelper.close() }
+        if (!isProcessing.get()) {
+            closeDbSafely()
+        }
         LogManager.logDebug("QUEUE", "SQLite queue $name stopped")
     }
 
-    /**
-     * 由统一 Ticker 调用。
-     * 当到达 queue 的最小处理间隔时，异步执行一轮到期任务批处理。
-     */
+    private fun closeDbSafely() {
+        synchronized(dbLifecycleLock) {
+            if (dbClosed.compareAndSet(false, true)) {
+                runCatching { dbHelper.close() }
+            }
+        }
+    }
+
     fun onTick() {
         if (stopped.get()) return
         val now = System.currentTimeMillis()
@@ -256,10 +295,11 @@ class SqliteQueue(
 
         scope.launch {
             try {
-                processBatch(now)
-                cleanupExpired()
+                processBatch()
+                if (!stopped.get()) cleanupExpired()
             } finally {
                 isProcessing.set(false)
+                if (stopped.get()) closeDbSafely()
             }
         }
     }
@@ -300,11 +340,11 @@ class SqliteQueue(
         }
     }
 
-    private suspend fun processBatch(now: Long) {
+    private suspend fun processBatch() {
         val batchLimit = config.batchSize.coerceAtLeast(1)
         repeat(batchLimit) {
             if (stopped.get()) return
-            val item = claimReady(now) ?: return
+            val item = claimReady() ?: return
 
             try {
                 val success = consumer?.invoke(item) ?: false
@@ -392,108 +432,5 @@ class SqliteQueue(
         }
     }
 
-    private fun cursorToItem(cursor: android.database.Cursor): QueueItem {
-        val headersIdx = cursor.getColumnIndex("headers")
-        return QueueItem(
-            id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
-            data = cursor.getBlob(cursor.getColumnIndexOrThrow("data")),
-            priority = cursor.getInt(cursor.getColumnIndexOrThrow("priority")),
-            enqueuedAt = cursor.getLong(cursor.getColumnIndexOrThrow("enqueued_at")),
-            retryCount = cursor.getInt(cursor.getColumnIndexOrThrow("retry_count")),
-            nextAttemptAt = cursor.getLong(cursor.getColumnIndexOrThrow("next_attempt_at")),
-            metadata = deserializeMetadata(cursor.getString(cursor.getColumnIndexOrThrow("metadata"))),
-            headers = if (headersIdx >= 0) deserializeHeaders(cursor.getString(headersIdx)) else emptyMap(),
-            tag = cursor.getString(cursor.getColumnIndexOrThrow("tag")) ?: "",
-        )
-    }
-
-    private fun serializeMetadata(metadata: Map<String, String>): String {
-        return metadata.entries.joinToString(";") { "${it.key}=${it.value}" }
-    }
-
-    private fun deserializeMetadata(data: String?): Map<String, String> {
-        if (data.isNullOrEmpty()) return emptyMap()
-        return data.split(";").mapNotNull { entry ->
-            val parts = entry.split("=", limit = 2)
-            if (parts.size == 2) parts[0] to parts[1] else null
-        }.toMap()
-    }
-
-    private fun serializeHeaders(headers: Map<String, String>): String {
-        return try {
-            val obj = org.json.JSONObject()
-            headers.forEach { (k, v) -> obj.put(k, v) }
-            obj.toString()
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
-    private fun deserializeHeaders(data: String?): Map<String, String> {
-        if (data.isNullOrEmpty()) return emptyMap()
-        return try {
-            val obj = org.json.JSONObject(data)
-            buildMap { obj.keys().forEach { key -> put(key, obj.getString(key)) } }
-        } catch (_: Exception) {
-            emptyMap()
-        }
-    }
-
-    private inner class QueueDbHelper(
-        context: Context,
-        dbPath: String,
-    ) : SQLiteOpenHelper(context, dbPath, null, 5) {
-
-        override fun onConfigure(db: SQLiteDatabase) {
-            super.onConfigure(db)
-            db.enableWriteAheadLogging()
-        }
-
-        override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL(
-                """
-                CREATE TABLE IF NOT EXISTS queue_items (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    data BLOB NOT NULL,
-                    priority INTEGER DEFAULT 0,
-                    enqueued_at INTEGER NOT NULL,
-                    retry_count INTEGER DEFAULT 0,
-                    next_attempt_at INTEGER NOT NULL,
-                    inflight_until INTEGER NOT NULL DEFAULT 0,
-                    metadata TEXT,
-                    headers TEXT NOT NULL DEFAULT '{}',
-                    tag TEXT NOT NULL DEFAULT ''
-                )
-                """.trimIndent(),
-            )
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_queue_priority ON queue_items(priority)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_queue_enqueued ON queue_items(enqueued_at)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_queue_next_attempt ON queue_items(next_attempt_at)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_queue_tag ON queue_items(tag)")
-            db.execSQL(
-                "CREATE INDEX IF NOT EXISTS idx_queue_ready ON queue_items(next_attempt_at, inflight_until, priority DESC, enqueued_at ASC)",
-            )
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            if (oldVersion < 2) {
-                db.execSQL("ALTER TABLE queue_items ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("UPDATE queue_items SET next_attempt_at = enqueued_at WHERE next_attempt_at = 0")
-                db.execSQL("CREATE INDEX IF NOT EXISTS idx_queue_next_attempt ON queue_items(next_attempt_at)")
-            }
-            if (oldVersion < 3) {
-                db.execSQL("ALTER TABLE queue_items ADD COLUMN tag TEXT NOT NULL DEFAULT ''")
-                db.execSQL("CREATE INDEX IF NOT EXISTS idx_queue_tag ON queue_items(tag)")
-            }
-            if (oldVersion < 4) {
-                db.execSQL("ALTER TABLE queue_items ADD COLUMN headers TEXT NOT NULL DEFAULT '{}'")
-            }
-            if (oldVersion < 5) {
-                db.execSQL("ALTER TABLE queue_items ADD COLUMN inflight_until INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(
-                    "CREATE INDEX IF NOT EXISTS idx_queue_ready ON queue_items(next_attempt_at, inflight_until, priority DESC, enqueued_at ASC)",
-                )
-            }
-        }
-    }
+    private fun cursorToItem(cursor: android.database.Cursor): QueueItem = SqliteQueueCodec.cursorToItem(cursor)
 }

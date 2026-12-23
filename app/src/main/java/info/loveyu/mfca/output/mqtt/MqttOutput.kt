@@ -42,6 +42,10 @@ class MqttOutput(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    override fun shutdown() {
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
     private val mqttLink: info.loveyu.mfca.link.MqttLink?
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.MqttLink
 

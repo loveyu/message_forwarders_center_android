@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Alert, Button, Empty, Space, Tabs, message } from "antd"
+import { Alert, App as AntdApp, Button, Empty, Space, Tabs, message } from "antd"
 import { PlusOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { TerminalEnvData, TerminalSessionInfo } from "@/core/api/terminalTypes"
@@ -9,6 +9,7 @@ import { XtermViewport, type XtermViewportHandle } from "./terminal/XtermViewpor
 
 /** Web 控制台交互式终端页（与手机原生 TerminalActivity 共享后端 PTY 会话池）。 */
 export default function TerminalPage() {
+  const { modal } = AntdApp.useApp()
   const [env, setEnv] = useState<TerminalEnvData | undefined>(undefined)
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>([])
   const [activeId, setActiveId] = useState<string>("")
@@ -136,7 +137,19 @@ export default function TerminalPage() {
             onChange={setActiveId}
             onEdit={(targetKey, action) => {
               if (action === "remove" && typeof targetKey === "string") {
-                void handleCloseSession(targetKey)
+                const target = sessions.find((s) => s.id === targetKey)
+                if (target?.alive) {
+                  modal.confirm({
+                    title: `确认关闭运行中的终端「${target.title}」？`,
+                    content: "关闭后将终止该共享 PTY 会话内的运行进程。",
+                    okText: "关闭会话",
+                    okButtonProps: { danger: true },
+                    cancelText: "取消",
+                    onOk: () => handleCloseSession(targetKey),
+                  })
+                } else {
+                  void handleCloseSession(targetKey)
+                }
               }
             }}
             className="mb-1 [&_.ant-tabs-nav]:!mb-1"

@@ -207,19 +207,17 @@ internal class ScriptRuntime private constructor(
                     require(url.startsWith("http://") || url.startsWith("https://")) {
                         "不支持的 contentUrl 协议: $redacted"
                     }
-                    val proxy = configuredDownloadProxy?.let { HttpDownloader.parseProxy(it) }
-                    val insecure = Preferences(appCtx).insecureConfigDownload
                     HttpDownloader.downloadString(
                         url,
                         HttpDownloader.Config(
                             connectTimeoutMs = 15_000L,
                             readTimeoutMs = 30_000L,
                             callTimeoutMs = 60_000L,
-                            proxy = proxy,
+                            proxyAddress = configuredDownloadProxy,
                             sslRetryCount = 2,
                             tag = "script_remote_${cfg.name}",
                             userAgent = "FlowGate-Android",
-                            insecure = insecure,
+                            insecure = cfg.insecure,
                             maxSizeBytes = MAX_REMOTE_SCRIPT_BYTES,
                             headers = cfg.contentHeaders,
                         ),

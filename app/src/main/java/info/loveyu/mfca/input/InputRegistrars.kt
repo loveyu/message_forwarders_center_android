@@ -93,6 +93,7 @@ internal fun registerUdp2RawInputs(
     ctx: Context?,
     configs: List<Udp2RawInputConfig>,
     pluginUrl: String?,
+    downloadProxy: String?,
     targetEntries: MutableList<InputManager.InputEntry>,
 ) {
     if (configs.isNotEmpty() && ctx == null) {
@@ -100,7 +101,7 @@ internal fun registerUdp2RawInputs(
         return
     }
     configs.forEach { udp2rawConfig ->
-        val input = Udp2RawInput(requireNotNull(ctx), udp2rawConfig, pluginUrl)
+        val input = Udp2RawInput(requireNotNull(ctx), udp2rawConfig, pluginUrl, downloadProxy)
         targetEntries.add(
             InputManager.InputEntry(
                 input = input,

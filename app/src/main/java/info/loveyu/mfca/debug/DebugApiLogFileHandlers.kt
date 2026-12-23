@@ -446,18 +446,15 @@ internal class DebugApiLogFileHandlers(
             runCatching { paths += file.canonicalPath }
         }
         if (M2mProcessManager.isRunning()) {
-            M2mProcessManager.getLastLogFiles()?.let { (out, err) ->
-                addFile(out)
-                addFile(err)
-            }
+            M2mProcessManager.getLastLogFiles()?.let { (out, err) -> addFile(out); addFile(err) }
         }
         if (M2mBridgeProcessManager.isRunning()) {
-            M2mBridgeProcessManager.getLastLogFiles()?.let { (out, err) ->
-                addFile(out)
-                addFile(err)
-            }
+            M2mBridgeProcessManager.getLastLogFiles()?.let { (out, err) -> addFile(out); addFile(err) }
         }
         Udp2RawInput.getActiveLogFiles().forEach { addFile(it) }
+        if (SyncthingPluginManager.getLightweightRuntimeState(context).first) {
+            addFile(SyncthingPaths.logFile(context))
+        }
         return paths
     }
 

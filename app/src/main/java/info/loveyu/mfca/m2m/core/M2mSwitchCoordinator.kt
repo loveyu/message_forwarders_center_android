@@ -210,7 +210,8 @@ internal class M2mSwitchCoordinator(
         val profileChanged =
             runningProfileName != null && prevProfiles[runningProfileName] != newProfiles[runningProfileName]
         val activeChanged =
-            rebuiltState.activeCandidateName != null && rebuiltState.activeCandidateName != runningName
+            rebuiltState.activeCandidateName != runningName &&
+                (rebuiltState.activeCandidateName != null || rebuiltState.hasActiveNetwork)
         return if (coreChanged || candidateChanged || profileChanged || activeChanged) {
             M2mManager.ConfigSyncAction.RESTART
         } else {
