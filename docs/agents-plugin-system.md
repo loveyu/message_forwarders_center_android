@@ -1,6 +1,11 @@
 # 插件系统
 
-Input/Output 各支持 10 个 Slot（0-9），通过 SO 插件（Go/Rust 编译）实现前置/后置拦截。
+项目包含两类原生 `.so` 插件：
+
+1. **核心/服务插件（`PluginCore` + `PluginManager`）**：如 `libm2m_plugin.so`（mihomo，主进程）、`libcli_plugin.so`（CLI 工具集，独立进程 `:cli` / `CliPluginService`），支持远程/本地安装、ELF 校验、`.bak` 回滚与 Android 14+ 只读加载。
+   - **进程隔离硬约束**：主进程已加载 `libm2m_plugin.so` 的 Go runtime；同一进程加载多个 Go `c-shared` `.so` 会因信号处理器冲突引发 `SIGSEGV`。新增 Go 核心/服务类插件必须运行在独立 `android:process` 中（一个 Go runtime 一个独立进程），**不要**将 m2m 迁出主进程。
+2. **管道拦截插件（`PluginEngine`）**：Input/Output 各支持 10 个 Slot（0-9），通过 SO 插件（Go/Rust 编译）实现前置/后置拦截。
+   - 因主进程已存在 mihomo Go runtime，主进程内加载的 Input/Output Slot 插件**优先使用 Rust 编写**。
 
 完整设计文档见 `docs/http-input-plugin-design.md`。
 
