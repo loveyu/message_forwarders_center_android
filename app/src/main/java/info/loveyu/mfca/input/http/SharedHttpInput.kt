@@ -21,7 +21,8 @@ class SharedHttpInput(
     private val configuredListen = parseListenFromLink(linkConfig)
     private val configuredPort = parsePortFromLink(linkConfig)
     private val virtualInputs = mutableListOf<HttpVirtualInput>()
-    private var running = false
+    private val lifecycleLock = Any()
+    @Volatile private var running = false
     @Volatile private var fatalError: String? = null
     @Volatile private var lastError: String? = null
 
@@ -37,37 +38,43 @@ class SharedHttpInput(
     fun getVirtualInputs(): List<HttpVirtualInput> = virtualInputs.toList()
 
     override fun start() {
-        if (fatalError != null) {
-            LogManager.logWarn("HTTP", "Shared HTTP server $inputName skipped: $fatalError")
-            return
-        }
-        try {
-            setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("shared-http-$configuredPort"))
-            start(SOCKET_READ_TIMEOUT, false)
-            running = true
-            lastError = null
-            LogManager.logDebug("HTTP", "Shared HTTP server $inputName started with ${virtualInputs.size} virtual inputs on ${configuredListen}:${configuredPort}")
-        } catch (e: BindException) {
-            running = false
-            lastError = "端口 ${configuredPort} 暂时被占用，将自动重试"
-            LogManager.logWarn("HTTP", "Shared HTTP server $inputName bind conflict on ${configuredListen}:${configuredPort}, will retry: ${e.message}")
-        } catch (e: Exception) {
-            running = false
-            lastError = "启动失败: ${e.message}"
-            LogManager.logError("HTTP", "Failed to start shared HTTP server $inputName: ${e.message}")
+        synchronized(lifecycleLock) {
+            // 避免配置加载 startAll() 与网络/链路回调 checkAllInputConditions() 并发触发重复 bind
+            if (running) return
+            if (fatalError != null) {
+                LogManager.logWarn("HTTP", "Shared HTTP server $inputName skipped: $fatalError")
+                return
+            }
+            try {
+                setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("shared-http-$configuredPort"))
+                start(SOCKET_READ_TIMEOUT, false)
+                running = true
+                lastError = null
+                LogManager.logDebug("HTTP", "Shared HTTP server $inputName started with ${virtualInputs.size} virtual inputs on ${configuredListen}:${configuredPort}")
+            } catch (e: BindException) {
+                running = false
+                lastError = "端口 ${configuredPort} 暂时被占用，将自动重试"
+                LogManager.logWarn("HTTP", "Shared HTTP server $inputName bind conflict on ${configuredListen}:${configuredPort}, will retry: ${e.message}")
+            } catch (e: Exception) {
+                running = false
+                lastError = "启动失败: ${e.message}"
+                LogManager.logError("HTTP", "Failed to start shared HTTP server $inputName: ${e.message}")
+            }
         }
     }
 
     override fun stop() {
-        running = false
-        try {
-            super.stop()
-            if (fatalError == null) {
-                lastError = null
+        synchronized(lifecycleLock) {
+            running = false
+            try {
+                super.stop()
+                if (fatalError == null) {
+                    lastError = null
+                }
+                LogManager.logDebug("HTTP", "Shared HTTP server $inputName stopped")
+            } catch (e: Exception) {
+                LogManager.logError("HTTP", "Error stopping shared HTTP server $inputName: ${e.message}")
             }
-            LogManager.logDebug("HTTP", "Shared HTTP server $inputName stopped")
-        } catch (e: Exception) {
-            LogManager.logError("HTTP", "Error stopping shared HTTP server $inputName: ${e.message}")
         }
     }
 

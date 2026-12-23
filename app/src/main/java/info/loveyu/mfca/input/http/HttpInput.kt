@@ -31,7 +31,8 @@ class HttpInput(
     override val inputName: String = httpConfig.name
     override val inputType: InputType = InputType.http
 
-    private var running = false
+    private val lifecycleLock = Any()
+    @Volatile private var running = false
     @Volatile private var fatalError: String? = null
     @Volatile private var lastError: String? = null
     private var messageListener: ((InputMessage) -> Unit)? = null
@@ -54,37 +55,43 @@ class HttpInput(
     }
 
     override fun start() {
-        if (fatalError != null) {
-            LogManager.logWarn("HTTP", "HTTP input $inputName skipped: $fatalError")
-            return
-        }
-        try {
-            setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("http-in-$inputName"))
-            start(SOCKET_READ_TIMEOUT, false)
-            running = true
-            lastError = null
-            LogManager.logDebug("HTTP", "HTTP input started: $inputName on ${parsedConfig.listen}:${parsedConfig.port} paths=${httpConfig.paths}")
-        } catch (e: BindException) {
-            running = false
-            lastError = "端口 ${parsedConfig.port} 暂时被占用，将自动重试"
-            LogManager.logWarn("HTTP", "HTTP input $inputName bind conflict on ${parsedConfig.listen}:${parsedConfig.port}, will retry: ${e.message}")
-        } catch (e: Exception) {
-            running = false
-            lastError = "启动失败: ${e.message}"
-            LogManager.logError("HTTP", "Failed to start HTTP input: $inputName - ${e.message}")
+        synchronized(lifecycleLock) {
+            // 避免配置加载 startAll() 与网络/链路回调 checkAllInputConditions() 并发触发重复 bind
+            if (running) return
+            if (fatalError != null) {
+                LogManager.logWarn("HTTP", "HTTP input $inputName skipped: $fatalError")
+                return
+            }
+            try {
+                setAsyncRunner(info.loveyu.mfca.util.http.BoundedNanoHttpdRunner("http-in-$inputName"))
+                start(SOCKET_READ_TIMEOUT, false)
+                running = true
+                lastError = null
+                LogManager.logDebug("HTTP", "HTTP input started: $inputName on ${parsedConfig.listen}:${parsedConfig.port} paths=${httpConfig.paths}")
+            } catch (e: BindException) {
+                running = false
+                lastError = "端口 ${parsedConfig.port} 暂时被占用，将自动重试"
+                LogManager.logWarn("HTTP", "HTTP input $inputName bind conflict on ${parsedConfig.listen}:${parsedConfig.port}, will retry: ${e.message}")
+            } catch (e: Exception) {
+                running = false
+                lastError = "启动失败: ${e.message}"
+                LogManager.logError("HTTP", "Failed to start HTTP input: $inputName - ${e.message}")
+            }
         }
     }
 
     override fun stop() {
-        running = false
-        try {
-            super.stop()
-            if (fatalError == null) {
-                lastError = null
+        synchronized(lifecycleLock) {
+            running = false
+            try {
+                super.stop()
+                if (fatalError == null) {
+                    lastError = null
+                }
+                LogManager.logDebug("HTTP", "HTTP input stopped: $inputName")
+            } catch (e: Exception) {
+                LogManager.logError("HTTP", "Error stopping HTTP input: $inputName - ${e.message}")
             }
-            LogManager.logDebug("HTTP", "HTTP input stopped: $inputName")
-        } catch (e: Exception) {
-            LogManager.logError("HTTP", "Error stopping HTTP input: $inputName - ${e.message}")
         }
     }
 

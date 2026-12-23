@@ -6,17 +6,22 @@ import info.loveyu.mfca.config.models.BackoffType
 import info.loveyu.mfca.config.models.Duration
 import info.loveyu.mfca.config.models.InternalOutputConfig
 import info.loveyu.mfca.config.models.InternalOutputType
+import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.MemoryQueueConfig
 import info.loveyu.mfca.config.models.OverflowStrategy
+import info.loveyu.mfca.input.http.SharedHttpInput
 import info.loveyu.mfca.output.file.FileOutput
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.io.File
+import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -143,5 +148,42 @@ class QueueAndNetworkHardeningTest {
         val legacy = SqliteQueueCodec.deserializeMetadata("a=1;b=x=y")
         assertEquals("1", legacy["a"])
         assertEquals("x=y", legacy["b"])
+    }
+
+    @Test
+    fun `SharedHttpInput concurrent start is idempotent without Already bound error`() {
+        val freePort = ServerSocket(0).use { it.localPort }
+        val input =
+            SharedHttpInput(
+                LinkConfig(
+                    id = "http_concurrent_test",
+                    dsn = "http://127.0.0.1:$freePort",
+                ),
+            )
+        val pool = Executors.newFixedThreadPool(8)
+        val ready = CountDownLatch(8)
+        val go = CountDownLatch(1)
+        val done = CountDownLatch(8)
+        try {
+            repeat(8) {
+                pool.execute {
+                    ready.countDown()
+                    go.await(2, TimeUnit.SECONDS)
+                    try {
+                        input.start()
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            assertTrue(ready.await(2, TimeUnit.SECONDS))
+            go.countDown()
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            assertTrue(input.isRunning())
+            assertNull(input.getError())
+        } finally {
+            input.stop()
+            pool.shutdownNow()
+        }
     }
 }

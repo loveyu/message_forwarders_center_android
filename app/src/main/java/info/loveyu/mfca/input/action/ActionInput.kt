@@ -19,6 +19,7 @@ class ActionInput(
     override val inputName: String = config.name
     override val inputType: InputType = InputType.action
 
+    private val lifecycleLock = Any()
     @Volatile
     private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
@@ -50,17 +51,21 @@ class ActionInput(
     }
 
     override fun start() {
-        if (running) return
-        running = true
-        activeInputs.add(this)
-        LogManager.logDebug("ACTION_INPUT", "[$inputName] ActionInput started")
+        synchronized(lifecycleLock) {
+            if (running) return
+            running = true
+            activeInputs.add(this)
+            LogManager.logDebug("ACTION_INPUT", "[$inputName] ActionInput started")
+        }
     }
 
     override fun stop() {
-        if (!running) return
-        running = false
-        activeInputs.remove(this)
-        LogManager.logDebug("ACTION_INPUT", "[$inputName] ActionInput stopped")
+        synchronized(lifecycleLock) {
+            if (!running) return
+            running = false
+            activeInputs.remove(this)
+            LogManager.logDebug("ACTION_INPUT", "[$inputName] ActionInput stopped")
+        }
     }
 
     override fun isRunning(): Boolean = running

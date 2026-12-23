@@ -21,6 +21,7 @@ class SystemInput(
     override val inputName: String = config.name
     override val inputType: InputType = InputType.system
 
+    private val lifecycleLock = Any()
     @Volatile
     private var running = false
     private var messageListener: ((InputMessage) -> Unit)? = null
@@ -28,30 +29,34 @@ class SystemInput(
     private var netTowerCollector: SystemNetworkTowerCollector? = null
 
     override fun start() {
-        if (running) return
-        running = true
-        val appCtx = context.applicationContext
-        smsCallCollector =
-            SystemSmsCallCollector(appCtx, config.sms, config.call) { event ->
-                emitSystemEvent(event)
-            }.also { it.start() }
+        synchronized(lifecycleLock) {
+            if (running) return
+            running = true
+            val appCtx = context.applicationContext
+            smsCallCollector =
+                SystemSmsCallCollector(appCtx, config.sms, config.call) { event ->
+                    emitSystemEvent(event)
+                }.also { it.start() }
 
-        netTowerCollector =
-            SystemNetworkTowerCollector(appCtx, config.network, config.wifiScan, config.cellTower) { event ->
-                emitSystemEvent(event)
-            }.also { it.start() }
+            netTowerCollector =
+                SystemNetworkTowerCollector(appCtx, config.network, config.wifiScan, config.cellTower) { event ->
+                    emitSystemEvent(event)
+                }.also { it.start() }
 
-        LogManager.logDebug("SYS_INPUT", "[$inputName] SystemInput started")
+            LogManager.logDebug("SYS_INPUT", "[$inputName] SystemInput started")
+        }
     }
 
     override fun stop() {
-        if (!running) return
-        running = false
-        smsCallCollector?.stop()
-        smsCallCollector = null
-        netTowerCollector?.stop()
-        netTowerCollector = null
-        LogManager.logDebug("SYS_INPUT", "[$inputName] SystemInput stopped")
+        synchronized(lifecycleLock) {
+            if (!running) return
+            running = false
+            smsCallCollector?.stop()
+            smsCallCollector = null
+            netTowerCollector?.stop()
+            netTowerCollector = null
+            LogManager.logDebug("SYS_INPUT", "[$inputName] SystemInput stopped")
+        }
     }
 
     override fun isRunning(): Boolean = running
