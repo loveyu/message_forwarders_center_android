@@ -92,16 +92,16 @@ val DisabledChipBorderDark = Color(0xFF616161)
 val DisabledChipTextLight = Color(0xFF757575)
 val DisabledChipTextDark = Color(0xFF9E9E9E)
 
-// === 状态指示颜色 ===
+// === 状态指示颜色（亮色加深确保卡片/浅底胶囊文字 WCAG AA >= 4.5:1） ===
 
-val StatusRunningLight = Color(0xFF4CAF50)
+val StatusRunningLight = Color(0xFF1B5E20)
 val StatusRunningDark = Color(0xFF81C784)
-val StatusErrorLight = Color(0xFFF44336)
+val StatusErrorLight = Color(0xFFB71C1C)
 val StatusErrorDark = Color(0xFFEF9A9A)
-val StatusWarningLight = Color(0xFFFF9800)
+val StatusWarningLight = Color(0xFF9A4D00)
 val StatusWarningDark = Color(0xFFFFB74D)
-val StatusDisabledLight = Color(0xFF9E9E9E)
-val StatusDisabledDark = Color(0xFF757575)
+val StatusDisabledLight = Color(0xFF616161)
+val StatusDisabledDark = Color(0xFF9E9E9E)
 
 // === 警告/错误卡片背景 ===
 
@@ -122,9 +122,19 @@ val BadgeEnabledDark = Color(0xFF81C784)
 val BadgeDisabledLight = Color(0xFF9E9E9E)
 val BadgeDisabledDark = Color(0xFF757575)
 
-// === 日志颜色 (亮暗通用，对比度足够) ===
+// === 日志颜色 ===
 
 val LogErrorColor = Color(0xFFE53935)
 val LogWarnColor = Color(0xFFFFA726)
 val LogInfoColor = Color(0xFF43A047)
 val LogDebugColor = Color(0xFF42A5F5)
+
+// 亮/暗双主题高对比度日志色（满足卡片底面 WCAG AA >= 4.5:1）
+val LogErrorColorLight = Color(0xFFB71C1C)
+val LogErrorColorDark = Color(0xFFFF8A80)
+val LogWarnColorLight = Color(0xFF8D4E00)
+val LogWarnColorDark = Color(0xFFFFB74D)
+val LogInfoColorLight = Color(0xFF1B5E20)
+val LogInfoColorDark = Color(0xFF81C784)
+val LogDebugColorLight = Color(0xFF0D47A1)
+val LogDebugColorDark = Color(0xFF64B5F6)

@@ -22,8 +22,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -107,7 +109,7 @@ fun MainScreen(
         LogSection(
             preferences = preferences,
             listState = listState,
-            modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 10.dp),
         )
     }
 
@@ -143,6 +145,7 @@ private fun MainServiceStatusCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -152,13 +155,18 @@ private fun MainServiceStatusCard(
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                } else if (isRunning) {
+                } else {
                     Box(
                         modifier =
                             Modifier
                                 .size(10.dp)
                                 .background(
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color =
+                                        if (isRunning) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outline
+                                        },
                                     shape = CircleShape,
                                 ),
                     )
@@ -171,12 +179,17 @@ private fun MainServiceStatusCard(
                                 "${stringResource(R.string.status_running)} · R$receivedCount S$forwardedCount"
                             else -> stringResource(R.string.status_stopped)
                         },
-                    style = MaterialTheme.typography.titleMedium,
+                    style =
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
                     color =
                         when {
                             isStarting || isRunning -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (isStarting) {
@@ -184,7 +197,7 @@ private fun MainServiceStatusCard(
                     Text(stringResource(R.string.start_service))
                 }
             } else if (isRunning) {
-                Button(onClick = onStopServer) {
+                OutlinedButton(onClick = onStopServer) {
                     Text(stringResource(R.string.stop_service))
                 }
             } else {

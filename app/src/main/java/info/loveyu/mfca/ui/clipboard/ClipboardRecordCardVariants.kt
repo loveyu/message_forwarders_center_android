@@ -73,6 +73,46 @@ fun ClipboardRecordShortRow(content: String, isPureUrl: Boolean, updatedAt: Long
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isPureUrl) {
+                Icon(
+                    Icons.Default.Link,
+                    contentDescription = "链接",
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = content,
+                style = if (isPureUrl) {
+                    MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.primary)
+                } else {
+                    MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface)
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = formatRelativeTime(updatedAt),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp)
+        )
+    }
+}
+
+@Composable
+fun ClipboardRecordMultiLineRow(content: String, isPureUrl: Boolean, updatedAt: Long) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
         Text(
             text = content,
             style = if (isPureUrl) {
@@ -80,15 +120,15 @@ fun ClipboardRecordShortRow(content: String, isPureUrl: Boolean, updatedAt: Long
             } else {
                 MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface)
             },
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f),
         )
         Text(
             text = formatRelativeTime(updatedAt),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp)
+            modifier = Modifier.padding(start = 8.dp, top = 1.dp),
         )
     }
 }

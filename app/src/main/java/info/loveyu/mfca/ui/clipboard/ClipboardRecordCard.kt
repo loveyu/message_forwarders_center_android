@@ -5,10 +5,12 @@ package info.loveyu.mfca.ui.clipboard
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -48,8 +50,8 @@ fun ClipboardRecordCard(
     onClick: () -> Unit
 ) {
     val displayInfo = remember(record.content) { getDisplayInfo(record.content) }
-    val hasTags =
-        record.contentType != "text" || record.pinned || record.notificationPinned || urls.isNotEmpty()
+    val hasExtraBadges = record.contentType != "text" || record.pinned || record.notificationPinned
+    val hasFooterTags = hasExtraBadges || (urls.isNotEmpty() && !(isPureUrl && urls.size == 1 && displayInfo.isShort))
     var showMenu by remember { mutableStateOf(false) }
 
     Card(
@@ -61,17 +63,22 @@ fun ClipboardRecordCard(
             ),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
         )
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 if (displayInfo.isAllWhitespace) {
                     ClipboardRecordWhitespaceRow(record, displayInfo.whitespaceSummary)
-                } else if (!hasTags && displayInfo.isShort) {
+                } else if (!hasFooterTags && displayInfo.isShort) {
                     ClipboardRecordShortRow(displayInfo.trimmedContent, isPureUrl, record.updatedAt)
+                } else if (!hasFooterTags) {
+                    ClipboardRecordMultiLineRow(displayInfo.trimmedContent, isPureUrl, record.updatedAt)
                 } else {
                     ClipboardRecordFullRow(record, displayInfo.trimmedContent, isPureUrl, urls)
                 }

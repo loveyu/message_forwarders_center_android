@@ -360,21 +360,18 @@ private fun CapturedNotificationsScreen(onBack: () -> Unit) {
                 }
             }
 
-            Column(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
-            ) {
-                FloatingSearchBar(
-                    visible = showSearchBar,
-                    keyword = keyword,
-                    onKeywordChange = { keyword = it },
-                    onRequestShow = { showSearchBar = true },
-                    onRequestHide = {
-                        showSearchBar = false
-                        keyword = ""
-                    },
-                    placeholder = "搜索应用、标题、内容...",
-                )
-            }
+            FloatingSearchBar(
+                visible = showSearchBar,
+                keyword = keyword,
+                onKeywordChange = { keyword = it },
+                onRequestShow = { showSearchBar = true },
+                onRequestHide = {
+                    showSearchBar = false
+                    keyword = ""
+                },
+                placeholder = "搜索应用、标题、内容...",
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 

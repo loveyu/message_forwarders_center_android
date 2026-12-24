@@ -11,13 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -36,24 +36,29 @@ import info.loveyu.mfca.ui.theme.ErrorCardBgLight
 import info.loveyu.mfca.ui.theme.WarningCardBgDark
 import info.loveyu.mfca.ui.theme.WarningCardBgLight
 
-/** 首页标题行内联告警胶囊（仅异常或未就绪时展示）。 */
+/** 首页标题行内联告警胶囊（避免 Surface(onClick) 隐式撑高标题行）。 */
 @Composable
 internal fun InlineStatusTag(
     text: String,
     color: Color,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        color = color.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(999.dp),
+    Box(
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(color.copy(alpha = 0.14f))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = color,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -66,7 +71,7 @@ internal fun ProblemAlertStrip(
     onOpenDetail: (ComponentStatus) -> Unit,
     onViewAllProblems: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         problemItems.take(2).forEach { item ->
             val isError = item.health == ComponentHealth.ERROR
             val bg =
@@ -82,41 +87,49 @@ internal fun ProblemAlertStrip(
                     .firstOrNull()
                     .orEmpty()
 
-            Surface(
-                onClick = { onOpenDetail(item) },
-                shape = RoundedCornerShape(8.dp),
-                color = bg,
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bg)
+                        .clickable { onOpenDetail(item) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(accent))
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = getComponentTypeName(item.type),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = reason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(accent))
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp),
+                )
+                Text(
+                    text = getComponentTypeName(item.type),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = accent.copy(alpha = 0.7f),
+                )
             }
         }
         if (problemItems.size > 2) {
@@ -126,7 +139,7 @@ internal fun ProblemAlertStrip(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(onClick = onViewAllProblems)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {

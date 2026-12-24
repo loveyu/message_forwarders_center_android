@@ -66,7 +66,11 @@ internal fun NotifyRecordCard(
     onDelete: () -> Unit,
 ) {
     val targetColor =
-        if (isHighlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        if (isHighlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        }
     val animatedColor by
         animateColorAsState(
             targetValue = targetColor,
@@ -90,7 +94,16 @@ internal fun NotifyRecordCard(
                     record.outputName.takeIf { it.isNotBlank() },
                     record.sourceRule?.takeIf { it.isNotBlank() },
                 )
+                .distinct()
                 .joinToString(" · ")
+        }
+    val previewContent =
+        remember(record.content) {
+            record.content
+                .trim()
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .replace(Regex("\n[ \t]*\n+"), "\n")
         }
 
     Card(
@@ -100,23 +113,28 @@ internal fun NotifyRecordCard(
                     onClick = onClick,
                     onLongClick = { showMenu = true },
                 ),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = animatedColor),
     ) {
         Box {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (iconBitmap != null) {
                     Image(
                         bitmap = iconBitmap!!.asImageBitmap(),
                         contentDescription = null,
-                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                        modifier =
+                            Modifier.padding(top = 2.dp)
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(8.dp)),
                     )
                 } else {
                     Box(
                         modifier =
-                            Modifier.size(40.dp)
+                            Modifier.padding(top = 2.dp)
+                                .size(40.dp)
                                 .background(
                                     MaterialTheme.colorScheme.surfaceVariant,
                                     RoundedCornerShape(8.dp),
@@ -169,10 +187,10 @@ internal fun NotifyRecordCard(
                             )
                         }
                     }
-                    if (record.content.isNotBlank()) {
+                    if (previewContent.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = record.content,
+                            text = previewContent,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 3,

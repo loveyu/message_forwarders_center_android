@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -30,6 +29,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,10 +62,11 @@ fun MainComponentStatusCard(
     val stats = remember(allComponents) { computeHealthStats(allComponents) }
     val categorySummaries = remember(allComponents) { computeCategorySummaries(allComponents) }
     val problemItems =
-        remember(allComponents) {
+        remember(allComponents, isServiceRunning) {
             allComponents
                 .filter {
-                    it.health == ComponentHealth.ERROR || it.health == ComponentHealth.DEGRADED
+                    it.health == ComponentHealth.ERROR ||
+                        (isServiceRunning && it.health == ComponentHealth.DEGRADED)
                 }
                 .sortedWith(
                     compareBy<ComponentStatus> { it.health.sortOrder }.thenBy { it.name },
@@ -75,7 +76,7 @@ fun MainComponentStatusCard(
     Card(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // ── 顶部标题行（与日志卡片视觉统一） ──
             Row(
@@ -83,11 +84,13 @@ fun MainComponentStatusCard(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onOpenAllComponents(null, null) },
+                        .clickable { onOpenAllComponents(null, null) }
+                        .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -95,12 +98,14 @@ fun MainComponentStatusCard(
                         text = stringResource(R.string.component_status),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     if (stats.total > 0) {
                         val summaryColor =
                             when {
                                 stats.error > 0 -> getHealthColor(ComponentHealth.ERROR, isDark)
-                                stats.degraded > 0 ->
+                                isServiceRunning && stats.degraded > 0 ->
                                     getHealthColor(ComponentHealth.DEGRADED, isDark)
                                 isServiceRunning -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -112,6 +117,8 @@ fun MainComponentStatusCard(
                                     fontFamily = FontFamily.Monospace,
                                 ),
                             color = summaryColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -126,11 +133,17 @@ fun MainComponentStatusCard(
                             color = getHealthColor(ComponentHealth.ERROR, isDark),
                             onClick = { onOpenAllComponents(null, ComponentHealthFilter.PROBLEM) },
                         )
-                    } else if (stats.degraded > 0) {
+                    } else if (isServiceRunning && stats.degraded > 0) {
                         InlineStatusTag(
                             text = "${stats.degraded} 未就绪",
                             color = getHealthColor(ComponentHealth.DEGRADED, isDark),
                             onClick = { onOpenAllComponents(null, ComponentHealthFilter.PROBLEM) },
+                        )
+                    } else if (!isServiceRunning) {
+                        Text(
+                            text = "服务未运行",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else if (stats.disabled > 0) {
                         Text(
@@ -174,6 +187,7 @@ fun MainComponentStatusCard(
                     categorySummaries.forEachIndexed { index, summary ->
                         CategoryMetricColumn(
                             summary = summary,
+                            isServiceRunning = isServiceRunning,
                             isDark = isDark,
                             onClick = { onOpenAllComponents(summary.category, null) },
                             modifier = Modifier.weight(1f),
@@ -212,6 +226,7 @@ fun MainComponentStatusCard(
 @Composable
 private fun CategoryMetricColumn(
     summary: CategorySummary,
+    isServiceRunning: Boolean,
     isDark: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -219,7 +234,8 @@ private fun CategoryMetricColumn(
     val primaryColor =
         when {
             summary.error > 0 -> getHealthColor(ComponentHealth.ERROR, isDark)
-            summary.degraded > 0 -> getHealthColor(ComponentHealth.DEGRADED, isDark)
+            isServiceRunning && summary.degraded > 0 ->
+                getHealthColor(ComponentHealth.DEGRADED, isDark)
             summary.running > 0 -> MaterialTheme.colorScheme.onSurface
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
@@ -230,51 +246,45 @@ private fun CategoryMetricColumn(
             modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onClick)
-                .padding(vertical = 3.dp, horizontal = 2.dp),
+                .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            if (summary.problem > 0) {
-                Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(primaryColor))
-            }
-            Text(
-                text =
-                    buildAnnotatedString {
-                        withStyle(
-                            SpanStyle(
-                                color = primaryColor,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                        ) {
-                            append(summary.running.toString())
-                        }
-                        withStyle(
-                            SpanStyle(
-                                color = secondaryColor,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                        ) {
-                            append("/${summary.total}")
-                        }
-                    },
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+        Text(
+            text =
+                buildAnnotatedString {
+                    withStyle(
+                        SpanStyle(
+                            color = primaryColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                    ) {
+                        append(summary.running.toString())
+                    }
+                    withStyle(
+                        SpanStyle(
+                            color = secondaryColor,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                    ) {
+                        append("/${summary.total}")
+                    }
+                },
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(
             text = summary.category.label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

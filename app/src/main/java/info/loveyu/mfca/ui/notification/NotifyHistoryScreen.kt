@@ -244,8 +244,8 @@ fun NotifyHistoryContent(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 84.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 84.dp),
                 ) {
                     itemsIndexed(items = records, key = { _, record -> record.id }) { _, record ->
                         val isHighlighted = record.id == highlightId
@@ -281,21 +281,18 @@ fun NotifyHistoryContent(
             }
         }
 
-        Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
-        ) {
-            FloatingSearchBar(
-                visible = showSearchBar,
-                keyword = searchKeyword,
-                onKeywordChange = { searchKeyword = it },
-                onRequestShow = { showSearchBar = true },
-                onRequestHide = {
-                    showSearchBar = false
-                    searchKeyword = ""
-                },
-                placeholder = "搜索标题、内容...",
-            )
-        }
+        FloatingSearchBar(
+            visible = showSearchBar,
+            keyword = searchKeyword,
+            onKeywordChange = { searchKeyword = it },
+            onRequestShow = { showSearchBar = true },
+            onRequestHide = {
+                showSearchBar = false
+                searchKeyword = ""
+            },
+            placeholder = "搜索标题、内容...",
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     if (showFilterSheet) {

@@ -2,11 +2,13 @@
 
 package info.loveyu.mfca.ui.notification
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -51,64 +55,74 @@ fun FloatingSearchBar(
     onRequestShow: () -> Unit,
     onRequestHide: () -> Unit,
     placeholder: String = "搜索...",
+    modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
 
-    AnimatedVisibility(visible = !visible, exit = fadeOut()) {
-        FloatingActionButton(
-            onClick = onRequestShow,
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.padding(end = 4.dp, bottom = 4.dp),
-        ) {
-            Icon(
-                Icons.Default.Search,
-                contentDescription = "搜索",
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-        }
-    }
+    BackHandler(enabled = visible) { onRequestHide() }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInVertically(initialOffsetY = { it }),
-        exit = slideOutVertically(targetOffsetY = { it }),
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(12.dp),
-            shadowElevation = 4.dp,
-            tonalElevation = 2.dp,
+    Box(modifier = modifier.fillMaxWidth()) {
+        AnimatedVisibility(
+            visible = !visible,
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
         ) {
-            OutlinedTextField(
-                value = keyword,
-                onValueChange = onKeywordChange,
-                modifier = Modifier.fillMaxWidth().height(52.dp).focusRequester(focusRequester),
-                placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                    )
-                },
-                trailingIcon = {
-                    Surface(
-                        onClick = onRequestHide,
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "关闭搜索",
-                            modifier = Modifier.padding(2.dp).size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                singleLine = true,
+            FloatingActionButton(
+                onClick = onRequestShow,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = "搜索",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it }),
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                textStyle = MaterialTheme.typography.bodyLarge,
-            )
+                shadowElevation = 4.dp,
+                tonalElevation = 2.dp,
+            ) {
+                OutlinedTextField(
+                    value = keyword,
+                    onValueChange = onKeywordChange,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                    placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = onRequestHide) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "关闭搜索",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
     }
 

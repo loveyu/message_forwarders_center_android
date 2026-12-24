@@ -31,7 +31,7 @@ fun ClipboardHistoryTopBar(
         title = { Text("剪贴板历史") },
         actions = {
             IconButton(onClick = { showMenu = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = null)
+                Icon(Icons.Default.MoreVert, contentDescription = "更多")
             }
             DropdownMenu(
                 expanded = showMenu,

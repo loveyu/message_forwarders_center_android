@@ -177,10 +177,12 @@ fun ClipboardHistoryContent(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(
-                        start = 8.dp, top = 6.dp, end = 8.dp,
-                        bottom = if (showSearchBar) 76.dp else 6.dp
+                        start = 12.dp,
+                        top = 6.dp,
+                        end = 12.dp,
+                        bottom = 84.dp,
                     )
                 ) {
                     itemsIndexed(
@@ -228,23 +230,18 @@ fun ClipboardHistoryContent(
                 }
             }
         }
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)
-        ) {
-            FloatingSearchBar(
-                visible = showSearchBar,
-                keyword = searchKeyword,
-                onKeywordChange = { searchKeyword = it },
-                onRequestShow = { showSearchBar = true },
-                onRequestHide = {
-                    showSearchBar = false
-                    searchKeyword = ""
-                },
-                placeholder = "搜索内容..."
-            )
-        }
+        FloatingSearchBar(
+            visible = showSearchBar,
+            keyword = searchKeyword,
+            onKeywordChange = { searchKeyword = it },
+            onRequestShow = { showSearchBar = true },
+            onRequestHide = {
+                showSearchBar = false
+                searchKeyword = ""
+            },
+            placeholder = "搜索内容...",
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     if (linkPickerUrls.isNotEmpty()) {
