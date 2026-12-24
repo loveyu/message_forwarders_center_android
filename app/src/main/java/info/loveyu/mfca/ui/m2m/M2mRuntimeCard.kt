@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -158,7 +159,9 @@ fun M2mRuntimeCard(
                             toggling = true
                             scope.launch {
                                 try {
-                                    withContext(Dispatchers.IO) { M2mManager.setEnabled(false) }
+                                    withContext(NonCancellable + Dispatchers.IO) {
+                                        M2mManager.setEnabled(false)
+                                    }
                                     context.stopService(Intent(context, MfcaM2mService::class.java))
                                 } finally {
                                     toggling = false

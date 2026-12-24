@@ -95,6 +95,9 @@ object OutputManager {
                 }
                 val multiOutput = MultiOutput(linkConfig.name, subOutputs, queueRef = null)
                 newOutputs[linkConfig.name] = multiOutput
+                createOutputDispatcher(linkConfig.name, linkConfig.plugins, engine)?.let {
+                    newDispatchers[linkConfig.name] = it
+                }
                 LogManager.logDebug("OUTPUT", "Registered fan-out ${linkConfig.role} output: ${linkConfig.name} -> ${linkConfig.linkIds}")
             }
         }

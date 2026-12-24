@@ -76,7 +76,7 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
             if (System.currentTimeMillis() - cachedAt < CACHE_TTL_MS) {
                 return iconMap[appid]
             }
-            appIconCache.remove(parameter)
+            appIconCache.remove(parameter, cached)
         }
 
         // Fetch from API

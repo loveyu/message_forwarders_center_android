@@ -13,28 +13,31 @@ private val sharedSecureRandom = SecureRandom()
 private const val MAX_RAND_STR_LEN = 4096
 private const val MAX_GZIP_DECODE_BYTES = 10 * 1024 * 1024 // 10MB
 
+private fun Any?.asText(): String =
+    if (this == null || this === JSONObject.NULL) "" else toString()
+
 internal fun ExpressionEngine.registerBuiltinFunctions() {
     builtinFunctions["contains"] = BuiltinFunction("contains", 2) { args ->
-        val str = args.getOrNull(0)?.toString() ?: ""
-        val sub = args.getOrNull(1)?.toString() ?: ""
+        val str = args.getOrNull(0).asText()
+        val sub = args.getOrNull(1).asText()
         str.contains(sub)
     }
 
     builtinFunctions["startsWith"] = BuiltinFunction("startsWith", 2) { args ->
-        val str = args.getOrNull(0)?.toString() ?: ""
-        val prefix = args.getOrNull(1)?.toString() ?: ""
+        val str = args.getOrNull(0).asText()
+        val prefix = args.getOrNull(1).asText()
         str.startsWith(prefix)
     }
 
     builtinFunctions["endsWith"] = BuiltinFunction("endsWith", 2) { args ->
-        val str = args.getOrNull(0)?.toString() ?: ""
-        val suffix = args.getOrNull(1)?.toString() ?: ""
+        val str = args.getOrNull(0).asText()
+        val suffix = args.getOrNull(1).asText()
         str.endsWith(suffix)
     }
 
     builtinFunctions["regexMatch"] = BuiltinFunction("regexMatch", 2) { args ->
-        val str = args.getOrNull(0)?.toString() ?: ""
-        val pattern = args.getOrNull(1)?.toString() ?: ""
+        val str = args.getOrNull(0).asText()
+        val pattern = args.getOrNull(1).asText()
         evaluateRegexMatch(str, pattern)
     }
 
@@ -257,10 +260,10 @@ internal fun ExpressionEngine.registerBuiltinFunctions() {
     }
 
     builtinFunctions["substring"] = BuiltinFunction("substring", 3) { args ->
-        val str = args.getOrNull(0)?.toString() ?: ""
-        val start = (args.getOrNull(1) as? Number)?.toInt() ?: 0
-        val end = (args.getOrNull(2) as? Number)?.toInt() ?: str.length
-        str.substring(start, end.coerceAtMost(str.length))
+        val str = args.getOrNull(0).asText()
+        val start = ((args.getOrNull(1) as? Number)?.toInt() ?: 0).coerceIn(0, str.length)
+        val end = ((args.getOrNull(2) as? Number)?.toInt() ?: str.length).coerceIn(start, str.length)
+        str.substring(start, end)
     }
 
     builtinFunctions["abs"] = BuiltinFunction("abs", 1) { args ->

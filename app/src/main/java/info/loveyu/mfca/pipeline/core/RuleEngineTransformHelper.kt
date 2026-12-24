@@ -15,7 +15,7 @@ internal fun applyTransform(
     inputMessage: InputMessage,
     expressionEngine: ExpressionEngine,
     ruleName: String = ""
-): ByteArray? {
+): Pair<ByteArray, Map<String, String>>? {
     var currentData = data
 
     val json = preParsedJson ?: try {
@@ -51,9 +51,7 @@ internal fun applyTransform(
                 "unix" to System.currentTimeMillis().toString(),
                 "receivedAt" to (inputMessage.headers["X-ReceivedAt"] ?: System.currentTimeMillis().toString())
             )
-        val (newData, _) =
-            expressionEngine.applyFormatSteps(steps, currentData, inputMessage.headers, context)
-        return newData
+        return expressionEngine.applyFormatSteps(steps, currentData, inputMessage.headers, context)
     }
     transform.format?.let { template ->
         val context =
@@ -64,10 +62,10 @@ internal fun applyTransform(
                 "unix" to System.currentTimeMillis().toString(),
                 "receivedAt" to (inputMessage.headers["X-ReceivedAt"] ?: System.currentTimeMillis().toString())
             )
-        return expressionEngine.evaluateFormatTemplate(template, currentData, currentJson, inputMessage.headers, context)
+        return expressionEngine.evaluateFormatTemplate(template, currentData, currentJson, inputMessage.headers, context) to inputMessage.headers
     }
 
-    return currentData
+    return currentData to inputMessage.headers
 }
 
 internal suspend fun applyEnrich(

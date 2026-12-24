@@ -2,14 +2,12 @@
 
 package info.loveyu.mfca.ui.clipboard
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,6 +39,7 @@ import info.loveyu.mfca.ui.clipboard.ClipboardPreviewActivity
 import info.loveyu.mfca.clipboard.ClipboardNotificationHelper
 import info.loveyu.mfca.clipboard.ClipboardRecord
 import info.loveyu.mfca.ui.component.LinkPickerSheet
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.component.extractUrls
 import info.loveyu.mfca.ui.component.openUrl
 import info.loveyu.mfca.ui.notification.FloatingSearchBar
@@ -85,7 +84,8 @@ fun ClipboardHistoryContent(
         loadJob?.cancel()
         loadJob = scope.launch {
             val (result, count) = withContext(Dispatchers.IO) {
-                val list = dbHelper.query(keyword = kw, limit = 200)
+                // 列表仅加载预览截断内容，避免大体积记录导致 SQLite CursorWindow 超限
+                val list = dbHelper.query(keyword = kw, limit = 200, previewOnly = true)
                 val total = dbHelper.count(keyword = kw)
                 list to total
             }
@@ -96,13 +96,12 @@ fun ClipboardHistoryContent(
     }
 
     fun copyRecord(record: ClipboardRecord) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(
-            ClipData.newPlainText("Clipboard History", record.content)
-        )
-        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-        scope.launch(Dispatchers.IO) {
-            dbHelper.insertOrUpdate(record.content, record.contentType)
+        scope.launch {
+            val fullRecord = withContext(Dispatchers.IO) { dbHelper.queryById(record.id) } ?: record
+            copyTextSafely(context, "Clipboard History", fullRecord.content, "已复制")
+            withContext(Dispatchers.IO) {
+                dbHelper.insertOrUpdate(fullRecord.content, fullRecord.contentType)
+            }
         }
     }
 
@@ -151,7 +150,7 @@ fun ClipboardHistoryContent(
     }
 
     var showSearchBar by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding).consumeWindowInsets(contentPadding)) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (searchKeyword.isNotBlank() && totalCount > 0) {
                 Text(

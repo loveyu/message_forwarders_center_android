@@ -214,6 +214,7 @@ class RuleEngine(
     private fun handleError(rule: RuleConfig, inputMessage: InputMessage, error: Exception) {
         rule.onError?.forEach { step ->
             var effectiveData = inputMessage.data
+            var effectiveHeaders = inputMessage.headers
             if (step.transform != null) {
                 val transformed =
                     applyTransform(
@@ -225,7 +226,8 @@ class RuleEngine(
                         ruleName = rule.name,
                     )
                 if (transformed != null) {
-                    effectiveData = transformed
+                    effectiveData = transformed.first
+                    effectiveHeaders = transformed.second
                 }
             }
             step.to.forEach { outputName ->
@@ -234,6 +236,7 @@ class RuleEngine(
                     val item =
                         info.loveyu.mfca.queue.QueueItem(
                             data = effectiveData,
+                            headers = effectiveHeaders,
                             metadata =
                                 mapOf(
                                     "rule" to rule.name,

@@ -82,6 +82,7 @@ internal class DebugApiNotificationHandlers(private val context: Context) {
         val outputName = query["outputName"]?.trim()?.takeIf { it.isNotEmpty() }
         val limit = parseLimit(query["limit"])
         val offset = parseOffset(query["offset"])
+        val includeRawData = query["includeRawData"]?.trim()?.lowercase() != "false"
 
         val total = historyDb.count()
         val matched =
@@ -99,6 +100,7 @@ internal class DebugApiNotificationHandlers(private val context: Context) {
                 timeRange = timeRange,
                 limit = limit,
                 offset = offset,
+                includeRawData = includeRawData,
             )
         val sourceRules = historyDb.getDistinctSourceRules()
         val outputNames = historyDb.getDistinctOutputNames()
@@ -125,17 +127,18 @@ internal class DebugApiNotificationHandlers(private val context: Context) {
         val obj =
             parseJsonObjectOrNull(body)
                 ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是有效的 JSON 对象")
-        val mode = obj.optString("mode", "").trim().lowercase()
+        val mode = obj.optNullableString("mode")?.lowercase().orEmpty()
         if (mode == "filtered") {
+            val rawRange = obj.optNullableString("timeRange")
             val timeRange =
-                parseTimeRange(obj.optString("timeRange", ""))
+                parseTimeRange(rawRange)
                     ?: return ApiResult.error(
                         Status.BAD_REQUEST,
-                        "不支持的 timeRange: ${obj.optString("timeRange")}（可选: all/today/week/month）",
+                        "不支持的 timeRange: $rawRange（可选: all/today/week/month）",
                     )
-            val keyword = obj.optString("q", "").trim().takeIf { it.isNotEmpty() }
-            val sourceRule = obj.optString("sourceRule", "").trim().takeIf { it.isNotEmpty() }
-            val outputName = obj.optString("outputName", "").trim().takeIf { it.isNotEmpty() }
+            val keyword = obj.optNullableString("q")
+            val sourceRule = obj.optNullableString("sourceRule")
+            val outputName = obj.optNullableString("outputName")
             val deleted =
                 historyDb.deleteFiltered(
                     keyword = keyword,
@@ -246,23 +249,25 @@ internal class DebugApiNotificationHandlers(private val context: Context) {
         val obj =
             parseJsonObjectOrNull(body)
                 ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是有效的 JSON 对象")
-        val mode = obj.optString("mode", "").trim().lowercase()
+        val mode = obj.optNullableString("mode")?.lowercase().orEmpty()
         if (mode == "filtered") {
+            val rawRange = obj.optNullableString("timeRange")
             val timeRange =
-                parseTimeRange(obj.optString("timeRange", ""))
+                parseTimeRange(rawRange)
                     ?: return ApiResult.error(
                         Status.BAD_REQUEST,
-                        "不支持的 timeRange: ${obj.optString("timeRange")}（可选: all/today/week/month）",
+                        "不支持的 timeRange: $rawRange（可选: all/today/week/month）",
                     )
+            val rawStatus = obj.optNullableString("status")
             val parsedStatus =
-                parseCapturedStatus(obj.optString("status", ""))
+                parseCapturedStatus(rawStatus)
                     ?: return ApiResult.error(
                         Status.BAD_REQUEST,
-                        "不支持的 status: ${obj.optString("status")}（可选: forwarded/ignored/deduped/dropped）",
+                        "不支持的 status: $rawStatus（可选: forwarded/ignored/deduped/dropped）",
                     )
             val status = parsedStatus.takeIf { it.isNotEmpty() }
-            val keyword = obj.optString("q", "").trim().takeIf { it.isNotEmpty() }
-            val packageName = obj.optString("packageName", "").trim().takeIf { it.isNotEmpty() }
+            val keyword = obj.optNullableString("q")
+            val packageName = obj.optNullableString("packageName")
             val deleted =
                 capturedDb.deleteFiltered(
                     keyword = keyword,
@@ -292,13 +297,26 @@ internal class DebugApiNotificationHandlers(private val context: Context) {
     }
 }
 
+private const val MAX_API_RAW_DATA_PREVIEW = 64 * 1024
+
+private fun JSONObject.optNullableString(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
+
 private fun NotifyRecord.toJson(): JSONObject =
     JSONObject().apply {
+        val safeRaw =
+            rawData?.let { raw ->
+                if (raw.length > MAX_API_RAW_DATA_PREVIEW) {
+                    raw.take(MAX_API_RAW_DATA_PREVIEW) + "\n...(truncated)"
+                } else {
+                    raw
+                }
+            }
         put("id", id)
         put("notifyId", notifyId)
         put("title", title)
         put("content", content)
-        put("rawData", rawData ?: JSONObject.NULL)
+        put("rawData", safeRaw ?: JSONObject.NULL)
         put("outputName", outputName)
         put("channel", channel)
         put("tag", tag ?: JSONObject.NULL)

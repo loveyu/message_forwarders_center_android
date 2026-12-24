@@ -15,3 +15,8 @@ interface Enricher {
      */
     suspend fun enrich(json: org.json.JSONObject, parameter: String): org.json.JSONObject?
 }
+
+/**
+ * Enricher 明确要求中止当前规则步骤时抛出的异常（例如大体积中继上传失败，必须阻断而非透传原包）。
+ */
+class EnrichAbortException(message: String) : RuntimeException(message)

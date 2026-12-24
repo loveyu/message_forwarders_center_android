@@ -2,8 +2,6 @@
 
 package info.loveyu.mfca.ui.notification
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -16,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -64,6 +63,7 @@ import info.loveyu.mfca.input.notification.NotificationCaptureService
 import info.loveyu.mfca.notification.CapturedNotificationDbHelper
 import info.loveyu.mfca.notification.CapturedNotificationRecord
 import info.loveyu.mfca.notification.TimeRange
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -273,7 +273,7 @@ private fun CapturedNotificationsScreen(onBack: () -> Unit) {
             )
         },
     ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (!hasAccess) {
                     Surface(
@@ -439,19 +439,16 @@ private fun CapturedNotificationsScreen(onBack: () -> Unit) {
 }
 
 private fun copyPlainText(context: Context, item: CapturedNotificationRecord) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val text =
         if (item.title.isNotBlank() && item.content.isNotBlank()) {
             "${item.title}\n${item.content}"
         } else {
             item.title.ifBlank { item.content }
         }
-    cm.setPrimaryClip(ClipData.newPlainText(item.appName, text))
-    Toast.makeText(context, "已复制内容", Toast.LENGTH_SHORT).show()
+    copyTextSafely(context, item.appName, text, "已复制内容")
 }
 
 private fun copyRecordJson(context: Context, item: CapturedNotificationRecord) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val json =
         JSONObject().apply {
             put("appName", item.appName)
@@ -463,8 +460,7 @@ private fun copyRecordJson(context: Context, item: CapturedNotificationRecord) {
             put("status", item.status)
             put("postTime", item.postTime)
         }
-    cm.setPrimaryClip(ClipData.newPlainText("${item.appName}.json", json.toString(2)))
-    Toast.makeText(context, "已复制 JSON", Toast.LENGTH_SHORT).show()
+    copyTextSafely(context, "${item.appName}.json", json.toString(2), "已复制 JSON")
 }
 
 private fun launchTargetApp(context: Context, item: CapturedNotificationRecord) {

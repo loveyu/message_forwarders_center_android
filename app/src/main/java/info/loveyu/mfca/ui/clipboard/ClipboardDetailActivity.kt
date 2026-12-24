@@ -3,8 +3,6 @@
 package info.loveyu.mfca.ui.clipboard
 
 import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -24,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
 import info.loveyu.mfca.clipboard.ClipboardNotificationHelper
 import info.loveyu.mfca.clipboard.ClipboardRecord
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,6 +82,7 @@ private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val dbHelper = remember { ClipboardHistoryDbHelper.getInstance(context) }
     var record by remember { mutableStateOf<ClipboardRecord?>(null) }
+    var isLoading by remember(recordId) { mutableStateOf(recordId > 0) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMetaExpanded by remember { mutableStateOf(false) }
 
@@ -89,6 +90,7 @@ private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
         if (recordId > 0) {
             record = kotlinx.coroutines.withContext(Dispatchers.IO) { dbHelper.queryById(recordId) }
         }
+        isLoading = false
     }
 
     val r = record
@@ -112,10 +114,14 @@ private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "记录不存在或已删除",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (isLoading) {
+                    CircularProgressIndicator()
+                } else {
+                    Text(
+                        "记录不存在或已删除",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
         return
@@ -180,9 +186,7 @@ private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
             ClipboardDetailActions(
                 record = r,
                 onCopy = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("剪贴板历史", r.content))
-                    Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                    copyTextSafely(context, "剪贴板历史", r.content, "已复制到剪贴板")
                     scope.launch(Dispatchers.IO) {
                         dbHelper.insertOrUpdate(r.content, r.contentType)
                         val updated = dbHelper.queryById(r.id)
@@ -212,8 +216,14 @@ private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
                                 intent,
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                             )
-                            ClipboardNotificationHelper.pinToNotification(context, r, pendingIntent)
-                            dbHelper.updateNotificationPinned(r.id, true, notificationId)
+                            val pinned = ClipboardNotificationHelper.pinToNotification(context, r, pendingIntent)
+                            if (pinned) {
+                                dbHelper.updateNotificationPinned(r.id, true, notificationId)
+                            } else {
+                                launch(Dispatchers.Main) {
+                                    Toast.makeText(context, "固定失败，请检查通知权限", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                         val updated = dbHelper.queryById(r.id)
                         launch(Dispatchers.Main) { record = updated }

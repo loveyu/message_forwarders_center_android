@@ -27,5 +27,6 @@ class ExpressionEngine {
 
     fun shutdown() {
         compiledFilters.clear()
+        clearRegexCache()
     }
 }

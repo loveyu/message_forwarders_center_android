@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +29,9 @@ import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mSwitchMode
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.service.MfcaM2mService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun CandidatesSwitchSheet(
@@ -43,6 +47,7 @@ internal fun CandidatesSwitchSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -74,9 +79,11 @@ internal fun CandidatesSwitchSheet(
                 if (uiState.switchMode == M2mSwitchMode.manual) {
                     TextButton(
                         onClick = {
-                            M2mManager.switchToAutoMode()
-                            if (uiState.isEnabled) {
-                                MfcaM2mService.sync(context)
+                            scope.launch {
+                                withContext(Dispatchers.IO) { M2mManager.switchToAutoMode() }
+                                if (uiState.isEnabled) {
+                                    MfcaM2mService.sync(context)
+                                }
                             }
                         },
                     ) {

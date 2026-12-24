@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,9 @@ import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.ui.M2mAppSelectActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -47,6 +51,7 @@ internal fun AppMatchProfileSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateDialog by remember { mutableStateOf(false) }
     var newProfileName by remember { mutableStateOf("") }
@@ -127,7 +132,9 @@ internal fun AppMatchProfileSheet(
                             shape = RoundedCornerShape(12.dp),
                             modifier =
                                 Modifier.fillMaxWidth().clickable {
-                                    M2mManager.selectGlobalAppMatchProfile(profile.name)
+                                    scope.launch(Dispatchers.IO) {
+                                        M2mManager.selectGlobalAppMatchProfile(profile.name)
+                                    }
                                 },
                         ) {
                             Row(
@@ -141,7 +148,11 @@ internal fun AppMatchProfileSheet(
                                 ) {
                                     RadioButton(
                                         selected = profile.isSelected,
-                                        onClick = { M2mManager.selectGlobalAppMatchProfile(profile.name) },
+                                        onClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                M2mManager.selectGlobalAppMatchProfile(profile.name)
+                                            }
+                                        },
                                     )
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(
@@ -202,7 +213,11 @@ internal fun AppMatchProfileSheet(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (profile.isCustomOnly) {
                                             TextButton(
-                                                onClick = { M2mManager.deleteCustomAppMatchProfile(profile.name) },
+                                                onClick = {
+                                                    scope.launch(Dispatchers.IO) {
+                                                        M2mManager.deleteCustomAppMatchProfile(profile.name)
+                                                    }
+                                                },
                                             ) {
                                                 Text(
                                                     "删除",
@@ -211,7 +226,13 @@ internal fun AppMatchProfileSheet(
                                                 )
                                             }
                                         } else if (profile.isOverridden) {
-                                            TextButton(onClick = { M2mManager.resetAppMatchProfile(profile.name) }) {
+                                            TextButton(
+                                                onClick = {
+                                                    scope.launch(Dispatchers.IO) {
+                                                        M2mManager.resetAppMatchProfile(profile.name)
+                                                    }
+                                                },
+                                            ) {
                                                 Text("恢复默认", style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
@@ -277,16 +298,17 @@ internal fun AppMatchProfileSheet(
                 TextButton(
                     onClick = {
                         val trimmed = newProfileName.trim()
-                        val res = M2mManager.createAppMatchProfile(trimmed, newProfileMode)
-                        res.onSuccess {
-                            showCreateDialog = false
-                            if (newProfileMode == M2mAccessControlMode.include ||
-                                newProfileMode == M2mAccessControlMode.exclude
-                            ) {
-                                context.startActivity(M2mAppSelectActivity.profileIntent(context, trimmed))
+                        val mode = newProfileMode
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { M2mManager.createAppMatchProfile(trimmed, mode) }
+                            res.onSuccess {
+                                showCreateDialog = false
+                                if (mode == M2mAccessControlMode.include || mode == M2mAccessControlMode.exclude) {
+                                    context.startActivity(M2mAppSelectActivity.profileIntent(context, trimmed))
+                                }
+                            }.onFailure { err ->
+                                createError = err.message ?: "创建失败"
                             }
-                        }.onFailure { err ->
-                            createError = err.message ?: "创建失败"
                         }
                     },
                 ) {

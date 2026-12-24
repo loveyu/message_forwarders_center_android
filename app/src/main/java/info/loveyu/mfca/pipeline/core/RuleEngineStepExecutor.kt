@@ -6,6 +6,7 @@ import info.loveyu.mfca.config.models.RuleConfig
 import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.output.OutputType
+import info.loveyu.mfca.pipeline.enrich.EnrichAbortException
 import info.loveyu.mfca.pipeline.expression.evaluateDecodePipeline
 import info.loveyu.mfca.pipeline.expression.executeTwoPhaseFilter
 import info.loveyu.mfca.pipeline.expression.truncateForLog
@@ -154,6 +155,10 @@ private suspend inline fun RuleEngine.runPipelineLoop(
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: EnrichAbortException) {
+                LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] aborted step: ${e.message}")
+                collector?.recordEnrich(transform.enrich, false, error = e.message ?: e::class.java.simpleName)
+                skipStep = true
             } catch (e: Exception) {
                 LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] failed: ${e.message}")
                 collector?.recordEnrich(transform.enrich, false, error = e.message ?: e::class.java.simpleName)
@@ -180,22 +185,27 @@ private suspend inline fun RuleEngine.runPipelineLoop(
             val hasTransformSpec =
                 transform.extract != null || transform.format != null || transform.formatSteps != null
             val msgForTransform = inputMessage.copy(headers = currentHeaders)
-            val transformed = applyTransform(transform, currentData, currentJson, msgForTransform, expressionEngine, rule.name)
-            if (transformed == null) {
+            val transformedPair = applyTransform(transform, currentData, currentJson, msgForTransform, expressionEngine, rule.name)
+            if (transformedPair == null) {
                 LogManager.logDebug("RULE", "Rule [${rule.name}] extract [${transform.extract}] -> null, SKIPPED")
                 if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = false)
                 skipStep = true
-            } else if (transformed !== currentData) {
-                currentData = transformed
-                currentJson = parseJson(currentData)
-                if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = true, changed = true, currentData = currentData)
-                if (LogManager.isDebugEnabled()) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
-                }
             } else {
-                if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = true, changed = false, currentData = currentData)
-                if (LogManager.isDebugEnabled()) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> unchanged")
+                val (transformedData, transformedHeaders) = transformedPair
+                val dataChanged = transformedData !== currentData
+                currentHeaders = transformedHeaders
+                if (dataChanged) {
+                    currentData = transformedData
+                    currentJson = parseJson(currentData)
+                    if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = true, changed = true, currentData = currentData)
+                    if (LogManager.isDebugEnabled()) {
+                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
+                    }
+                } else {
+                    if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = true, changed = false, currentData = currentData)
+                    if (LogManager.isDebugEnabled()) {
+                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> unchanged")
+                    }
                 }
             }
         }

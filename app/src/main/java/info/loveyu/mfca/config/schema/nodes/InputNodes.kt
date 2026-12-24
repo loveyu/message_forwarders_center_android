@@ -121,7 +121,7 @@ object InputNodes {
                 string("appMatchProfile") {
                     description = "Optional binding to a global appMatchProfiles entry; omit to follow the global selection"
                 }
-                enum("accessControlMode", listOf("acceptAll", "include", "exclude")) {
+                enum("accessControlMode", listOf("acceptAll", "include", "exclude", "proxyOnly")) {
                     description = "Deprecated fallback app access control mode when appMatchProfiles is not configured"
                     default = "acceptAll"
                 }
@@ -259,6 +259,7 @@ object InputNodes {
                     description = "Optional HTTP V2 relay config for clipboard payloads exceeding thresholdKb (default 50, max 256)"
                     int("thresholdKb") {
                         description = "Size threshold in KB above which payloads upload via HTTP center (1..256)"
+                        range(1, 256)
                         default = 50
                     }
                     objectList(

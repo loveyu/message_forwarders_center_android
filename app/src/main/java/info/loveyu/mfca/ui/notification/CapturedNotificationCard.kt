@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,11 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.notification.CapturedNotificationRecord
 import info.loveyu.mfca.ui.component.formatRelativeTime
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val appIconBitmapCache = ConcurrentHashMap<String, Bitmap>()
+private const val MAX_ICON_PX = 128
+private val appIconBitmapCache = LruCache<String, Bitmap>(64)
 
 @Composable
 internal fun CapturedNotificationCard(
@@ -256,7 +257,7 @@ internal fun AppIconBadge(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(packageName) { mutableStateOf(appIconBitmapCache[packageName]) }
+    var bitmap by remember(packageName) { mutableStateOf(appIconBitmapCache.get(packageName)) }
 
     LaunchedEffect(packageName) {
         if (bitmap == null) {
@@ -291,24 +292,33 @@ internal fun AppIconBadge(
 }
 
 private fun loadAppIconBitmap(context: Context, packageName: String): Bitmap? {
-    appIconBitmapCache[packageName]?.let { return it }
+    appIconBitmapCache.get(packageName)?.let { return it }
     return try {
         val drawable = context.packageManager.getApplicationIcon(packageName)
         val bmp =
             if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                drawable.bitmap
+                val src = drawable.bitmap
+                if (src.width > MAX_ICON_PX || src.height > MAX_ICON_PX) {
+                    val scale = MAX_ICON_PX.toFloat() / maxOf(src.width, src.height)
+                    Bitmap.createScaledBitmap(
+                        src,
+                        (src.width * scale).toInt().coerceAtLeast(1),
+                        (src.height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                } else {
+                    src
+                }
             } else {
-                val w = drawable.intrinsicWidth.coerceIn(1, 128)
-                val h = drawable.intrinsicHeight.coerceIn(1, 128)
+                val w = drawable.intrinsicWidth.coerceIn(1, MAX_ICON_PX)
+                val h = drawable.intrinsicHeight.coerceIn(1, MAX_ICON_PX)
                 Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
                     val canvas = Canvas(it)
                     drawable.setBounds(0, 0, canvas.width, canvas.height)
                     drawable.draw(canvas)
                 }
             }
-        if (appIconBitmapCache.size < 200) {
-            appIconBitmapCache[packageName] = bmp
-        }
+        appIconBitmapCache.put(packageName, bmp)
         bmp
     } catch (_: Exception) {
         null

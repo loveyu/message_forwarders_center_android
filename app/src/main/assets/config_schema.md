@@ -348,7 +348,7 @@ m2m inputs backed by a remote m2m config and a m2m JNI plugin
 | `priority` | int |  | `0` | Auto-switch priority (higher value wins; ties keep config order) |
 | `insecure` | boolean |  | `false` | Skip TLS certificate verification for config download |
 | `appMatchProfile` | string |  |  | Optional binding to a global appMatchProfiles entry; omit to follow the global selection |
-| `accessControlMode` | enum |  | `acceptAll` | Deprecated fallback app access control mode when appMatchProfiles is not configured `acceptAll` / `include` / `exclude` |
+| `accessControlMode` | enum |  | `acceptAll` | Deprecated fallback app access control mode when appMatchProfiles is not configured `acceptAll` / `include` / `exclude` / `proxyOnly` |
 | `packages` | list[string] |  |  | Deprecated fallback package names when appMatchProfiles is not configured |
 | `when` | string |  |  | Enable condition |
 | `deny` | string |  |  | Disable condition |
@@ -513,7 +513,7 @@ Optional HTTP V2 relay config for clipboard payloads exceeding thresholdKb (defa
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
-| `thresholdKb` | int |  | `50` | Size threshold in KB above which payloads upload via HTTP center (1..256) |
+| `thresholdKb` | int |  | `50` | Size threshold in KB above which payloads upload via HTTP center (1..256) _(1–256)_ |
 | `endpoints` | list[object] |  |  | Network-scoped relay center endpoints matched in order via when/deny |
 
 ##### `endpoints`

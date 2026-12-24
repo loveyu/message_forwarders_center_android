@@ -5,6 +5,7 @@ import info.loveyu.mfca.config.models.RuleConfig
 import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.output.OutputType
+import info.loveyu.mfca.pipeline.enrich.EnrichAbortException
 import info.loveyu.mfca.pipeline.expression.evaluateDecodePipeline
 import info.loveyu.mfca.pipeline.expression.executeTwoPhaseFilter
 import info.loveyu.mfca.service.ForwardService
@@ -285,6 +286,15 @@ private fun RuleEngine.traceRule(
                             put("applied", false)
                         }
                 }
+            } catch (e: EnrichAbortException) {
+                enrichTrace =
+                    JSONObject().apply {
+                        put("spec", transform.enrich)
+                        put("applied", false)
+                        put("blocked", true)
+                        put("error", e.message ?: e::class.java.simpleName)
+                    }
+                skipStep = true
             } catch (e: Exception) {
                 enrichTrace =
                     JSONObject().apply {
@@ -323,9 +333,9 @@ private fun RuleEngine.traceRule(
                 (transform.extract != null || transform.format != null || transform.formatSteps != null)
         ) {
             val msgForTransform = inputMessage.copy(headers = currentHeaders)
-            val transformed =
+            val transformedPair =
                 applyTransform(transform, currentData, currentJson, msgForTransform, expressionEngine, rule.name)
-            if (transformed == null) {
+            if (transformedPair == null) {
                 transformTrace =
                     JSONObject().apply {
                         if (transform.extract != null) put("extract", transform.extract)
@@ -334,9 +344,11 @@ private fun RuleEngine.traceRule(
                     }
                 skipStep = true
             } else {
-                val changed = transformed !== currentData
+                val (transformedData, transformedHeaders) = transformedPair
+                val changed = transformedData !== currentData
+                currentHeaders = transformedHeaders
                 if (changed) {
-                    currentData = transformed
+                    currentData = transformedData
                     currentJson = parseJson(currentData)
                 }
                 transformTrace =

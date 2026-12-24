@@ -5,7 +5,7 @@ import info.loveyu.mfca.config.models.LinkRole
 internal fun parseStringOrList(value: Any?): List<String> {
     return when (value) {
         is String -> if (value.isBlank()) emptyList() else listOf(value)
-        is List<*> -> value.mapNotNull { it as? String }
+        is List<*> -> value.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
         else -> emptyList()
     }
 }

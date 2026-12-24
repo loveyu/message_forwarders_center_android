@@ -7,7 +7,6 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -29,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
 import info.loveyu.mfca.clipboard.ClipboardRecord
+import info.loveyu.mfca.ui.theme.LocalIsDarkTheme
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -95,7 +95,7 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
         return
     }
 
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalIsDarkTheme.current
     val previewHtml = remember(r.content, r.contentType, isDark) {
         when (r.contentType) {
             "html" -> htmlToPreviewHtml(r.content, isDark)
@@ -136,8 +136,16 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
             factory = { ctx ->
                 createPreviewWebView(ctx, previewHtml, enableJs)
             },
+            update = { webView ->
+                if (webView.tag != previewHtml) {
+                    webView.tag = previewHtml
+                    webView.loadDataWithBaseURL(null, previewHtml, "text/html", "UTF-8", null)
+                }
+            },
             onRelease = { webView ->
                 webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.removeAllViews()
                 webView.destroy()
             },
             modifier = Modifier

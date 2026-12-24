@@ -1,9 +1,6 @@
 package info.loveyu.mfca.ui.log
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -29,10 +26,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import info.loveyu.mfca.ui.theme.LogDebugColor
-import info.loveyu.mfca.ui.theme.LogErrorColor
-import info.loveyu.mfca.ui.theme.LogInfoColor
-import info.loveyu.mfca.ui.theme.LogWarnColor
+import info.loveyu.mfca.ui.component.copyTextSafely
+import info.loveyu.mfca.ui.theme.LocalIsDarkTheme
+import info.loveyu.mfca.ui.theme.LogDebugColorDark
+import info.loveyu.mfca.ui.theme.LogDebugColorLight
+import info.loveyu.mfca.ui.theme.LogErrorColorDark
+import info.loveyu.mfca.ui.theme.LogErrorColorLight
+import info.loveyu.mfca.ui.theme.LogInfoColorDark
+import info.loveyu.mfca.ui.theme.LogInfoColorLight
+import info.loveyu.mfca.ui.theme.LogWarnColorDark
+import info.loveyu.mfca.ui.theme.LogWarnColorLight
 import info.loveyu.mfca.util.LogEntry
 import info.loveyu.mfca.util.LogLevel
 
@@ -103,12 +106,13 @@ internal fun UnifiedLogFilterBar(
 @Composable
 internal fun SystemLogRow(entry: LogEntry) {
     val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
     val color =
         when (entry.level) {
-            LogLevel.ERROR -> LogErrorColor
-            LogLevel.WARN -> LogWarnColor
-            LogLevel.INFO -> LogInfoColor
-            LogLevel.DEBUG -> LogDebugColor
+            LogLevel.ERROR -> if (isDark) LogErrorColorDark else LogErrorColorLight
+            LogLevel.WARN -> if (isDark) LogWarnColorDark else LogWarnColorLight
+            LogLevel.INFO -> if (isDark) LogInfoColorDark else LogInfoColorLight
+            LogLevel.DEBUG -> if (isDark) LogDebugColorDark else LogDebugColorLight
         }
     PlainLogRow(text = entry.formatted, color = color, context = context)
 }
@@ -130,10 +134,10 @@ internal fun PlainLogRow(text: String, color: Color, context: Context = LocalCon
     )
 }
 
-internal fun syncthingLineColor(text: String, defaultColor: Color): Color =
+internal fun syncthingLineColor(text: String, defaultColor: Color, isDark: Boolean): Color =
     when {
-        text.contains(" ERR ") || text.contains(" FTL ") -> LogErrorColor
-        text.contains(" WRN ") -> LogWarnColor
+        text.contains(" ERR ") || text.contains(" FTL ") -> if (isDark) LogErrorColorDark else LogErrorColorLight
+        text.contains(" WRN ") -> if (isDark) LogWarnColorDark else LogWarnColorLight
         else -> defaultColor
     }
 
@@ -180,28 +184,8 @@ internal fun ClearLogConfirmDialog(
     )
 }
 
-private const val MAX_CLIPBOARD_UTF8_BYTES = 128 * 1024
-
 internal fun copyLogText(context: Context, label: String, text: String, toast: String) {
-    // 按 UTF-8 字节上限安全截断，防止大段中文日志超过 Android 1MB Binder 事务上限触发 TransactionTooLargeException
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    val truncated = bytes.size > MAX_CLIPBOARD_UTF8_BYTES
-    val clipped =
-        if (!truncated) {
-            text
-        } else {
-            var start = bytes.size - MAX_CLIPBOARD_UTF8_BYTES
-            // 跳过 UTF-8 多字节序列的延续字节（10xxxxxx），避免截断产生乱码
-            while (start < bytes.size && (bytes[start].toInt() and 0xC0) == 0x80) start++
-            String(bytes, start, bytes.size - start, Charsets.UTF_8)
-        }
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    runCatching {
-        cm.setPrimaryClip(ClipData.newPlainText(label, clipped))
-        Toast.makeText(context, if (truncated) "日志过长，已复制末尾约 128KB" else toast, Toast.LENGTH_SHORT).show()
-    }.onFailure {
-        Toast.makeText(context, "复制失败：内容超出系统剪贴板限制", Toast.LENGTH_SHORT).show()
-    }
+    copyTextSafely(context, label, text, toast, tailOnTruncate = true)
 }
 
 @Composable
@@ -232,6 +216,7 @@ internal fun UnifiedLogListContent(
         return
     }
     val defaultTextColor = MaterialTheme.colorScheme.onSurface
+    val isDark = LocalIsDarkTheme.current
     androidx.compose.foundation.lazy.LazyColumn(
         state = listState,
         modifier =
@@ -249,7 +234,7 @@ internal fun UnifiedLogListContent(
             items(count = visibleFileLines.size, key = { it }) { idx ->
                 val text = visibleFileLines[idx].text
                 val color =
-                    if (source == UnifiedLogSource.SYNCTHING) syncthingLineColor(text, defaultTextColor)
+                    if (source == UnifiedLogSource.SYNCTHING) syncthingLineColor(text, defaultTextColor, isDark)
                     else defaultTextColor
                 PlainLogRow(text = text, color = color)
             }

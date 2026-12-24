@@ -5,8 +5,11 @@ private const val MAX_PARSE_DEPTH = 64
 internal fun parseExpression(tokens: List<FilterToken>): ParsedFilter {
     if (tokens.isEmpty()) return ParsedFilter(ParsedNodeType.CONSTANT, true)
 
-    val result = parseOr(tokens, mutableListOf(), 0)
-    return result.first
+    val (parsed, remaining) = parseOr(tokens, mutableListOf(), 0)
+    if (remaining.isNotEmpty()) {
+        throw IllegalArgumentException("Unexpected token in filter expression: '${remaining.first().value}'")
+    }
+    return parsed
 }
 
 internal fun parseOr(
@@ -68,7 +71,7 @@ internal fun parsePrimary(
             if (rest.isNotEmpty() && rest.first().type == FilterTokenType.PAREN && rest.first().value == ")") {
                 Pair(expr, rest.drop(1))
             } else {
-                Pair(expr, rest)
+                throw IllegalArgumentException("Unclosed '(' in filter expression")
             }
         }
         token.type == FilterTokenType.NOT -> {
@@ -159,6 +162,7 @@ internal fun parseFunctionCall(name: String, tokens: List<FilterToken>): Pair<Pa
     var remaining = tokens.drop(1)
     val args = mutableListOf<String>()
     val argIsLiteral = mutableListOf<Boolean>()
+    val argTypes = mutableListOf<FilterTokenType>()
 
     while (remaining.isNotEmpty() && !(remaining.first().type == FilterTokenType.PAREN && remaining.first().value == ")")) {
         val tok = remaining.first()
@@ -166,12 +170,14 @@ internal fun parseFunctionCall(name: String, tokens: List<FilterToken>): Pair<Pa
             FilterTokenType.IDENT -> {
                 args.add(tok.value)
                 argIsLiteral.add(false)
+                argTypes.add(tok.type)
             }
             FilterTokenType.STRING, FilterTokenType.NUMBER, FilterTokenType.BOOLEAN -> {
                 args.add(tok.value)
                 argIsLiteral.add(true)
+                argTypes.add(tok.type)
             }
-            else -> Unit
+            else -> throw IllegalArgumentException("Unexpected token '${tok.value}' in function call '$name'")
         }
         remaining = remaining.drop(1)
         if (remaining.isNotEmpty() && remaining.first().type == FilterTokenType.COMMA) {
@@ -181,6 +187,8 @@ internal fun parseFunctionCall(name: String, tokens: List<FilterToken>): Pair<Pa
 
     if (remaining.isNotEmpty() && remaining.first().type == FilterTokenType.PAREN && remaining.first().value == ")") {
         remaining = remaining.drop(1)
+    } else {
+        throw IllegalArgumentException("Unclosed function call '$name'")
     }
 
     // 支持函数调用后紧跟比较运算符（例如 length(items) > 2）
@@ -203,6 +211,7 @@ internal fun parseFunctionCall(name: String, tokens: List<FilterToken>): Pair<Pa
             value = valueStr,
             args = args,
             argIsLiteral = argIsLiteral,
+            argTypes = argTypes,
         ),
         remaining,
     )

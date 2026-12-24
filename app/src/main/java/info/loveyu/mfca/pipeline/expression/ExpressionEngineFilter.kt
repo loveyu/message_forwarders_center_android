@@ -99,6 +99,9 @@ internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, preParse
     return executeFilterUncached(resolved, json, data, headers)
 }
 
+private val REGEX_QUANTIFIER_REGEX = Regex("""^\d+(?:,\d*)?$""")
+private val BARE_NUMBER_REGEX = Regex("""^-?\d+(?:\.\d+)?$""")
+
 private fun escapeQuotedLiteral(value: String, quoteChar: Char): String {
     val escapedBackslash = value.replace("\\", "\\\\")
     return if (quoteChar == '\'') {
@@ -116,8 +119,32 @@ internal fun ExpressionEngine.resolveFilterTemplate(
 ): String {
     val result = StringBuilder()
     var i = 0
+    var inQuote: Char? = null
     while (i < expression.length) {
-        if (expression[i] == '{') {
+        val c = expression[i]
+        // 引号内保留转义序列，防止 \" / \' 误判引号边界
+        if (inQuote != null && c == '\\' && i + 1 < expression.length) {
+            result.append(c).append(expression[i + 1])
+            i += 2
+            continue
+        }
+        if (c == '"' || c == '\'') {
+            inQuote =
+                when {
+                    inQuote == null -> c
+                    inQuote == c -> null
+                    else -> inQuote
+                }
+            result.append(c)
+            i++
+            continue
+        }
+        if (c == '}' && i + 1 < expression.length && expression[i + 1] == '}') {
+            result.append('}')
+            i += 2
+            continue
+        }
+        if (c == '{') {
             if (i + 1 < expression.length && expression[i + 1] == '{') {
                 result.append('{')
                 i += 2
@@ -125,30 +152,28 @@ internal fun ExpressionEngine.resolveFilterTemplate(
             }
             val closeIdx = expression.indexOf('}', i + 1)
             if (closeIdx < 0) {
-                result.append(expression[i])
+                result.append(c)
                 i++
                 continue
             }
-            val expr = expression.substring(i + 1, closeIdx).trim()
-            val resolved = resolveFormatExpression(expr, dataStr, json, headers)
-            val resolvedDouble = resolved.toDoubleOrNull()
-            val prevChar = if (result.isNotEmpty()) result[result.length - 1] else ' '
-            val nextIdx = closeIdx + 1
-            val nextChar = if (nextIdx < expression.length) expression[nextIdx] else ' '
-            val isQuoted = (prevChar == '"' && nextChar == '"') || (prevChar == '\'' && nextChar == '\'')
-            if (isQuoted) {
-                result.append(escapeQuotedLiteral(resolved, nextChar))
-                result.append(nextChar)
-                i = closeIdx + 2
-            } else if (resolvedDouble != null) {
-                result.append(resolved)
+            val rawInner = expression.substring(i + 1, closeIdx)
+            // 引号内的纯正则量词（如 \d{4}、\w{2,5}）原样保留，不当作模板占位符展开
+            if (inQuote != null && REGEX_QUANTIFIER_REGEX.matches(rawInner)) {
+                result.append('{').append(rawInner).append('}')
                 i = closeIdx + 1
+                continue
+            }
+            val resolved = resolveFormatExpression(rawInner.trim(), dataStr, json, headers)
+            if (inQuote != null) {
+                result.append(escapeQuotedLiteral(resolved, inQuote))
+            } else if (BARE_NUMBER_REGEX.matches(resolved)) {
+                result.append(resolved)
             } else {
                 result.append('"').append(escapeQuotedLiteral(resolved, '"')).append('"')
-                i = closeIdx + 1
             }
+            i = closeIdx + 1
         } else {
-            result.append(expression[i])
+            result.append(c)
             i++
         }
     }
@@ -208,15 +233,13 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
             val extracted = resolvePathValue(path, json, headers)
             val value = filter.value ?: ""
 
-            val result = when (filter.operator) {
-                "==" -> extracted?.toString() == value
-                "!=" -> extracted?.toString() != value
-                ">" -> (extracted as? Number)?.toDouble()?.let { it > (value.toDoubleOrNull() ?: 0.0) } ?: false
-                "<" -> (extracted as? Number)?.toDouble()?.let { it < (value.toDoubleOrNull() ?: 0.0) } ?: false
-                ">=" -> (extracted as? Number)?.toDouble()?.let { it >= (value.toDoubleOrNull() ?: 0.0) } ?: false
-                "<=" -> (extracted as? Number)?.toDouble()?.let { it <= (value.toDoubleOrNull() ?: 0.0) } ?: false
-                else -> false
-            }
+            val result =
+                when (filter.operator) {
+                    "==" -> extracted?.toString() == value
+                    "!=" -> extracted?.toString() != value
+                    ">", "<", ">=", "<=" -> compareValues(extracted, filter.operator, value)
+                    else -> false
+                }
             if (debugEnabled) {
                 LogManager.logDebug("EXPR", "Filter CMP [${filter.path}] ${filter.operator} [${filter.value}] -> left=${truncateForLog(extracted)}, result=$result")
             }
@@ -288,12 +311,23 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
                 }
                 return result
             }
-            if (json == null) return true
+            val args = filter.args ?: emptyList()
+            val hasNonHeaderJsonArg =
+                args.indices.any { idx ->
+                    val isIdent =
+                        filter.argTypes?.getOrNull(idx) == FilterTokenType.IDENT ||
+                            (filter.argTypes == null && filter.argIsLiteral?.getOrNull(idx) != true)
+                    if (!isIdent) return@any false
+                    val arg = args[idx]
+                    !arg.startsWith("headers.") && !arg.startsWith("\$headers.")
+                }
+            if (json == null && hasNonHeaderJsonArg) return true
             val fnValue =
                 evaluateFunctionRaw(
                     name = filter.path ?: "",
-                    args = filter.args ?: emptyList(),
+                    args = args,
                     argIsLiteral = filter.argIsLiteral,
+                    argTypes = filter.argTypes,
                     json = json,
                     headers = headers,
                 )
@@ -317,21 +351,37 @@ internal fun ExpressionEngine.evaluateFunctionRaw(
     name: String,
     args: List<String>,
     argIsLiteral: List<Boolean>?,
-    json: JSONObject,
+    json: JSONObject?,
     headers: Map<String, String>?,
+    argTypes: List<FilterTokenType>? = null,
 ): Any? {
     val fn = builtinFunctions[name]
     if (fn == null) {
         LogManager.logWarn("EXPR", "Unknown filter function: $name")
         return UNKNOWN_FUNCTION_SENTINEL
     }
-    val evaluatedArgs = args.mapIndexed { idx, arg ->
-        if (argIsLiteral?.getOrNull(idx) == true) {
-            arg.toLongOrNull() ?: arg.toDoubleOrNull() ?: arg
-        } else {
-            resolvePathValue(arg, json, headers)
-        }
-    }.toTypedArray()
+    val evaluatedArgs =
+        args.mapIndexed { idx, arg ->
+            when (argTypes?.getOrNull(idx)) {
+                FilterTokenType.STRING -> arg
+                FilterTokenType.NUMBER -> arg.toLongOrNull() ?: arg.toDoubleOrNull() ?: arg
+                FilterTokenType.BOOLEAN ->
+                    when (arg) {
+                        "true" -> true
+                        "false" -> false
+                        "null" -> null
+                        else -> arg
+                    }
+                FilterTokenType.IDENT -> resolvePathValue(arg, json, headers)
+                null ->
+                    if (argIsLiteral?.getOrNull(idx) == true) {
+                        arg.toLongOrNull() ?: arg.toDoubleOrNull() ?: arg
+                    } else {
+                        resolvePathValue(arg, json, headers)
+                    }
+                else -> arg
+            }
+        }.toTypedArray()
     return fn.invoke(evaluatedArgs)
 }
 

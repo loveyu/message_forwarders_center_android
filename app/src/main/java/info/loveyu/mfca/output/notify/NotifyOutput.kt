@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
@@ -58,6 +59,14 @@ class NotifyOutput(
 
     companion object {
         private const val DEDUP_INTERVAL_MS = 30_000L // 30秒
+        private const val NOTIFY_ID_MIN = 30_000
+        private const val NOTIFY_ID_SPAN = 1_900_000_000
+        private const val SUMMARY_ID_BASE = 25_000
+        private const val SUMMARY_ID_SPAN = 5_000
+        private const val MAX_TITLE_CHARS = 200
+        private const val MAX_CONTENT_TEXT_CHARS = 500
+        private const val MAX_BIG_TEXT_CHARS = 4096
+        private const val ACTION_OPEN_NOTIFY_HISTORY = "info.loveyu.mfca.ACTION_OPEN_NOTIFY_HISTORY"
 
         // 全局序列号生成器 (0-999 循环)
         private val sequence = AtomicInteger(0)
@@ -70,26 +79,32 @@ class NotifyOutput(
         createNotificationChannel()
     }
 
-    private fun fullChannelId(channelId: String): String = "channel_$channelId"
+    private fun fullChannelId(channelId: String, popup: Boolean = false): String =
+        if (popup) "channel_${channelId}_popup" else "channel_$channelId"
 
     /**
-     * 创建通知渠道
+     * 创建通知渠道（普通与弹窗渠道分离，确保 Android 8+ popup=true 可正常抬头弹窗）
      */
     private fun createNotificationChannel() {
         val channelId = config.channel ?: "default"
         val channelName = config.channel ?: "默认通知"
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val importance = NotificationManager.IMPORTANCE_DEFAULT
-        val channel = NotificationChannel(fullChannelId(channelId), channelName, importance).apply {
+        val defaultChannel = NotificationChannel(fullChannelId(channelId, false), channelName, NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "FlowGate通知: $channelName"
             enableLights(true)
             enableVibration(true)
             setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC)
             setSound(null, null)
         }
-
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.createNotificationChannel(channel)
+        val popupChannel = NotificationChannel(fullChannelId(channelId, true), "$channelName (弹窗)", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "FlowGate弹窗通知: $channelName"
+            enableLights(true)
+            enableVibration(true)
+            setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+        }
+        notificationManager.createNotificationChannel(defaultChannel)
+        notificationManager.createNotificationChannel(popupChannel)
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
@@ -119,18 +134,19 @@ class NotifyOutput(
             val group = notifyOptions.group?.let { expandTemplate(it, item, channelId) }
                 ?: tag
 
-            // 计算 id: 支持模板，默认值为秒级时间戳 * 1000 + 序列号
-            val id = notifyOptions.id?.let { expandTemplate(it, item, channelId) }?.toIntOrNull()
-                ?: generateDefaultId()
+            // 计算 id: 支持模板，映射到独立正整数区间避开 0/-1 与预留系统 ID 段
+            val rawId = notifyOptions.id?.let { expandTemplate(it, item, channelId) }?.toIntOrNull()
+            val id = normalizeNotifyId(rawId ?: generateDefaultId())
 
             // 去重检查并立即原子占位，防止异步拉取图标窗口内并发相同消息穿透去重
+            val dedupEntry = text to now
             var isDup = false
             lastNotify.compute(name) { _, prev ->
                 if (prev != null && prev.first == text && now - prev.second < DEDUP_INTERVAL_MS) {
                     isDup = true
                     prev
                 } else {
-                    text to now
+                    dedupEntry
                 }
             }
             if (isDup) {
@@ -143,16 +159,21 @@ class NotifyOutput(
                 LogManager.logDebug("NOTIFY", "[$name] sending - tag=$tag, group=$group, id=$id, title=$title, hasIcon=${iconUrl != null}, popup=$popup")
             }
 
-            // 异步获取图标并发送通知；用 AtomicBoolean + invokeOnCompletion 确保 shutdown 取消时回调也能按时结束
+            // 异步获取图标并发送通知；失败/取消时回滚去重占位，确保队列重试不被误吞
             val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
             fun deliverOnce(ok: Boolean) {
+                if (!ok) lastNotify.remove(name, dedupEntry)
                 if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
             }
             val job =
                 scope.launch {
                     try {
                         val iconBitmap = iconCacheManager.getIcon(iconUrl, fixedIconId)
-                        showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
+                        val sent = showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
+                        if (!sent) {
+                            deliverOnce(false)
+                            return@launch
+                        }
                         // 记录通知到历史数据库
                         saveNotifyHistory(
                             notifyId = id, title = title, content = content,
@@ -189,15 +210,17 @@ class NotifyOutput(
     }
 
     /**
-     * 生成默认 id: 秒级时间戳 * 1000 + 序列号 (确保非1)
+     * 生成默认 id（落入独立正整数区间）
      */
     private fun generateDefaultId(): Int {
         val timestamp = System.currentTimeMillis() / 1000
         val seq = sequence.incrementAndGet() % 1000
-        var id = (timestamp * 1000 + seq).toInt()
-        // 避免与前台通知 ID (=1) 冲突
-        if (id == 1) id = 1001
-        return id
+        return normalizeNotifyId((timestamp * 1000 + seq).toInt())
+    }
+
+    private fun normalizeNotifyId(raw: Int): Int {
+        if (raw >= NOTIFY_ID_MIN) return raw
+        return NOTIFY_ID_MIN + ((raw and 0x7fffffff) % NOTIFY_ID_SPAN)
     }
 
     /**
@@ -337,17 +360,23 @@ class NotifyOutput(
             val dataStr = item.text
             if (dataStr.startsWith("{")) {
                 val json = JSONObject(dataStr)
-                // 内容字段：直接读取
-                if (json.has("title") && options.title == null) options.title = json.getString("title")
-                if (json.has("message") && options.message == null) options.message = json.getString("message")
-                if (json.has("icon") && options.icon == null) options.icon = json.getString("icon")
-                if (json.has("fixedIcon") && options.fixedIcon == null) options.fixedIcon = json.getString("fixedIcon")
-                // 控制字段：使用 notify 前缀 (notifyTag/notifyGroup/notifyId/notifyPopup/notifyPersistent)
-                if (json.has("notifyTag") && options.tag == null) options.tag = json.getString("notifyTag")
-                if (json.has("notifyGroup") && options.group == null) options.group = json.getString("notifyGroup")
-                if (json.has("notifyId") && options.id == null) options.id = json.getString("notifyId")
-                if (json.has("notifyPopup") && options.popup == null) options.popup = json.getBoolean("notifyPopup")
-                if (json.has("notifyPersistent") && options.persistent == null) options.persistent = json.getBoolean("notifyPersistent")
+                fun optNonNullString(key: String): String? =
+                    if (!json.has(key) || json.isNull(key)) null else json.optString(key, "").takeIf { it.isNotEmpty() }
+                fun optNonNullBoolean(key: String): Boolean? =
+                    if (!json.has(key) || json.isNull(key)) null else when (val v = json.opt(key)) {
+                        is Boolean -> v
+                        is String -> v.toBooleanStrictOrNull()
+                        else -> null
+                    }
+                if (options.title == null) options.title = optNonNullString("title")
+                if (options.message == null) options.message = optNonNullString("message")
+                if (options.icon == null) options.icon = optNonNullString("icon")
+                if (options.fixedIcon == null) options.fixedIcon = optNonNullString("fixedIcon")
+                if (options.tag == null) options.tag = optNonNullString("notifyTag")
+                if (options.group == null) options.group = optNonNullString("notifyGroup")
+                if (options.id == null) options.id = optNonNullString("notifyId")
+                if (options.popup == null) options.popup = optNonNullBoolean("notifyPopup")
+                if (options.persistent == null) options.persistent = optNonNullBoolean("notifyPersistent")
             }
         } catch (e: Exception) {
             // 不是 JSON 格式，忽略
@@ -369,7 +398,7 @@ class NotifyOutput(
     }
 
     /**
-     * 显示通知
+     * 显示通知，返回主通知是否发送成功。
      */
     private fun showNotification(
         channelId: String,
@@ -381,89 +410,85 @@ class NotifyOutput(
         iconBitmap: Bitmap?,
         popup: Boolean?,
         persistent: Boolean?
-    ) {
+    ): Boolean {
         // 检查通知权限
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
                 LogManager.logWarn("INTERNAL", "Notification permission not granted, skipped: $name")
-                return
+                return false
             }
         }
 
-        // 创建点击意图 - 打开通知历史页面并定位到该通知
+        val displayTitle = title.take(MAX_TITLE_CHARS)
+        val displaySummary = content.take(MAX_CONTENT_TEXT_CHARS)
+        val displayBigText = content.take(MAX_BIG_TEXT_CHARS)
+
+        // 创建独立隔离的点击意图 - 打开通知历史页面并定位到该通知
         val intent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_NOTIFY_HISTORY
+            data = Uri.parse("mfca://notify/${Uri.encode(tag)}/$id")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("notify_id", id)
             putExtra("highlight", true)
         }
-        val pendingIntentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
+        val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pendingIntent = PendingIntent.getActivity(context, id, intent, pendingIntentFlags)
 
         // 构建通知（必须与 createNotificationChannel 注册的渠道 ID 完全一致）
-        val effectiveChannelId = fullChannelId(channelId)
+        val effectiveChannelId = fullChannelId(channelId, popup == true)
         val selfExtras =
             Bundle().apply {
                 putBoolean(NotificationCaptureService.EXTRA_SELF_OUTPUT_NOTIFY, true)
             }
         val builder = NotificationCompat.Builder(context, effectiveChannelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentTitle(displayTitle)
+            .setContentText(displaySummary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(displayBigText))
+            .setPriority(if (popup == true) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setGroup(group)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addExtras(selfExtras)
 
-        // 设置大图标
-        iconBitmap?.let {
-            builder.setLargeIcon(it)
-        }
-
-        // 设置弹出窗口
+        iconBitmap?.let { builder.setLargeIcon(it) }
         if (popup == true) {
-            builder.setPriority(NotificationCompat.PRIORITY_HIGH)
             builder.setCategory(NotificationCompat.CATEGORY_MESSAGE)
         }
-
-        // 设置持久化通知
         if (persistent == true) {
             builder.setOngoing(true)
             builder.setPriority(NotificationCompat.PRIORITY_LOW)
         }
 
-        // 发送通知
-        val notification = builder.build()
         val nm = NotificationManagerCompat.from(context)
-        nm.notify(tag, id, notification)
+        val mainSent =
+            runCatching { nm.notify(tag, id, builder.build()) }
+                .onFailure { e -> LogManager.logError("INTERNAL", "Main notify failed ($name): ${e.message}") }
+                .isSuccess
+        if (!mainSent) return false
 
-        // 发送分组摘要通知 (Android 7.0+ 需要 summary 通知才能正确折叠)
-        val summaryId = group.hashCode()
+        // 分组摘要通知使用独立 tag/ID 并附带 selfExtras，失败不影响主通知结果
+        val summaryId = SUMMARY_ID_BASE + ((group.hashCode() and 0x7fffffff) % SUMMARY_ID_SPAN)
+        val summaryTag = "summary:$group"
         val summaryBuilder = NotificationCompat.Builder(context, effectiveChannelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(content)
-                    .setSummaryText(name)
-            )
+            .setContentTitle(displayTitle)
+            .setContentText(displaySummary)
+            .setStyle(NotificationCompat.InboxStyle().setSummaryText(name))
             .setGroup(group)
             .setGroupSummary(true)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addExtras(selfExtras)
         if (popup == true) {
             summaryBuilder.setPriority(NotificationCompat.PRIORITY_HIGH)
         }
-        nm.notify(group, summaryId, summaryBuilder.build())
+        runCatching { nm.notify(summaryTag, summaryId, summaryBuilder.build()) }
+            .onFailure { e -> LogManager.logWarn("INTERNAL", "Summary notify failed ($name): ${e.message}") }
 
-        LogManager.logDebug("INTERNAL", "Notification sent via $name: $title (tag=$tag, group=$group, id=$id)")
+        LogManager.logDebug("INTERNAL", "Notification sent via $name: $displayTitle (tag=$tag, group=$group, id=$id)")
+        return true
     }
 }

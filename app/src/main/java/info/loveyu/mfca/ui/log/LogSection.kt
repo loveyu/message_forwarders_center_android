@@ -2,11 +2,9 @@
 
 package info.loveyu.mfca.ui.log
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,6 +33,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.LocalIsDarkTheme
 import info.loveyu.mfca.ui.theme.LogDebugColorDark
 import info.loveyu.mfca.ui.theme.LogDebugColorLight
@@ -75,12 +74,15 @@ fun LogSection(
     val currentLogLevel by LogManager.logLevelFlow.collectAsState()
 
     var autoScrollToBottom by remember { mutableStateOf(true) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
-            .collect { (scrolling, canScrollForward) ->
-                // 仅在用户主动滑动时更新追底意愿，避免批量刷入日志或卡片高度变化误停追底
-                if (scrolling) {
-                    autoScrollToBottom = !canScrollForward
+        snapshotFlow { isDragged to listState.canScrollForward }
+            .collect { (dragged, canScrollForward) ->
+                // 仅在用户主动向上拖拽离开底部时暂停追底；一旦重新触底或列表不再可向下滚动，立即恢复追底
+                if (!canScrollForward) {
+                    autoScrollToBottom = true
+                } else if (dragged) {
+                    autoScrollToBottom = false
                 }
             }
     }
@@ -88,7 +90,7 @@ fun LogSection(
     val lastLogId = logs.lastOrNull()?.id
     LaunchedEffect(lastLogId, autoScrollToBottom) {
         if (logs.isEmpty() || !autoScrollToBottom) return@LaunchedEffect
-        listState.scrollToItem(logs.lastIndex)
+        listState.scrollToItem(logs.lastIndex, Int.MAX_VALUE / 2)
     }
 
     fun copyAllLogs() {
@@ -98,9 +100,7 @@ fun LogSection(
             return
         }
         val allLogs = snapshot.joinToString(separator = "\n") { it.formatted }
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("logs_all", allLogs))
-        Toast.makeText(context, "已复制全部日志", Toast.LENGTH_SHORT).show()
+        copyTextSafely(context, "logs_all", allLogs, "已复制全部日志", tailOnTruncate = true)
     }
 
     Card(modifier = modifier) {
@@ -140,7 +140,10 @@ fun LogSection(
                     isAllLogcatEnabled = LogManager.isAllLogcatEnabled()
                 },
                 onCopyAllLogs = ::copyAllLogs,
-                onClearLogs = { LogManager.clearLogs() },
+                onClearLogs = {
+                    autoScrollToBottom = true
+                    LogManager.clearLogs()
+                },
             )
 
             HorizontalDivider(
@@ -168,15 +171,7 @@ fun LogSection(
                                 .pointerInput(entry.id) {
                                     detectTapGestures(
                                         onTap = {
-                                            val clipboard =
-                                                context.getSystemService(
-                                                    Context.CLIPBOARD_SERVICE,
-                                                ) as ClipboardManager
-                                            clipboard.setPrimaryClip(
-                                                ClipData.newPlainText("log", entry.formatted),
-                                            )
-                                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT)
-                                                .show()
+                                            copyTextSafely(context, "log", entry.formatted, "已复制")
                                         },
                                         onDoubleTap = { copyAllLogs() },
                                     )

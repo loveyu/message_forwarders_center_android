@@ -90,6 +90,10 @@ fun FloatingSearchBar(
                     .imePadding()
                     .padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
+            // 仅在输入框进入组合树后再请求焦点，避免 AnimatedVisibility 首帧未挂载导致 IllegalStateException
+            LaunchedEffect(Unit) {
+                runCatching { focusRequester.requestFocus() }
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -123,12 +127,6 @@ fun FloatingSearchBar(
                     textStyle = MaterialTheme.typography.bodyLarge,
                 )
             }
-        }
-    }
-
-    LaunchedEffect(visible) {
-        if (visible) {
-            focusRequester.requestFocus()
         }
     }
 }

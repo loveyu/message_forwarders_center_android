@@ -207,13 +207,6 @@ internal object InputConfigParser {
         }
     }
 
-    private fun parseStringOrList(raw: Any?): List<String> =
-        when (raw) {
-            is String -> listOf(raw)
-            is List<*> -> raw.mapNotNull { it?.toString() }
-            else -> emptyList()
-        }
-
     private fun parseNotificationDedupFilter(raw: Any?): NotificationDedupConfig {
         val map = raw as? Map<*, *> ?: return NotificationDedupConfig()
         val appsRaw = map["apps"] as? List<*> ?: emptyList<Any>()
@@ -253,7 +246,8 @@ internal object InputConfigParser {
                 if (asInt != null) {
                     asInt.coerceAtLeast(1)
                 } else {
-                    (Duration(trimmed).millis / 1000L).toInt().coerceAtLeast(1)
+                    val seconds = (Duration(trimmed).millis / 1000L).toInt()
+                    if (seconds <= 0) 20 else seconds
                 }
             }
             else -> 20

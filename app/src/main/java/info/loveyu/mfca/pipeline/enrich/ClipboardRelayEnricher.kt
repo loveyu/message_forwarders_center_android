@@ -2,6 +2,7 @@ package info.loveyu.mfca.pipeline.enrich
 
 import android.content.Context
 import android.util.Base64
+import info.loveyu.mfca.config.models.ActionInputConfig
 import info.loveyu.mfca.config.models.ClipboardRelayConfig
 import info.loveyu.mfca.config.models.ClipboardRelayEndpointConfig
 import info.loveyu.mfca.input.InputManager
@@ -12,6 +13,7 @@ import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -25,7 +27,10 @@ import java.util.concurrent.TimeUnit
  * 超过 `relay.thresholdKb`（默认 50KB，上限 256KB）时，按当前网络条件匹配 endpoint 执行 HTTP PUT 上传，
  * 并将 `content` 替换为 V2 引用字符串、`relayType` 置为 `image-v2` / `text-v2`；未超限则原样透传。
  */
-class ClipboardRelayEnricher(private val context: Context?) : Enricher {
+class ClipboardRelayEnricher(
+    private val context: Context?,
+    private val configLookup: (String) -> ActionInputConfig? = InputManager::getActionInputConfigByName,
+) : Enricher {
 
     override val type: String = "clipboardRelay"
 
@@ -41,13 +46,19 @@ class ClipboardRelayEnricher(private val context: Context?) : Enricher {
         val isImage = actionType == "clipboardImage" || actionType == "latestImage"
         val isText = actionType == "clipboardText"
         val baseType = if (isImage) "image" else if (isText) "text" else return json
-        json.put("relayType", baseType)
 
         val content = json.optString("content", "")
-        if (content.isEmpty()) return json
+        if (content.isEmpty()) {
+            json.put("relayType", baseType)
+            return json
+        }
 
-        val actionCfg = InputManager.getActionInputConfigByName(parameter) ?: return json
-        val relayCfg = actionCfg.relay ?: return json
+        val actionCfg = configLookup(parameter)
+        val relayCfg = actionCfg?.relay
+        if (actionCfg == null || relayCfg == null) {
+            json.put("relayType", baseType)
+            return json
+        }
         val thresholdBytes = relayCfg.thresholdBytes
 
         val rawBytes =
@@ -56,23 +67,22 @@ class ClipboardRelayEnricher(private val context: Context?) : Enricher {
                     Base64.decode(content, Base64.DEFAULT)
                 } catch (e: IllegalArgumentException) {
                     LogManager.logWarn("ENRICH", "clipboardRelay invalid base64: ${e.message}")
-                    return null
+                    throw EnrichAbortException("clipboardRelay invalid base64: ${e.message}")
                 }
             } else {
                 content.toByteArray(Charsets.UTF_8)
             }
 
         if (rawBytes.size <= thresholdBytes) {
+            json.put("relayType", baseType)
             return json
         }
 
         val endpoint = selectEndpoint(relayCfg)
         if (endpoint == null) {
-            LogManager.logWarn(
-                "ENRICH",
-                "clipboardRelay payload=${rawBytes.size}B > ${thresholdBytes}B, no matching endpoint for current network",
-            )
-            return null
+            val msg = "clipboardRelay payload=${rawBytes.size}B > ${thresholdBytes}B, no matching endpoint for current network"
+            LogManager.logWarn("ENRICH", msg)
+            throw EnrichAbortException(msg)
         }
 
         val clientName = endpoint.client.ifBlank { actionCfg.deviceName.orEmpty().ifBlank { "android" } }
@@ -92,8 +102,8 @@ class ClipboardRelayEnricher(private val context: Context?) : Enricher {
 
         val uploaded = withContext(Dispatchers.IO) { putToCenter(endpoint, clientName, msgId, uploadBytes, mimeType) }
         if (!uploaded) {
-            // 超限且上传失败时阻断发送，避免大包打爆 MQTT broker 1MB 上限
-            return null
+            // 超限且上传失败时阻断当前步骤，避免大包打爆 MQTT broker 上限
+            throw EnrichAbortException("clipboardRelay upload failed for payload=${rawBytes.size}B")
         }
 
         val sha1 = computeSha1Hex(rawBytes)
@@ -124,15 +134,16 @@ class ClipboardRelayEnricher(private val context: Context?) : Enricher {
         mimeType: String,
     ): Boolean {
         val url = "${endpoint.url.trimEnd('/')}/client/$clientName/$msgId"
-        val reqBuilder =
-            Request.Builder()
-                .url(url)
-                .put(bodyBytes.toRequestBody(mimeType.toMediaType()))
-        if (endpoint.token.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${endpoint.token}")
-        }
         val redactedUrl = SensitiveRedactor.redactUrl(url)
         return try {
+            val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+            val reqBuilder =
+                Request.Builder()
+                    .url(url)
+                    .put(bodyBytes.toRequestBody(mediaType))
+            if (endpoint.token.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${endpoint.token}")
+            }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val errBody =

@@ -104,8 +104,17 @@ private fun UnifiedLogScreen(
 
     var sourceName by rememberSaveable { mutableStateOf(initialSource.name) }
     val source = UnifiedLogSource.fromName(sourceName)
-    val udp2rawNames = remember(initialUdp2RawName) { UnifiedLogDataSource.listUdp2RawNames(context, initialUdp2RawName) }
-    var selectedUdp2Raw by rememberSaveable { mutableStateOf(udp2rawNames.firstOrNull()) }
+    var udp2rawNames by remember(initialUdp2RawName) {
+        mutableStateOf(listOfNotNull(initialUdp2RawName?.takeIf { it.isNotBlank() }))
+    }
+    var selectedUdp2Raw by rememberSaveable { mutableStateOf(initialUdp2RawName?.takeIf { it.isNotBlank() }) }
+    LaunchedEffect(initialUdp2RawName) {
+        val loaded = withContext(Dispatchers.IO) { UnifiedLogDataSource.listUdp2RawNames(context, initialUdp2RawName) }
+        udp2rawNames = loaded
+        if (selectedUdp2Raw == null || selectedUdp2Raw !in loaded) {
+            selectedUdp2Raw = loaded.firstOrNull()
+        }
+    }
     var onlyDns by remember(source) { mutableStateOf(source == UnifiedLogSource.M2M && initialOnlyDns) }
     var onlyStderrOrWarn by remember(source) { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }

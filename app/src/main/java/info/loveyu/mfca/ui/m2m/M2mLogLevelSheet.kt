@@ -16,12 +16,15 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -30,6 +33,7 @@ internal fun M2mLogLevelSheet(
     onDismiss: () -> Unit,
 ) {
     val focusCandidateName = uiState.runningCandidateName ?: uiState.activeCandidateName
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -60,7 +64,9 @@ internal fun M2mLogLevelSheet(
                     enabled = focusCandidateName != null,
                     onClick = {
                         if (focusCandidateName != null) {
-                            M2mManager.setOverrideLogLevel(focusCandidateName, null)
+                            scope.launch(Dispatchers.IO) {
+                                M2mManager.setOverrideLogLevel(focusCandidateName, null)
+                            }
                         }
                     },
                     label = { Text("跟随配置") },
@@ -71,7 +77,9 @@ internal fun M2mLogLevelSheet(
                         enabled = focusCandidateName != null,
                         onClick = {
                             if (focusCandidateName != null) {
-                                M2mManager.setOverrideLogLevel(focusCandidateName, level)
+                                scope.launch(Dispatchers.IO) {
+                                    M2mManager.setOverrideLogLevel(focusCandidateName, level)
+                                }
                             }
                         },
                         label = { Text(level.name) },

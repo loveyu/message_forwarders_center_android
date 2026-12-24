@@ -5,15 +5,15 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import java.util.Calendar
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * 通知历史数据库帮助类
  * 存储通过 NotifyOutput 发送的通知记录
  */
-class NotifyHistoryDbHelper(context: Context) :
+class NotifyHistoryDbHelper private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
@@ -50,8 +50,10 @@ class NotifyHistoryDbHelper(context: Context) :
         const val COL_PERSISTENT = "persistent"
         const val COL_CREATED_AT = "createdAt"
 
-        // 默认最大保留记录数
+        // 默认最大保留记录数与单条大字段安全上限（避免触发 Android 2MB CursorWindow 崩溃）
         const val DEFAULT_MAX_RECORDS = 1000
+        private const val MAX_RAW_DATA_CHARS = 256 * 1024
+        private const val MAX_CONTENT_CHARS = 128 * 1024
 
         private val SUMMARY_COLUMNS =
             arrayOf(
@@ -115,11 +117,25 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun insert(record: NotifyRecord): Long {
         val db = writableDatabase
+        val safeContent =
+            if (record.content.length > MAX_CONTENT_CHARS) {
+                record.content.take(MAX_CONTENT_CHARS) + "\n...(truncated)"
+            } else {
+                record.content
+            }
+        val safeRawData =
+            record.rawData?.let { raw ->
+                if (raw.length > MAX_RAW_DATA_CHARS) {
+                    raw.take(MAX_RAW_DATA_CHARS) + "\n...(truncated)"
+                } else {
+                    raw
+                }
+            }
         val values = ContentValues().apply {
             put(COL_NOTIFY_ID, record.notifyId)
             put(COL_TITLE, record.title)
-            put(COL_CONTENT, record.content)
-            put(COL_RAW_DATA, record.rawData)
+            put(COL_CONTENT, safeContent)
+            put(COL_RAW_DATA, safeRawData)
             put(COL_OUTPUT_NAME, record.outputName)
             put(COL_CHANNEL, record.channel)
             put(COL_TAG, record.tag)
@@ -132,7 +148,7 @@ class NotifyHistoryDbHelper(context: Context) :
             put(COL_CREATED_AT, record.createdAt)
         }
         return db.insert(TABLE_NAME, null, values).also {
-            if (it > 0) _changeVersion.value += 1
+            if (it > 0) _changeVersion.update { v -> v + 1 }
         }
     }
 
@@ -146,7 +162,7 @@ class NotifyHistoryDbHelper(context: Context) :
         timeRange: TimeRange = TimeRange.ALL,
         limit: Int = 100,
         offset: Int = 0,
-        includeRawData: Boolean = true,
+        includeRawData: Boolean = false,
     ): List<NotifyRecord> {
         val db = readableDatabase
         val selection = buildSelection(keyword, sourceRule, outputName, timeRange)
@@ -199,8 +215,20 @@ class NotifyHistoryDbHelper(context: Context) :
      */
     fun getPositionByNotifyId(notifyId: Int, keyword: String? = null): Int {
         val db = readableDatabase
-        // 先查到记录的 createdAt
-        val target = queryByNotifyId(notifyId) ?: return -1
+        // 仅投影 createdAt，避免为定位拉回完整 rawData
+        val targetCreatedAt =
+            db.query(
+                    TABLE_NAME,
+                    arrayOf(COL_CREATED_AT),
+                    "$COL_NOTIFY_ID = ?",
+                    arrayOf(notifyId.toString()),
+                    null,
+                    null,
+                    "$COL_CREATED_AT DESC",
+                    "1",
+                )
+                .use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+                ?: return -1
         // 统计 createdAt 大于目标记录的条数，即为目标位置
         val selection = buildSelection(keyword, null, null, TimeRange.ALL)
         val fullSelection = if (selection.isNullOrEmpty()) {
@@ -209,7 +237,7 @@ class NotifyHistoryDbHelper(context: Context) :
             "$selection AND $COL_CREATED_AT > ?"
         }
         val baseArgs = buildSelectionArgs(keyword, null, null, TimeRange.ALL)
-        val args = baseArgs.toList() + target.createdAt.toString()
+        val args = baseArgs.toList() + targetCreatedAt.toString()
 
         return db.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_NAME WHERE $fullSelection",
@@ -285,7 +313,7 @@ class NotifyHistoryDbHelper(context: Context) :
     fun deleteById(id: Long): Boolean {
         val db = writableDatabase
         val deleted = db.delete(TABLE_NAME, "$COL_ID = ?", arrayOf(id.toString())) > 0
-        if (deleted) _changeVersion.value += 1
+        if (deleted) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -302,7 +330,7 @@ class NotifyHistoryDbHelper(context: Context) :
             val args = chunk.map { it.toString() }.toTypedArray()
             totalDeleted += db.delete(TABLE_NAME, "$COL_ID IN ($placeholders)", args)
         }
-        if (totalDeleted > 0) _changeVersion.value += 1
+        if (totalDeleted > 0) _changeVersion.update { it + 1 }
         return totalDeleted
     }
 
@@ -312,7 +340,7 @@ class NotifyHistoryDbHelper(context: Context) :
     fun deleteAll(): Int {
         val db = writableDatabase
         val deleted = db.delete(TABLE_NAME, null, null)
-        if (deleted > 0) _changeVersion.value += 1
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -333,7 +361,7 @@ class NotifyHistoryDbHelper(context: Context) :
         } else {
             db.delete(TABLE_NAME, selection, selectionArgs)
         }
-        if (deleted > 0) _changeVersion.value += 1
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -354,6 +382,7 @@ class NotifyHistoryDbHelper(context: Context) :
             "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME ORDER BY $COL_CREATED_AT DESC LIMIT -1 OFFSET $maxRecords)",
             null
         )
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -438,41 +467,5 @@ class NotifyHistoryDbHelper(context: Context) :
             persistent = cursor.getInt(cursor.getColumnIndexOrThrow(COL_PERSISTENT)) == 1,
             createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(COL_CREATED_AT))
         )
-    }
-}
-
-/**
- * 时间范围筛选
- */
-enum class TimeRange(val label: String) {
-    ALL("全部"),
-    TODAY("今天"),
-    WEEK("近7天"),
-    MONTH("近30天");
-
-    companion object {
-        fun todayCutoff(): Long {
-            return Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-        }
-
-        fun weekCutoff(): Long {
-            return System.currentTimeMillis() - 7 * 86400000L
-        }
-
-        fun monthCutoff(): Long {
-            return System.currentTimeMillis() - 30 * 86400000L
-        }
-    }
-
-    fun effectiveCutoff(): Long = when (this) {
-        ALL -> 0
-        TODAY -> todayCutoff()
-        WEEK -> weekCutoff()
-        MONTH -> monthCutoff()
     }
 }

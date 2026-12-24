@@ -77,27 +77,29 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         iconMd5: String,
         appName: String,
     ): String? {
-        memoryCache[iconMd5]?.let { return it }
+        // 缓存键纳入 baseUrl 与 tag，避免切换上传目标或资源标签时命中陈旧 URL
+        val cacheKey = "${cfg.baseUrl.trimEnd('/')}|${cfg.tag}|$iconMd5"
+        memoryCache[cacheKey]?.let { return it }
 
-        val lock = lockFor(iconMd5)
+        val lock = lockFor(cacheKey)
         lock.lock()
         try {
-            memoryCache[iconMd5]?.let { return it }
-            dbHelper?.get(iconMd5)?.let {
-                cacheMemoryOnly(iconMd5, it)
+            memoryCache[cacheKey]?.let { return it }
+            dbHelper?.get(cacheKey)?.let {
+                cacheMemoryOnly(cacheKey, it)
                 return it
             }
 
             val existing = checkRemote(client, cfg, iconMd5)
             if (existing != null) {
-                cacheUrl(iconMd5, existing)
+                cacheUrl(cacheKey, existing)
                 return existing
             }
 
             val bytes = Base64.decode(iconBase64, Base64.DEFAULT)
             val uploaded = uploadRemote(client, cfg, bytes, "icon_$iconMd5.png", "$appName-通知图标")
             if (uploaded != null) {
-                cacheUrl(iconMd5, uploaded)
+                cacheUrl(cacheKey, uploaded)
                 return uploaded
             }
             return null

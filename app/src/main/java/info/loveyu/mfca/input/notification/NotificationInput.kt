@@ -11,6 +11,7 @@ import info.loveyu.mfca.input.InputSource
 import info.loveyu.mfca.input.InputType
 import info.loveyu.mfca.notification.CapturedNotificationDbHelper
 import info.loveyu.mfca.notification.CapturedNotificationRecord
+import info.loveyu.mfca.pipeline.expression.compileRegexPattern
 import info.loveyu.mfca.util.LogManager
 import org.json.JSONObject
 import java.util.UUID
@@ -201,35 +202,8 @@ internal class NotificationIgnorePreFilter(rules: List<NotificationIgnoreRule>) 
         return null
     }
 
-    private fun compilePattern(raw: String): Regex? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        val (pattern, options) =
-            if (trimmed.startsWith('/')) {
-                val lastSlash = trimmed.lastIndexOf('/')
-                if (lastSlash > 0) {
-                    val body = trimmed.substring(1, lastSlash)
-                    val flags = trimmed.substring(lastSlash + 1)
-                    val opts =
-                        buildSet {
-                            if ('i' in flags) add(RegexOption.IGNORE_CASE)
-                            if ('m' in flags) add(RegexOption.MULTILINE)
-                            if ('s' in flags) add(RegexOption.DOT_MATCHES_ALL)
-                        }
-                    body to opts
-                } else {
-                    trimmed to emptySet()
-                }
-            } else {
-                trimmed to emptySet()
-            }
-        return try {
-            Regex(pattern, options)
-        } catch (e: Exception) {
-            LogManager.logWarn("NOTI_INPUT", "Invalid ignoreFilter regex '$raw': ${e.message}")
-            null
-        }
-    }
+    private fun compilePattern(raw: String): Regex? =
+        compileRegexPattern(raw, logTag = "NOTI_INPUT")
 }
 
 /**

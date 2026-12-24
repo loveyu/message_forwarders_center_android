@@ -2,6 +2,8 @@ package info.loveyu.mfca.output
 
 import info.loveyu.mfca.config.models.QueueRefConfig
 import info.loveyu.mfca.queue.QueueItem
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Fan-out output that delivers the same message to multiple link outputs independently.
@@ -25,8 +27,22 @@ class MultiOutput(
     override fun subTargets(): List<Output> = subOutputs
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
-        subOutputs.forEach { it.send(item, null) }
-        callback?.invoke(true)
+        if (subOutputs.isEmpty()) {
+            callback?.invoke(false)
+            return
+        }
+        val remaining = AtomicInteger(subOutputs.size)
+        val anySuccess = AtomicBoolean(false)
+        subOutputs.forEach { sub ->
+            val subDone = AtomicBoolean(false)
+            sub.send(item) { ok ->
+                if (!subDone.compareAndSet(false, true)) return@send
+                if (ok) anySuccess.set(true)
+                if (remaining.decrementAndGet() == 0) {
+                    callback?.invoke(anySuccess.get())
+                }
+            }
+        }
     }
 
     override fun isAvailable(): Boolean = subOutputs.any { it.isAvailable() }

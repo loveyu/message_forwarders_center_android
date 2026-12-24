@@ -8,12 +8,15 @@ import android.database.sqlite.SQLiteOpenHelper
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-class ClipboardHistoryDbHelper(context: Context) :
+class ClipboardHistoryDbHelper private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
+
+    private val appContext = context.applicationContext
 
     companion object {
         const val DATABASE_NAME = "clipboard_history.db"
@@ -45,15 +48,14 @@ class ClipboardHistoryDbHelper(context: Context) :
 
         const val DEFAULT_MAX_RECORDS = 1000
         private const val CLEANUP_INTERVAL = 20
-
-        private val sha1Digest by lazy { MessageDigest.getInstance("SHA-1") }
+        private const val MAX_CONTENT_CHARS = 512 * 1024
+        private const val PREVIEW_CONTENT_CHARS = 2000
+        private const val MAX_LAST_PASSED_ENTRIES = 1000
+        private const val LAST_PASSED_TTL_MS = 60 * 60 * 1000L
 
         /**
-         * 记录 clipboardNew 过滤函数最近一次通过（返回 true）的时间戳
+         * 记录 clipboardUpdateBefore 过滤函数最近一次通过的时间戳
          * Key: contentHash, Value: 通过时的 System.currentTimeMillis()
-         *
-         * 仅在过滤通过时更新，被拒绝的消息不会刷新此时间戳，
-         * 避免被拒绝消息的历史写入（updatedAt 刷新）导致窗口无限延长。
          */
         private val lastPassedTime = ConcurrentHashMap<String, Long>()
 
@@ -98,77 +100,27 @@ class ClipboardHistoryDbHelper(context: Context) :
         }
 
         /**
-         * 更新 lastPassedTime 缓存，记录当前时间为通过时间
+         * 更新 lastPassedTime 缓存，记录当前时间为通过时间（带容量/TTL 淘汰防内存泄漏）
          */
         fun updateLastPassedTime(text: String) {
             if (text.isEmpty()) return
-            val hash = sha1(text)
-            lastPassedTime[hash] = System.currentTimeMillis()
-        }
-
-        /**
-         * 检查内容是否为新内容，或者距离上次通过过滤已超过指定时长
-         * 用于 clipboardNew 过滤函数，确保在写入历史之前调用
-         *
-         * 判断逻辑：
-         *   1. 优先检查内存缓存（lastPassedTime）：仅记录过滤通过的时间，
-         *      被拒绝消息不会刷新，确保时间窗口基于上次实际通过的时间
-         *   2. 回退到数据库查询：用于应用重启后缓存丢失的场景
-         *
-         * @return true 表示内容是新的（未在历史中）或者距上次通过已超过 maxAgeMs 毫秒
-         */
-        fun isNotRecentlyUpdated(context: Context, text: String, maxAgeMs: Long = 10_000L): Boolean {
-            if (text.isEmpty()) return false
-            val hash = sha1(text)
             val now = System.currentTimeMillis()
-
-            // 优先检查内存缓存：仅当过滤通过时才更新，避免被拒绝消息刷新时间窗口
-            val lastPassed = lastPassedTime[hash]
-            if (lastPassed != null && (now - lastPassed) <= maxAgeMs) {
-                return false // 近期已通过过滤，拒绝
-            }
-
-            // 回退到数据库查询（应用重启后缓存丢失的场景）
-            val helper = getInstance(context)
-            val result = try {
-                val db = helper.readableDatabase
-                db.query(
-                    TABLE_NAME,
-                    arrayOf(COL_UPDATED_AT),
-                    "$COL_CONTENT_HASH = ?",
-                    arrayOf(hash),
-                    null, null, null, "1"
-                ).use { cursor ->
-                    if (!cursor.moveToFirst()) {
-                        true // 不在历史中，属于新内容
-                    } else {
-                        val updatedAt = cursor.getLong(0)
-                        (now - updatedAt) > maxAgeMs // 超过时间窗口才认为是新内容
-                    }
-                }
-            } catch (e: Exception) {
-                true // 查询失败时放行
-            }
-
-            // 过滤通过时更新缓存
-            if (result) {
-                lastPassedTime[hash] = now
-                // 简单清理：超过 1000 条时移除过期条目
-                if (lastPassedTime.size > 1000) {
-                    val expiredKeys = lastPassedTime.entries
-                        .filter { (now - it.value) > maxAgeMs * 2 }
-                        .map { it.key }
-                    expiredKeys.forEach { lastPassedTime.remove(it) }
+            lastPassedTime[sha1(text)] = now
+            if (lastPassedTime.size > MAX_LAST_PASSED_ENTRIES) {
+                val cutoff = now - LAST_PASSED_TTL_MS
+                lastPassedTime.entries.removeIf { it.value < cutoff }
+                if (lastPassedTime.size > MAX_LAST_PASSED_ENTRIES) {
+                    val toRemove =
+                        lastPassedTime.entries
+                            .sortedBy { it.value }
+                            .take(lastPassedTime.size - MAX_LAST_PASSED_ENTRIES / 2)
+                    toRemove.forEach { lastPassedTime.remove(it.key, it.value) }
                 }
             }
-            return result
         }
 
-        @Synchronized
         fun sha1(text: String): String {
-            val digest = sha1Digest
-            digest.reset()
-            val hashBytes = digest.digest(text.toByteArray())
+            val hashBytes = MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8))
             return hashBytes.joinToString("") { "%02x".format(it) }
         }
     }
@@ -215,10 +167,16 @@ class ClipboardHistoryDbHelper(context: Context) :
 
     fun insertOrUpdate(content: String, contentType: String? = null): Long {
         if (content.isEmpty()) return -1L
+        val safeContent =
+            if (content.length > MAX_CONTENT_CHARS) {
+                content.take(MAX_CONTENT_CHARS) + "\n...(truncated)"
+            } else {
+                content
+            }
         val db = writableDatabase
-        val hash = sha1(content)
+        val hash = sha1(safeContent)
         val now = System.currentTimeMillis()
-        val detectedType = contentType ?: detectContentType(content)
+        val detectedType = contentType ?: detectContentType(safeContent)
 
         var resultId = -1L
         var insertedNew = false
@@ -245,7 +203,7 @@ class ClipboardHistoryDbHelper(context: Context) :
                 val values =
                     ContentValues().apply {
                         put(COL_CONTENT_HASH, hash)
-                        put(COL_CONTENT, content)
+                        put(COL_CONTENT, safeContent)
                         put(COL_CONTENT_TYPE, detectedType)
                         put(COL_PINNED, 0)
                         put(COL_NOTIFICATION_PINNED, 0)
@@ -261,7 +219,7 @@ class ClipboardHistoryDbHelper(context: Context) :
         }
 
         if (resultId > 0) {
-            _changeVersion.value += 1
+            _changeVersion.update { it + 1 }
             if (insertedNew && insertCounter.incrementAndGet() % CLEANUP_INTERVAL == 0) {
                 cleanupOldRecords()
             }
@@ -272,16 +230,34 @@ class ClipboardHistoryDbHelper(context: Context) :
     fun query(
         keyword: String? = null,
         limit: Int = 200,
-        offset: Int = 0
+        offset: Int = 0,
+        previewOnly: Boolean = false,
     ): List<ClipboardRecord> {
         val db = readableDatabase
         val selection = if (!keyword.isNullOrBlank()) "$COL_CONTENT LIKE ?" else null
         val selectionArgs = if (!keyword.isNullOrBlank()) arrayOf("%$keyword%") else null
         val orderBy = "$COL_PINNED DESC, $COL_PINNED_AT DESC, $COL_UPDATED_AT DESC"
+        val columns =
+            if (previewOnly) {
+                arrayOf(
+                    COL_ID,
+                    COL_CONTENT_HASH,
+                    "substr($COL_CONTENT, 1, $PREVIEW_CONTENT_CHARS) AS $COL_CONTENT",
+                    COL_CONTENT_TYPE,
+                    COL_PINNED,
+                    COL_PINNED_AT,
+                    COL_NOTIFICATION_PINNED,
+                    COL_NOTIFICATION_ID,
+                    COL_CREATED_AT,
+                    COL_UPDATED_AT,
+                )
+            } else {
+                null
+            }
 
         val cursor = db.query(
             TABLE_NAME,
-            null,
+            columns,
             selection,
             selectionArgs,
             null, null,
@@ -315,6 +291,24 @@ class ClipboardHistoryDbHelper(context: Context) :
         }
     }
 
+    private fun unpinNotificationsMatching(selection: String?, selectionArgs: Array<String>?) {
+        val where =
+            if (selection.isNullOrEmpty()) {
+                "$COL_NOTIFICATION_PINNED = 1 AND $COL_NOTIFICATION_ID IS NOT NULL"
+            } else {
+                "($selection) AND $COL_NOTIFICATION_PINNED = 1 AND $COL_NOTIFICATION_ID IS NOT NULL"
+            }
+        val ids = mutableListOf<Int>()
+        readableDatabase
+            .query(TABLE_NAME, arrayOf(COL_NOTIFICATION_ID), where, selectionArgs, null, null, null)
+            .use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (!cursor.isNull(0)) ids.add(cursor.getInt(0))
+                }
+            }
+        ids.forEach { ClipboardNotificationHelper.unpinNotification(appContext, it) }
+    }
+
     fun updatePinned(id: Long, pinned: Boolean): Boolean {
         val db = writableDatabase
         val now = System.currentTimeMillis()
@@ -324,7 +318,7 @@ class ClipboardHistoryDbHelper(context: Context) :
             put(COL_UPDATED_AT, now)
         }
         val rows = db.update(TABLE_NAME, values, "$COL_ID = ?", arrayOf(id.toString()))
-        if (rows > 0) _changeVersion.value += 1
+        if (rows > 0) _changeVersion.update { it + 1 }
         return rows > 0
     }
 
@@ -341,39 +335,41 @@ class ClipboardHistoryDbHelper(context: Context) :
             put(COL_UPDATED_AT, now)
         }
         val rows = db.update(TABLE_NAME, values, "$COL_ID = ?", arrayOf(id.toString()))
-        if (rows > 0) _changeVersion.value += 1
+        if (rows > 0) _changeVersion.update { it + 1 }
         return rows > 0
     }
 
     fun deleteById(id: Long): Boolean {
+        unpinNotificationsMatching("$COL_ID = ?", arrayOf(id.toString()))
         val db = writableDatabase
         val rows = db.delete(TABLE_NAME, "$COL_ID = ?", arrayOf(id.toString()))
-        if (rows > 0) _changeVersion.value += 1
+        if (rows > 0) _changeVersion.update { it + 1 }
         return rows > 0
     }
 
     fun deleteAll(): Int {
+        unpinNotificationsMatching(null, null)
         val db = writableDatabase
         val deleted = db.delete(TABLE_NAME, null, null)
-        if (deleted > 0) _changeVersion.value += 1
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
     fun deleteOlderThan(cutoffMs: Long): Int {
+        val where = "$COL_UPDATED_AT < ? AND $COL_PINNED = 0"
+        val args = arrayOf(cutoffMs.toString())
+        unpinNotificationsMatching(where, args)
         val db = writableDatabase
-        val deleted = db.delete(
-            TABLE_NAME,
-            "$COL_UPDATED_AT < ? AND $COL_PINNED = 0",
-            arrayOf(cutoffMs.toString())
-        )
-        if (deleted > 0) _changeVersion.value += 1
+        val deleted = db.delete(TABLE_NAME, where, args)
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
     fun deleteAllUnpinned(): Int {
+        unpinNotificationsMatching("$COL_PINNED = 0", null)
         val db = writableDatabase
         val deleted = db.delete(TABLE_NAME, "$COL_PINNED = 0", null)
-        if (deleted > 0) _changeVersion.value += 1
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -381,13 +377,14 @@ class ClipboardHistoryDbHelper(context: Context) :
         if (patterns.isEmpty()) return 0
         val db = readableDatabase
         val idsToDelete = mutableListOf<Long>()
+        val notifIdsToUnpin = mutableListOf<Int>()
         var lastId = 0L
         val pageSize = 200
         while (true) {
             var countInPage = 0
             db.query(
                     TABLE_NAME,
-                    arrayOf(COL_ID, COL_CONTENT),
+                    arrayOf(COL_ID, "substr($COL_CONTENT, 1, 8192)", COL_NOTIFICATION_PINNED, COL_NOTIFICATION_ID),
                     "$COL_PINNED = 0 AND $COL_ID > ?",
                     arrayOf(lastId.toString()),
                     null,
@@ -403,12 +400,16 @@ class ClipboardHistoryDbHelper(context: Context) :
                         val content = cursor.getString(1)
                         if (patterns.any { it.containsMatchIn(content) }) {
                             idsToDelete.add(id)
+                            if (cursor.getInt(2) == 1 && !cursor.isNull(3)) {
+                                notifIdsToUnpin.add(cursor.getInt(3))
+                            }
                         }
                     }
                 }
             if (countInPage < pageSize) break
         }
         if (idsToDelete.isEmpty()) return 0
+        notifIdsToUnpin.forEach { ClipboardNotificationHelper.unpinNotification(appContext, it) }
         val dbw = writableDatabase
         var totalDeleted = 0
         idsToDelete.chunked(500).forEach { chunk ->
@@ -419,7 +420,7 @@ class ClipboardHistoryDbHelper(context: Context) :
                 chunk.map { it.toString() }.toTypedArray()
             )
         }
-        if (totalDeleted > 0) _changeVersion.value += 1
+        if (totalDeleted > 0) _changeVersion.update { it + 1 }
         return totalDeleted
     }
 
@@ -432,12 +433,11 @@ class ClipboardHistoryDbHelper(context: Context) :
 
         if (unpinnedCount <= maxRecords) return 0
 
-        val deleted = db.delete(
-            TABLE_NAME,
-            "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME WHERE $COL_PINNED = 0 ORDER BY $COL_UPDATED_AT DESC LIMIT -1 OFFSET $maxRecords)",
-            null
-        )
+        val where = "$COL_ID IN (SELECT $COL_ID FROM $TABLE_NAME WHERE $COL_PINNED = 0 ORDER BY $COL_UPDATED_AT DESC LIMIT -1 OFFSET $maxRecords)"
+        unpinNotificationsMatching(where, null)
+        val deleted = db.delete(TABLE_NAME, where, null)
         if (deleted > 0) {
+            _changeVersion.update { it + 1 }
             LogManager.logDebug("CLIPBOARD", "Cleaned up $deleted old clipboard history records")
         }
         return deleted

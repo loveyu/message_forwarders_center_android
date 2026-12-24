@@ -50,8 +50,15 @@ internal fun parseFunctionArgs(argsStr: String): List<String> {
     var inQuote = false
     var quoteChar = ' '
 
-    for (c in argsStr) {
+    var i = 0
+    while (i < argsStr.length) {
+        val c = argsStr[i]
         when {
+            inQuote && c == '\\' && i + 1 < argsStr.length -> {
+                current.append(c).append(argsStr[i + 1])
+                i += 2
+                continue
+            }
             (c == '"' || c == '\'') && !inQuote -> {
                 inQuote = true
                 quoteChar = c
@@ -75,6 +82,7 @@ internal fun parseFunctionArgs(argsStr: String): List<String> {
             }
             else -> current.append(c)
         }
+        i++
     }
     if (current.isNotEmpty()) {
         args.add(current.toString())
@@ -188,6 +196,7 @@ data class ParsedFilter(
     val right: ParsedFilter? = null,
     val args: List<String>? = null,
     val argIsLiteral: List<Boolean>? = null,
+    val argTypes: List<FilterTokenType>? = null,
 )
 
 data class PathPart(

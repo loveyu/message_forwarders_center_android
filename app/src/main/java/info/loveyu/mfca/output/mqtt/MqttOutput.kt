@@ -90,7 +90,7 @@ class MqttOutput(
         job.invokeOnCompletion { cause -> if (cause != null) deliverOnce(false) }
     }
 
-    private fun doSend(item: QueueItem): SendResult {
+    private suspend fun doSend(item: QueueItem): SendResult {
         val link = mqttLink
         if (link == null) {
             LogManager.logError("MQTT", "[$name] Link not found: ${config.linkId}")
@@ -126,7 +126,7 @@ class MqttOutput(
                 "[$name] Publishing to $topic qos=$qos retain=$retain dataLen=${item.data.size}"
             )
         }
-        return if (link.sendToTopic(topic, item.data, qos, retain)) SendResult.SUCCESS else SendResult.RETRY
+        return if (link.sendToTopicAwait(topic, item.data, qos, retain)) SendResult.SUCCESS else SendResult.RETRY
     }
 
     private fun handleOnFailureQueue(item: QueueItem) {

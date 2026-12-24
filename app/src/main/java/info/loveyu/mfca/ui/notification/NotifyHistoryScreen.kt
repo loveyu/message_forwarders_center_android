@@ -1,13 +1,10 @@
 package info.loveyu.mfca.ui.notification
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +33,7 @@ import info.loveyu.mfca.notification.NotifyHistoryDbHelper.Companion.changeVersi
 import info.loveyu.mfca.notification.NotifyRecord
 import info.loveyu.mfca.notification.TimeRange
 import info.loveyu.mfca.ui.component.LinkPickerSheet
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.component.extractUrls
 import info.loveyu.mfca.ui.component.openUrl
 import kotlinx.coroutines.Dispatchers
@@ -214,7 +212,7 @@ fun NotifyHistoryContent(
             }
         }
 
-    Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding).consumeWindowInsets(contentPadding)) {
         Column(modifier = Modifier.fillMaxSize()) {
             ActiveFilterBar(
                 items = activeFilterItems,
@@ -255,10 +253,7 @@ fun NotifyHistoryContent(
                             urls = urls,
                             isHighlighted = isHighlighted,
                             onCopy = {
-                                val clipboard =
-                                    context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("通知内容", record.content))
-                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                copyTextSafely(context, "通知内容", record.content, "已复制")
                             },
                             onClick = { NotifyDetailActivity.start(context, record.id) },
                             onOpenLink = {

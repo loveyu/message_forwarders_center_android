@@ -11,16 +11,19 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.os.Build
+import android.graphics.drawable.Icon
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
+import android.util.LruCache
 import info.loveyu.mfca.util.LogManager
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * 捕获到的原始系统通知负载。
@@ -51,9 +54,23 @@ fun interface NotificationPreFilter {
  */
 class NotificationCaptureService : NotificationListenerService() {
 
+    private data class PendingNotificationWork(
+        val notifyId: Int,
+        val tag: String?,
+        val packageName: String,
+        val title: String,
+        val content: String,
+        val postTime: Long,
+        val isSelf: Boolean,
+        val isSelfOutputNotify: Boolean,
+        val largeIcon: Icon?,
+    )
+
     companion object {
         /** 标记由 FlowGate NotifyOutput 主动弹出的业务通知，供监听侧按配置直接丢弃。 */
         const val EXTRA_SELF_OUTPUT_NOTIFY = "mfca_self_output_notify"
+        private const val MAX_ICON_PX = 192
+        private const val MAX_PENDING_QUEUE = 128
 
         @Volatile
         var isConnected: Boolean = false
@@ -74,7 +91,18 @@ class NotificationCaptureService : NotificationListenerService() {
         }
 
         private val listeners = CopyOnWriteArrayList<(CapturedNotificationEvent, Boolean, Int) -> Unit>()
-        private val appIconCache = ConcurrentHashMap<String, Pair<String, String>>()
+        private val appNameCache = LruCache<String, String>(256)
+        private val appIconCache = LruCache<String, Pair<String, String>>(128)
+        private val workerExecutor =
+            ThreadPoolExecutor(
+                1,
+                1,
+                30L,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue(MAX_PENDING_QUEUE),
+                { r -> Thread(r, "noti-capture-worker").apply { isDaemon = true } },
+                ThreadPoolExecutor.DiscardOldestPolicy(),
+            ).apply { allowCoreThreadTimeOut(true) }
 
         fun addListener(listener: (CapturedNotificationEvent, Boolean, Int) -> Unit) {
             listeners.addIfAbsent(listener)
@@ -85,16 +113,21 @@ class NotificationCaptureService : NotificationListenerService() {
         }
 
         fun clearAppIconCache() {
-            appIconCache.clear()
+            appIconCache.evictAll()
+            appNameCache.evictAll()
         }
 
-        /** 检查系统是否已授予本应用通知使用权。 */
+        /** 检查系统是否已授予本应用通知使用权（精确比对包名与组件名，避免 debug/release 互相误判）。 */
         fun isNotificationAccessEnabled(context: Context): Boolean {
             val enabled =
                 Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
                     ?: return false
-            val expected = ComponentName(context, NotificationCaptureService::class.java).flattenToString()
-            return enabled.split(':').any { it.equals(expected, ignoreCase = true) || it.contains(context.packageName) }
+            val targetPkg = context.packageName
+            val targetCls = NotificationCaptureService::class.java.name
+            return enabled.split(':').any { raw ->
+                val cn = ComponentName.unflattenFromString(raw.trim()) ?: return@any false
+                cn.packageName == targetPkg && cn.className == targetCls
+            }
         }
 
         /**
@@ -112,6 +145,26 @@ class NotificationCaptureService : NotificationListenerService() {
                 LogManager.logWarn("NOTI_INPUT", "Failed to request NotificationCaptureService rebind: ${e.message}")
                 false
             }
+        }
+
+        /** 按最大边长限制安全缩放 BitmapDrawable/Drawable，返回 (bitmap, shouldRecycle)。 */
+        internal fun scaleDrawableToBitmap(drawable: Drawable, maxPx: Int = MAX_ICON_PX): Pair<Bitmap, Boolean> {
+            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                val src = drawable.bitmap
+                val maxSide = maxOf(src.width, src.height)
+                if (maxSide <= maxPx) return src to false
+                val ratio = maxPx.toFloat() / maxSide.toFloat()
+                val dstW = (src.width * ratio).toInt().coerceAtLeast(1)
+                val dstH = (src.height * ratio).toInt().coerceAtLeast(1)
+                return Bitmap.createScaledBitmap(src, dstW, dstH, true) to true
+            }
+            val width = drawable.intrinsicWidth.coerceIn(1, maxPx)
+            val height = drawable.intrinsicHeight.coerceIn(1, maxPx)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            return bmp to true
         }
     }
 
@@ -133,43 +186,81 @@ class NotificationCaptureService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || listeners.isEmpty()) return
         val notification = sbn.notification ?: return
-        // 跳过系统分组摘要外壳通知，避免与真实子通知重复触发
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        val extras = notification.extras ?: return
-
         val packageName = sbn.packageName ?: return
         val isSelf = packageName == applicationContext.packageName
-        // 自身前台/常驻服务通知直接丢弃，不进入捕获列表也不转发
-        val selfOngoingMask = Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_ONGOING_EVENT
-        if (isSelf && (notification.flags and selfOngoingMask) != 0) return
 
+        // 自身前台服务常驻通知直接丢弃，不进入捕获列表也不转发（保留普通 ongoing 告警）
+        if (isSelf && ((notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 || (sbn.id == 1 && sbn.tag == null))) {
+            return
+        }
+        // 分组摘要外壳：自身始终跳过；第三方仅在存在同组非摘要子通知时跳过，避免误杀单条摘要推送
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+            if (isSelf || hasNonSummarySibling(sbn)) return
+        }
+
+        val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         if (title.isBlank() && text.isBlank()) return
 
-        val appName = resolveAppName(packageName)
-        val uniqueId = "$packageName:${sbn.id}"
-        val isSelfOutputNotify = isSelf && extras.getBoolean(EXTRA_SELF_OUTPUT_NOTIFY, false)
-
-        // 按需提取图标（仅在至少一个 listener 开启 extractIcon 时提取，复用同一次解析）
-        val iconPair = extractIconPair(notification, packageName, cornerRadiusPercent = 20)
-        val event =
-            CapturedNotificationEvent(
+        val work =
+            PendingNotificationWork(
                 notifyId = sbn.id,
+                tag = sbn.tag,
                 packageName = packageName,
-                appName = appName,
                 title = title,
                 content = text,
-                uniqueId = uniqueId,
                 postTime = sbn.postTime,
+                isSelf = isSelf,
+                isSelfOutputNotify = isSelf && extras.getBoolean(EXTRA_SELF_OUTPUT_NOTIFY, false),
+                largeIcon = notification.getLargeIcon(),
+            )
+        workerExecutor.execute { processPendingWork(work) }
+    }
+
+    private fun hasNonSummarySibling(summarySbn: StatusBarNotification): Boolean {
+        val groupKey = summarySbn.groupKey ?: return false
+        val actives =
+            try {
+                activeNotifications
+            } catch (_: Exception) {
+                null
+            } ?: return false
+        return actives.any { other ->
+            other.groupKey == groupKey &&
+                (other.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+        }
+    }
+
+    private fun processPendingWork(work: PendingNotificationWork) {
+        val currentListeners = listeners.toList()
+        if (currentListeners.isEmpty()) return
+
+        val appName = resolveAppName(work.packageName)
+        val uniqueId =
+            if (work.tag.isNullOrEmpty()) {
+                "${work.packageName}:${work.notifyId}"
+            } else {
+                "${work.packageName}:${work.tag}:${work.notifyId}"
+            }
+        val iconPair = extractIconPair(work.largeIcon, work.packageName, cornerRadiusPercent = 20)
+        val event =
+            CapturedNotificationEvent(
+                notifyId = work.notifyId,
+                packageName = work.packageName,
+                appName = appName,
+                title = work.title,
+                content = work.content,
+                uniqueId = uniqueId,
+                postTime = work.postTime,
                 iconMd5 = iconPair?.first,
                 iconBase64 = iconPair?.second,
-                isSelfOutputNotify = isSelfOutputNotify,
+                isSelfOutputNotify = work.isSelfOutputNotify,
             )
 
-        for (listener in listeners) {
+        for (listener in currentListeners) {
             try {
-                listener.invoke(event, isSelf, 20)
+                listener.invoke(event, work.isSelf, 20)
             } catch (e: Exception) {
                 LogManager.logWarn("NOTI_INPUT", "Listener dispatch error: ${e.message}")
             }
@@ -177,51 +268,51 @@ class NotificationCaptureService : NotificationListenerService() {
     }
 
     private fun resolveAppName(packageName: String): String {
-        return try {
-            val pm = applicationContext.packageManager
-            val appInfo = pm.getApplicationInfo(packageName, 0)
-            pm.getApplicationLabel(appInfo).toString()
-        } catch (_: Exception) {
-            packageName
-        }
+        appNameCache.get(packageName)?.let { return it }
+        val resolved =
+            try {
+                val pm = applicationContext.packageManager
+                val appInfo = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(appInfo).toString()
+            } catch (_: Exception) {
+                packageName
+            }
+        appNameCache.put(packageName, resolved)
+        return resolved
     }
 
     private fun extractIconPair(
-        notification: Notification,
+        largeIcon: Icon?,
         packageName: String,
         cornerRadiusPercent: Int,
     ): Pair<String, String>? {
         return try {
-            val largeBitmap =
-                notification.getLargeIcon()?.loadDrawable(this)?.let { drawableToBitmap(it) }
-            if (largeBitmap != null) {
-                val rounded = applyRoundedCorners(largeBitmap, cornerRadiusPercent)
-                val b64 = bitmapToBase64(rounded)
-                md5Hex(b64) to b64
-            } else {
-                appIconCache.computeIfAbsent(packageName) {
-                    val drawable = applicationContext.packageManager.getApplicationIcon(packageName)
-                    val bmp = drawableToBitmap(drawable)
-                    val b64 = bitmapToBase64(bmp)
-                    md5Hex(b64) to b64
+            val largeDrawable = largeIcon?.loadDrawable(applicationContext)
+            if (largeDrawable != null) {
+                val (scaled, ownsScaled) = scaleDrawableToBitmap(largeDrawable, MAX_ICON_PX)
+                var rounded: Bitmap? = null
+                try {
+                    rounded = applyRoundedCorners(scaled, cornerRadiusPercent)
+                    encodeBitmapPair(rounded)
+                } finally {
+                    if (rounded != null && rounded !== scaled) rounded.recycle()
+                    if (ownsScaled) scaled.recycle()
                 }
+            } else {
+                appIconCache.get(packageName)
+                    ?: run {
+                        val drawable = applicationContext.packageManager.getApplicationIcon(packageName)
+                        val (bmp, ownsBmp) = scaleDrawableToBitmap(drawable, MAX_ICON_PX)
+                        try {
+                            encodeBitmapPair(bmp).also { appIconCache.put(packageName, it) }
+                        } finally {
+                            if (ownsBmp) bmp.recycle()
+                        }
+                    }
             }
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            return drawable.bitmap
-        }
-        val width = drawable.intrinsicWidth.coerceIn(1, 192)
-        val height = drawable.intrinsicHeight.coerceIn(1, 192)
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawable.setBounds(0, 0, canvas.width, canvas.height)
-        drawable.draw(canvas)
-        return bmp
     }
 
     private fun applyRoundedCorners(bitmap: Bitmap, cornerRadiusPercent: Int): Bitmap {
@@ -237,15 +328,12 @@ class NotificationCaptureService : NotificationListenerService() {
         return output
     }
 
-    private fun bitmapToBase64(bitmap: Bitmap): String {
+    private fun encodeBitmapPair(bitmap: Bitmap): Pair<String, String> {
         val baos = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.PNG, 90, baos)
-        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-    }
-
-    private fun md5Hex(text: String): String {
-        val bytes = Base64.decode(text, Base64.NO_WRAP)
-        val digest = MessageDigest.getInstance("MD5").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it) }
+        val pngBytes = baos.toByteArray()
+        val md5 = MessageDigest.getInstance("MD5").digest(pngBytes).joinToString("") { "%02x".format(it) }
+        val b64 = Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+        return md5 to b64
     }
 }

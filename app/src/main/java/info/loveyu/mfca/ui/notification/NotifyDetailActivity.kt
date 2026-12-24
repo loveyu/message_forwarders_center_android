@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.ui.theme.MfcaTheme
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.component.extractUrls
 import info.loveyu.mfca.ui.component.openUrl
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +99,7 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val dbHelper = remember { NotifyHistoryDbHelper.getInstance(context) }
     var record by remember { mutableStateOf<NotifyRecord?>(null) }
+    var isLoading by remember(recordId) { mutableStateOf(recordId > 0) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var linkPickerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -104,6 +107,7 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
         if (recordId > 0) {
             record = withContext(Dispatchers.IO) { dbHelper.queryById(recordId) }
         }
+        isLoading = false
     }
 
     val r = record
@@ -127,10 +131,14 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "通知不存在或已删除",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (isLoading) {
+                    CircularProgressIndicator()
+                } else {
+                    Text(
+                        "通知不存在或已删除",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
         return
@@ -268,13 +276,7 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
             ) {
                 OutlinedButton(
                     onClick = {
-                        android.content.ClipboardManager::class.java
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("通知内容", r.content)
-                        )
-                        Toast.makeText(context, "已复制内容", Toast.LENGTH_SHORT).show()
+                        copyTextSafely(context, "通知内容", r.content, "已复制内容")
                     },
                     modifier = Modifier.weight(1f)
                 ) {

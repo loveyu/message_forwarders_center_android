@@ -569,8 +569,10 @@ class ExpressionEngineFilterTest : ExpressionEngineBaseTest() {
     @Test
     fun `sample pattern - escape double brace`() {
         val data = """{"x":1}""".toByteArray()
-        // {{ should resolve to literal {
-        assertTrue(engine.executeTwoPhaseFilter("{{not-a-placeholder}}", data))
+        // {{ / }} 在字符串中应转义为字面 { / } 而非触发模板展开
+        assertTrue(engine.executeTwoPhaseFilter("contains(\"{{not-a-placeholder}}\", \"{not-a-placeholder}\")", data))
+        // 非法裸表达式（残余无法解析 token）必须 fail-closed 返回 false
+        assertFalse(engine.executeTwoPhaseFilter("{{not-a-placeholder}}", data))
     }
 
     // ── data/headers variable support ──────────────────────────
@@ -643,5 +645,37 @@ class ExpressionEngineFilterTest : ExpressionEngineBaseTest() {
         assertTrue(engine.executeFilter("not regexMatch(data.title, \"尚东大门状态变更|门前有人停留\")", loginEvent))
         assertTrue(engine.executeFilter("regexMatch(data.message, \"/login ok/i\")", loginEvent))
         assertFalse(engine.executeFilter("regexMatch(data.title, \"[unclosed\")", loginEvent))
+    }
+
+    @Test
+    fun `two-phase - regexMatch preserves regex quantifiers and slash path patterns`() {
+        val otp = """{"content":"验证码 123456 请勿泄露","path":"/api/v1/users"}""".toByteArray()
+        assertTrue(engine.executeTwoPhaseFilter("regexMatch(data.content, \"\\d{6}\")", otp))
+        assertTrue(engine.executeTwoPhaseFilter("regexMatch(data.content, \"\\d{4,6}\")", otp))
+        assertFalse(engine.executeTwoPhaseFilter("regexMatch(data.content, \"\\d{8}\")", otp))
+        // 普通路径正则不被误切为 /pattern/flags
+        assertTrue(engine.executeTwoPhaseFilter("regexMatch(data.path, \"/api/v1/users\")", otp))
+        // 空正则与 // 必须返回 false
+        assertFalse(engine.executeTwoPhaseFilter("regexMatch(data.content, \"//\")", otp))
+        assertFalse(engine.executeTwoPhaseFilter("regexMatch(data.content, \"\")", otp))
+        // 引号内模板插值不应破坏引号边界
+        assertTrue(engine.executeTwoPhaseFilter("contains(\"path:{data.path}\", \"/api/v1/users\")", otp))
+    }
+
+    @Test
+    fun `filter - string literal keeps leading zeros, rejects malformed trailing tokens, and supports non-JSON headers`() {
+        val data = """{"code":"007","tag":"1d","badNum":"Infinity"}""".toByteArray()
+        // 字符串字面量 "007" 不应被强转为数字 7
+        assertTrue(engine.executeFilter("contains(code, \"007\")", data))
+        assertFalse(engine.executeFilter("contains(code, \"70\")", data))
+        // 含尾随非法 token 的过滤表达式必须 fail-closed
+        assertFalse(engine.executeFilter("code == \"007\" garbage", data))
+        // "1d" / "Infinity" 不应被视作裸数字导致词法分裂绕过过滤
+        assertTrue(engine.executeTwoPhaseFilter("{data.tag} == \"1d\"", data))
+        assertTrue(engine.executeTwoPhaseFilter("{data.badNum} == \"Infinity\"", data))
+        // 非 JSON 负载调用仅引用 headers 的内置函数仍正常求值
+        val headers = mapOf("Topic" to "gotify/alerts")
+        assertTrue(engine.executeFilter("regexMatch(headers.Topic, \"^gotify/\")", "plain text".toByteArray(), headers))
+        assertFalse(engine.executeFilter("regexMatch(headers.Topic, \"^other/\")", "plain text".toByteArray(), headers))
     }
 }

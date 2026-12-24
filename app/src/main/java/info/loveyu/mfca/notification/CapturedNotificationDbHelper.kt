@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * 系统捕获通知记录模型（原 NotiHub 首页通知列表整合）
@@ -37,7 +38,7 @@ data class CapturedNotificationRecord(
  *
  * 按 uniqueId 去重更新（与原 NotiHub 行为一致：同一条通知更新时自动置顶到最新时间）。
  */
-class CapturedNotificationDbHelper(context: Context) :
+class CapturedNotificationDbHelper private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
@@ -45,6 +46,7 @@ class CapturedNotificationDbHelper(context: Context) :
         const val DATABASE_VERSION = 1
         const val TABLE_NAME = "captured_notifications"
         private const val PRUNE_INTERVAL = 20
+        private const val MAX_CONTENT_CHARS = 64 * 1024
 
         @Volatile private var instance: CapturedNotificationDbHelper? = null
 
@@ -116,8 +118,15 @@ class CapturedNotificationDbHelper(context: Context) :
                 put(COL_NOTIFY_ID, record.notifyId)
                 put(COL_PACKAGE_NAME, record.packageName)
                 put(COL_APP_NAME, record.appName)
-                put(COL_TITLE, record.title)
-                put(COL_CONTENT, record.content)
+                put(COL_TITLE, record.title.take(1024))
+                put(
+                    COL_CONTENT,
+                    if (record.content.length > MAX_CONTENT_CHARS) {
+                        record.content.take(MAX_CONTENT_CHARS) + "\n...(truncated)"
+                    } else {
+                        record.content
+                    },
+                )
                 put(COL_ICON_MD5, record.iconMd5)
                 put(COL_STATUS, record.status)
                 put(COL_POST_TIME, record.postTime)
@@ -137,7 +146,7 @@ class CapturedNotificationDbHelper(context: Context) :
         } finally {
             db.endTransaction()
         }
-        _changeVersion.value += 1
+        _changeVersion.update { it + 1 }
     }
 
     fun query(
@@ -225,7 +234,7 @@ class CapturedNotificationDbHelper(context: Context) :
 
     fun deleteById(id: Long): Boolean {
         val deleted = writableDatabase.delete(TABLE_NAME, "$COL_ID = ?", arrayOf(id.toString())) > 0
-        if (deleted) _changeVersion.value += 1
+        if (deleted) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -242,13 +251,13 @@ class CapturedNotificationDbHelper(context: Context) :
             val args = chunk.map { it.toString() }.toTypedArray()
             totalDeleted += db.delete(TABLE_NAME, "$COL_ID IN ($placeholders)", args)
         }
-        if (totalDeleted > 0) _changeVersion.value += 1
+        if (totalDeleted > 0) _changeVersion.update { it + 1 }
         return totalDeleted
     }
 
     fun deleteAll(): Int {
         val deleted = writableDatabase.delete(TABLE_NAME, null, null)
-        if (deleted > 0) _changeVersion.value += 1
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
@@ -265,7 +274,7 @@ class CapturedNotificationDbHelper(context: Context) :
             } else {
                 writableDatabase.delete(TABLE_NAME, selection, selectionArgs)
             }
-        if (deleted > 0) _changeVersion.value += 1
+        if (deleted > 0) _changeVersion.update { it + 1 }
         return deleted
     }
 
