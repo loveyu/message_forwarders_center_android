@@ -17,11 +17,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,7 +95,7 @@ fun M2mRuntimeCard(
         }
     }
 
-    ElevatedCard(shape = RoundedCornerShape(16.dp)) {
+    ElevatedCard(shape = RoundedCornerShape(14.dp)) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -104,7 +106,10 @@ fun M2mRuntimeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -122,6 +127,8 @@ fun M2mRuntimeCard(
                             text = titleText,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Text(
@@ -135,6 +142,8 @@ fun M2mRuntimeCard(
                             },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 var toggling by remember { mutableStateOf(false) }
@@ -190,7 +199,9 @@ fun M2mRuntimeCard(
                 onForceRestart = { startOrRestartM2m(forceRestart = true) },
             )
 
-            HorizontalDivider()
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
 
             // ── 底部操作栏 ──
             Row(
@@ -198,16 +209,22 @@ fun M2mRuntimeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Button(
-                    enabled = uiState.isEnabled && uiState.activeCandidateName != null && !uiState.isBusy,
-                    onClick = { startOrRestartM2m(forceRestart = true) },
-                ) {
-                    Text(
-                        stringResource(
-                            if (uiState.runningCandidateName == null) R.string.vpn_apply_selected
-                            else R.string.vpn_restart_selected,
-                        ),
-                    )
+                val actionEnabled =
+                    uiState.isEnabled && uiState.activeCandidateName != null && !uiState.isBusy
+                if (uiState.runningCandidateName == null) {
+                    Button(
+                        enabled = actionEnabled,
+                        onClick = { startOrRestartM2m(forceRestart = true) },
+                    ) {
+                        Text(stringResource(R.string.vpn_apply_selected))
+                    }
+                } else {
+                    FilledTonalButton(
+                        enabled = actionEnabled,
+                        onClick = { startOrRestartM2m(forceRestart = true) },
+                    ) {
+                        Text(stringResource(R.string.vpn_restart_selected))
+                    }
                 }
 
                 Box(modifier = Modifier.weight(1f))

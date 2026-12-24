@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,16 +74,21 @@ fun LogSection(
     val currentLogs by rememberUpdatedState(logs)
     val currentLogLevel by LogManager.logLevelFlow.collectAsState()
 
+    var autoScrollToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                // 仅在用户主动滑动时更新追底意愿，避免批量刷入日志或卡片高度变化误停追底
+                if (scrolling) {
+                    autoScrollToBottom = !canScrollForward
+                }
+            }
+    }
+
     val lastLogId = logs.lastOrNull()?.id
-    LaunchedEffect(lastLogId) {
-        if (logs.isEmpty()) return@LaunchedEffect
-        val layoutInfo = listState.layoutInfo
-        val total = layoutInfo.totalItemsCount
-        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        // 仅在首次填充或用户本来就位于底部附近时追底，避免抢占滚动手势与动画帧预算
-        if (total == 0 || lastVisible < 0 || lastVisible >= total - 3) {
-            listState.scrollToItem(logs.lastIndex)
-        }
+    LaunchedEffect(lastLogId, autoScrollToBottom) {
+        if (logs.isEmpty() || !autoScrollToBottom) return@LaunchedEffect
+        listState.scrollToItem(logs.lastIndex)
     }
 
     fun copyAllLogs() {

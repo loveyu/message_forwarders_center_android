@@ -8,7 +8,6 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -21,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import info.loveyu.mfca.ui.main.MainActivity
 import info.loveyu.mfca.R
@@ -82,9 +80,7 @@ fun MainBottomBar(
     showTabLabel: Boolean,
     onTabSelected: (BottomTab) -> Unit,
 ) {
-    NavigationBar(
-        modifier = if (!showTabLabel) Modifier.height(96.dp) else Modifier,
-    ) {
+    NavigationBar {
         tabs.forEach { tab ->
             NavigationBarItem(
                 icon = { Icon(tab.icon, contentDescription = null) },

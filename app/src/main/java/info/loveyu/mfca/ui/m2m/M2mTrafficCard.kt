@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -26,12 +27,12 @@ import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 @Composable
 fun M2mTrafficCard() {
     val trafficStats by M2mManager.trafficStats.collectAsState()
-    ElevatedCard {
+    ElevatedCard(shape = RoundedCornerShape(14.dp)) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
+                .padding(16.dp),
         ) {
             Text(
                 text = stringResource(R.string.vpn_traffic_title),
@@ -44,7 +45,7 @@ fun M2mTrafficCard() {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "↓ ${formatSpeed(trafficStats?.rxSpeed ?: 0L)}",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
@@ -56,7 +57,7 @@ fun M2mTrafficCard() {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "↑ ${formatSpeed(trafficStats?.txSpeed ?: 0L)}",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.tertiary,
                     )
                     Text(
@@ -66,7 +67,9 @@ fun M2mTrafficCard() {
                     )
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
             Row(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier.fillMaxWidth(),
@@ -76,7 +79,7 @@ fun M2mTrafficCard() {
                         R.string.vpn_total_download,
                         formatBytes(trafficStats?.totalRxBytes ?: 0L)
                     ),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
@@ -84,7 +87,7 @@ fun M2mTrafficCard() {
                         R.string.vpn_total_upload,
                         formatBytes(trafficStats?.totalTxBytes ?: 0L)
                     ),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

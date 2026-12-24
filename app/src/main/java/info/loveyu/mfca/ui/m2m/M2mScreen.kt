@@ -6,22 +6,13 @@ import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,11 +20,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.R
@@ -41,7 +30,6 @@ import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.m2m.ui.M2mRuntimeDetailActivity
-import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,10 +59,7 @@ fun M2mScreen(contentPadding: PaddingValues) {
     val vpnPermissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
-                ContextCompat.startForegroundService(
-                    context,
-                    MfcaM2mService.enableIntent(context),
-                )
+                ContextCompat.startForegroundService(context, MfcaM2mService.enableIntent(context))
             } else {
                 M2mManager.updateRuntimeStatus(
                     M2mRuntimeStatus.error,
@@ -131,10 +116,17 @@ fun M2mScreen(contentPadding: PaddingValues) {
         }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     LazyColumn(
-        contentPadding = contentPadding,
+        contentPadding =
+            PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection) + 12.dp,
+                top = contentPadding.calculateTopPadding() + 8.dp,
+                end = contentPadding.calculateEndPadding(layoutDirection) + 12.dp,
+                bottom = contentPadding.calculateBottomPadding() + 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
         item {
             M2mRuntimeCard(
@@ -187,112 +179,43 @@ fun M2mScreen(contentPadding: PaddingValues) {
                 )
             }
 
-            item(key = "traffic_card") {
-                M2mTrafficCard()
-            }
+            item(key = "traffic_card") { M2mTrafficCard() }
         }
     }
 
-    if (showDownloadProxySheet) {
-        DownloadProxySheet(
-            proxyText = downloadProxyText,
-            onProxyTextChange = { downloadProxyText = it },
-            onDismiss = { showDownloadProxySheet = false },
-            onSave = {
-                val proxy = downloadProxyText.trim().takeIf { it.isNotBlank() }
-                showDownloadProxySheet = false
-                scope.launch(Dispatchers.IO) { M2mManager.setDownloadProxyOverride(proxy) }
-            },
-        )
-    }
-
-    if (showGlobalPortSheet) {
-        GlobalPortSheet(
-            portText = globalPortText,
-            portError = globalPortError,
-            onPortTextChange = {
-                globalPortText = it
-                globalPortError = false
-            },
-            onDismiss = { showGlobalPortSheet = false },
-            onSave = {
-                val parsedPorts = M2mPortDiagnostics.parsePortListInput(globalPortText)
-                if (parsedPorts == null) {
-                    globalPortError = true
-                    return@GlobalPortSheet
-                }
-                showGlobalPortSheet = false
-                scope.launch(Dispatchers.IO) { M2mManager.setGlobalLocalPorts(parsedPorts) }
-            },
-        )
-    }
-
-    if (showAppMatchProfileSheet) {
-        AppMatchProfileSheet(
-            uiState = uiState,
-            onDismiss = { showAppMatchProfileSheet = false },
-        )
-    }
-
-    if (showCandidatesSheet) {
-        CandidatesSwitchSheet(
-            uiState = uiState,
-            visibleCandidates = visibleCandidates,
-            hiddenCount = hiddenCandidates.size,
-            workingCandidateName = workingConfigCandidateName,
-            configActionError = configActionError,
-            configActionErrorCandidateName = configActionErrorCandidateName,
-            onDownloadConfig = ::handleDownloadConfig,
-            onDeleteConfig = ::handleDeleteConfig,
-            onOpenHidden = { showHiddenSheet = true },
-            onDismiss = { showCandidatesSheet = false },
-        )
-    }
-
-    if (showHiddenSheet) {
-        HiddenCandidatesSheet(
-            candidates = hiddenCandidates,
-            onDismiss = { showHiddenSheet = false },
-        )
-    }
-
-    batchSheetTitle?.let { title ->
-        BatchResultSheet(
-            title = title,
-            isWorking = batchWorking,
-            results = batchResults,
-            onDismiss = {
-                if (!batchWorking) batchSheetTitle = null
-            },
-        )
-    }
-}
-
-@Composable
-private fun M2mNavigationEntryCard(
-    title: String,
-    subtitle: String,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    ElevatedCard(
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = contentDescription,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    M2mScreenOverlays(
+        uiState = uiState,
+        scope = scope,
+        visibleCandidates = visibleCandidates,
+        hiddenCandidates = hiddenCandidates,
+        workingConfigCandidateName = workingConfigCandidateName,
+        configActionError = configActionError,
+        configActionErrorCandidateName = configActionErrorCandidateName,
+        showDownloadProxySheet = showDownloadProxySheet,
+        downloadProxyText = downloadProxyText,
+        onDownloadProxyTextChange = { downloadProxyText = it },
+        onDismissDownloadProxySheet = { showDownloadProxySheet = false },
+        showGlobalPortSheet = showGlobalPortSheet,
+        globalPortText = globalPortText,
+        globalPortError = globalPortError,
+        onGlobalPortTextChange = {
+            globalPortText = it
+            globalPortError = false
+        },
+        onGlobalPortErrorChange = { globalPortError = it },
+        onDismissGlobalPortSheet = { showGlobalPortSheet = false },
+        showAppMatchProfileSheet = showAppMatchProfileSheet,
+        onDismissAppMatchProfileSheet = { showAppMatchProfileSheet = false },
+        showCandidatesSheet = showCandidatesSheet,
+        onOpenHiddenSheet = { showHiddenSheet = true },
+        onDismissCandidatesSheet = { showCandidatesSheet = false },
+        showHiddenSheet = showHiddenSheet,
+        onDismissHiddenSheet = { showHiddenSheet = false },
+        batchSheetTitle = batchSheetTitle,
+        batchWorking = batchWorking,
+        batchResults = batchResults,
+        onDismissBatchSheet = { batchSheetTitle = null },
+        onDownloadConfig = ::handleDownloadConfig,
+        onDeleteConfig = ::handleDeleteConfig,
+    )
 }
