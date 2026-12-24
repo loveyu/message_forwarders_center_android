@@ -384,6 +384,7 @@ System notification capture input via NotificationListenerService
 | `iconCornerRadius` | int |  | `20` | Icon rounded corner percentage (0-50) _(0–50)_ |
 | `historyLimit` | int |  | `500` | Maximum captured notifications retained in local SQLite history |
 | `includeSelf` | boolean |  | `false` | Include notifications posted by FlowGate itself |
+| `excludeSelfNotifyOutput` | boolean |  | `false` | Drop notifications posted by FlowGate NotifyOutput directly without recording in captured history or forwarding |
 | `iconUpload` | object |  |  | Optional remote icon upload configuration used by iconUpload enricher |
 | `ignoreFilter` | list[object] |  |  | Notification ignore filter rules matched by appName + regex/text |
 | `dedupFilter` | object |  |  | Time-window notification deduplication filter |

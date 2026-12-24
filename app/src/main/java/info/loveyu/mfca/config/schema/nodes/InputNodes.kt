@@ -187,6 +187,11 @@ object InputNodes {
                     description = "Include notifications posted by FlowGate itself"
                     default = false
                 }
+                boolean("excludeSelfNotifyOutput") {
+                    description =
+                        "Drop notifications posted by FlowGate NotifyOutput directly without recording in captured history or forwarding"
+                    default = false
+                }
                 objectNode("iconUpload") {
                     description = "Optional remote icon upload configuration used by iconUpload enricher"
                     boolean("enabled") { default = true }

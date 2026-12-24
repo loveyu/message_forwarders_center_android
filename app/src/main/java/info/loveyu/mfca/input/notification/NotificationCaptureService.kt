@@ -35,6 +35,7 @@ data class CapturedNotificationEvent(
     val postTime: Long,
     val iconMd5: String?,
     val iconBase64: String?,
+    val isSelfOutputNotify: Boolean = false,
 )
 
 /**
@@ -51,6 +52,9 @@ fun interface NotificationPreFilter {
 class NotificationCaptureService : NotificationListenerService() {
 
     companion object {
+        /** 标记由 FlowGate NotifyOutput 主动弹出的业务通知，供监听侧按配置直接丢弃。 */
+        const val EXTRA_SELF_OUTPUT_NOTIFY = "mfca_self_output_notify"
+
         @Volatile
         var isConnected: Boolean = false
             private set
@@ -129,15 +133,23 @@ class NotificationCaptureService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || listeners.isEmpty()) return
         val notification = sbn.notification ?: return
+        // 跳过系统分组摘要外壳通知，避免与真实子通知重复触发
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         val extras = notification.extras ?: return
 
         val packageName = sbn.packageName ?: return
+        val isSelf = packageName == applicationContext.packageName
+        // 自身前台/常驻服务通知直接丢弃，不进入捕获列表也不转发
+        val selfOngoingMask = Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_ONGOING_EVENT
+        if (isSelf && (notification.flags and selfOngoingMask) != 0) return
+
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         if (title.isBlank() && text.isBlank()) return
 
         val appName = resolveAppName(packageName)
         val uniqueId = "$packageName:${sbn.id}"
+        val isSelfOutputNotify = isSelf && extras.getBoolean(EXTRA_SELF_OUTPUT_NOTIFY, false)
 
         // 按需提取图标（仅在至少一个 listener 开启 extractIcon 时提取，复用同一次解析）
         val iconPair = extractIconPair(notification, packageName, cornerRadiusPercent = 20)
@@ -152,9 +164,9 @@ class NotificationCaptureService : NotificationListenerService() {
                 postTime = sbn.postTime,
                 iconMd5 = iconPair?.first,
                 iconBase64 = iconPair?.second,
+                isSelfOutputNotify = isSelfOutputNotify,
             )
 
-        val isSelf = packageName == applicationContext.packageName
         for (listener in listeners) {
             try {
                 listener.invoke(event, isSelf, 20)

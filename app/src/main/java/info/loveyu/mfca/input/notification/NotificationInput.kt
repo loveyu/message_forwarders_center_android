@@ -76,9 +76,9 @@ class NotificationInput(
         messageListener = listener
     }
 
-    private fun handleCapturedEvent(event: CapturedNotificationEvent, isSelf: Boolean) {
+    internal fun handleCapturedEvent(event: CapturedNotificationEvent, isSelf: Boolean) {
         if (!running) return
-        if (isSelf && !config.includeSelf) return
+        if (shouldDiscardBeforeHistory(config, event, isSelf)) return
 
         val dropReason = effectivePreFilter?.shouldDrop(event)
         val recordStatus =
@@ -230,6 +230,19 @@ internal class NotificationIgnorePreFilter(rules: List<NotificationIgnoreRule>) 
             null
         }
     }
+}
+
+/**
+ * 判断通知是否应在写入捕获历史与规则转发前直接丢弃（不在捕获列表显示）。
+ */
+internal fun shouldDiscardBeforeHistory(
+    config: NotificationInputConfig,
+    event: CapturedNotificationEvent,
+    isSelf: Boolean,
+): Boolean {
+    if (isSelf && !config.includeSelf) return true
+    if (event.isSelfOutputNotify && config.excludeSelfNotifyOutput) return true
+    return false
 }
 
 private fun buildDefaultPreFilter(config: NotificationInputConfig): NotificationPreFilter? {

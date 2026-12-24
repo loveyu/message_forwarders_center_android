@@ -166,6 +166,7 @@ internal object InputConfigParser {
                     iconCornerRadius = (map["iconCornerRadius"] as? Number)?.toInt() ?: 20,
                     historyLimit = (map["historyLimit"] as? Number)?.toInt() ?: 500,
                     includeSelf = map["includeSelf"] as? Boolean ?: false,
+                    excludeSelfNotifyOutput = map["excludeSelfNotifyOutput"] as? Boolean ?: false,
                     iconUpload = parseIconUpload(map["iconUpload"]),
                     ignoreFilter = parseNotificationIgnoreFilter(map["ignoreFilter"]),
                     dedupFilter = parseNotificationDedupFilter(map["dedupFilter"]),

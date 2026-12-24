@@ -142,6 +142,7 @@ data class NotificationInputConfig(
     val iconCornerRadius: Int = 20,
     val historyLimit: Int = 500,
     val includeSelf: Boolean = false,
+    val excludeSelfNotifyOutput: Boolean = false,
     val iconUpload: IconUploadConfig? = null,
     val ignoreFilter: List<NotificationIgnoreRule> = emptyList(),
     val dedupFilter: NotificationDedupConfig = NotificationDedupConfig(),

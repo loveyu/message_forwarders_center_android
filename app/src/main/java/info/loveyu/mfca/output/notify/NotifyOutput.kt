@@ -9,9 +9,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import info.loveyu.mfca.input.notification.NotificationCaptureService
 import info.loveyu.mfca.ui.main.MainActivity
 import info.loveyu.mfca.config.models.InternalOutputConfig
 import info.loveyu.mfca.output.InternalOutput
@@ -404,6 +406,10 @@ class NotifyOutput(
 
         // 构建通知（必须与 createNotificationChannel 注册的渠道 ID 完全一致）
         val effectiveChannelId = fullChannelId(channelId)
+        val selfExtras =
+            Bundle().apply {
+                putBoolean(NotificationCaptureService.EXTRA_SELF_OUTPUT_NOTIFY, true)
+            }
         val builder = NotificationCompat.Builder(context, effectiveChannelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
@@ -414,6 +420,7 @@ class NotifyOutput(
             .setAutoCancel(true)
             .setGroup(group)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addExtras(selfExtras)
 
         // 设置大图标
         iconBitmap?.let {

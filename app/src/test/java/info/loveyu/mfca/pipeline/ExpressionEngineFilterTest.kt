@@ -632,4 +632,16 @@ class ExpressionEngineFilterTest : ExpressionEngineBaseTest() {
         val data = """{"time":1777971130.38,"uuid":"abc","deviceName":"linux","mime":"text/plain","type":"text","content":"Y2xpcGJvYXJkVXBkYXRlQmVmb3Jl","sendTime":1777971130.38}""".toByteArray()
         assertTrue(engine.executeTwoPhaseFilter("\"{data.type}\" == \"text\"", data))
     }
+
+    @Test
+    fun `filter - regexMatch supports plain regex, slash flags, negation and invalid pattern`() {
+        val doorEvent = """{"title":"门前有人停留：2026-12-24","message":"当前门前有人停留"}""".toByteArray()
+        val loginEvent = """{"title":"[loveyu.org] 博客登录提醒","message":"Login OK"}""".toByteArray()
+
+        assertTrue(engine.executeFilter("regexMatch(data.title, \"尚东大门状态变更|门前有人停留\")", doorEvent))
+        assertFalse(engine.executeFilter("not regexMatch(data.title, \"尚东大门状态变更|门前有人停留\")", doorEvent))
+        assertTrue(engine.executeFilter("not regexMatch(data.title, \"尚东大门状态变更|门前有人停留\")", loginEvent))
+        assertTrue(engine.executeFilter("regexMatch(data.message, \"/login ok/i\")", loginEvent))
+        assertFalse(engine.executeFilter("regexMatch(data.title, \"[unclosed\")", loginEvent))
+    }
 }

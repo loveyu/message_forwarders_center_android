@@ -32,6 +32,12 @@ internal fun ExpressionEngine.registerBuiltinFunctions() {
         str.endsWith(suffix)
     }
 
+    builtinFunctions["regexMatch"] = BuiltinFunction("regexMatch", 2) { args ->
+        val str = args.getOrNull(0)?.toString() ?: ""
+        val pattern = args.getOrNull(1)?.toString() ?: ""
+        evaluateRegexMatch(str, pattern)
+    }
+
     builtinFunctions["length"] = BuiltinFunction("length", 1) { args ->
         when (val v = args.getOrNull(0)) {
             is String -> v.length.toLong()

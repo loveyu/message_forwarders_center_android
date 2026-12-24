@@ -42,7 +42,7 @@ protocol://[username:password@]host:port[?param1=value1&param2=value2...]
 - decode: 管道解码（`"base64Decode|jsonDecode"`, `"gzDecode|jsonDecode"`），执行顺序在 detect 之前
 - detect: 类型检测（`image`, `json`, `text`）
 - enrich: 数据富化（`"gotifyIcon:<linkId>"`）
-- filter: 表达式过滤（`"len(data.items) > 0"`, `"path == value"`, `"startsWith"`, `"$headers.X"`）
+- filter: 表达式过滤（`"len(data.items) > 0"`, `"path == value"`, `"startsWith"`, `"regexMatch(data.title, \"a|b\")"`, `"$headers.X"`）
 - extract: GJSON 路径提取（`"data.temperature"`, `"$raw"`, `"base64Decode(content)"`）
 - format: 模板格式化（`"{headers}\n{data}"`, `"{data.field}"`）、字段删除（`$delete: ["field"]`）
 - breakOnReject: 过滤拒绝时是否中断整个管道（默认 `false`）
