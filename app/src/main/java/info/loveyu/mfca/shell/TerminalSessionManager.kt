@@ -70,6 +70,8 @@ internal object TerminalSessionManager {
     private const val MAX_SESSIONS = 8
     private const val RING_BUFFER_CAPACITY = 512 * 1024
     private const val MAX_WAIT_MS = 15_000L
+    private const val CLOSE_GRACE_MS = 300L
+    private const val SIGHUP = 1
     private const val SIGTERM = 15
     private const val SIGKILL = 9
 
@@ -145,6 +147,17 @@ internal object TerminalSessionManager {
                 )
             }
 
+            val wakeFds = IntArray(2) { -1 }
+            val pipeRc = PtyNative.nativeCreateWakePipe(wakeFds)
+            if (pipeRc != 0) {
+                PtyNative.nativeKillProcessGroup(pidOut[0], SIGKILL)
+                PtyNative.nativeClose(masterFd)
+                PtyNative.nativeWaitFor(pidOut[0])
+                return Result.failure(
+                    IllegalStateException("创建 PTY 唤醒管道失败 (errno=${-pipeRc})"),
+                )
+            }
+
             val id = UUID.randomUUID().toString().substring(0, 8)
             val resolvedTitle =
                 title?.trim()?.takeIf { it.isNotEmpty() }
@@ -156,6 +169,8 @@ internal object TerminalSessionManager {
                     runtime = ShellRuntimeType.local.name,
                     cwd = effectiveCwd,
                     masterFd = masterFd,
+                    wakeReadFd = wakeFds[0],
+                    wakeWriteFd = wakeFds[1],
                     pid = pidOut[0],
                     initialRows = safeRows,
                     initialCols = safeCols,
@@ -222,6 +237,8 @@ internal object TerminalSessionManager {
         val runtime: String,
         val cwd: String,
         private val masterFd: Int,
+        private val wakeReadFd: Int,
+        private val wakeWriteFd: Int,
         val pid: Int,
         initialRows: Int,
         initialCols: Int,
@@ -230,6 +247,8 @@ internal object TerminalSessionManager {
 
         private val lock = Object()
         private val fdClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val wakeWriteLock = Any()
+        @Volatile private var wakeWriteClosed: Boolean = false
         private val listeners = CopyOnWriteArrayList<TerminalSessionListener>()
 
         // 环形输出缓冲区（受 lock 保护）
@@ -244,7 +263,7 @@ internal object TerminalSessionManager {
         @Volatile private var exitCode: Int? = null
         @Volatile private var lastActiveAtMs: Long = createdAtMs
         @Volatile private var closed: Boolean = false
-        private val pidLock = Any()
+        private val pidLock = Object()
         @Volatile private var reaped: Boolean = false
 
         fun isAlive(): Boolean = alive && !closed
@@ -268,13 +287,13 @@ internal object TerminalSessionManager {
         }
 
         fun startLoops() {
-            // PTY 输出读取线程：独占关闭 masterFd，避免 wait 线程提前关 fd 触发内核 fd 重用串扰
+            // PTY 输出读取线程：独占关闭 masterFd/wakeReadFd，支持通过 wakeWriteFd 立即唤醒退出
             Thread(
                 {
                     try {
                         val buf = ByteArray(4096)
                         while (!closed && !fdClosed.get()) {
-                            val n = PtyNative.nativeRead(masterFd, buf, buf.size)
+                            val n = PtyNative.nativeReadWithWake(masterFd, wakeReadFd, buf, buf.size)
                             if (n > 0) {
                                 val chunk = buf.copyOf(n)
                                 val newOffset = appendOutput(chunk)
@@ -283,7 +302,7 @@ internal object TerminalSessionManager {
                                     runCatching { listener.onOutput(id, chunk, newOffset) }
                                 }
                             } else {
-                                // EOF 或 fd 关闭
+                                // EOF、被唤醒或 fd 关闭
                                 break
                             }
                         }
@@ -306,6 +325,7 @@ internal object TerminalSessionManager {
                         reaped = true
                         exitCode = code
                         alive = false
+                        pidLock.notifyAll()
                     }
                     lastActiveAtMs = System.currentTimeMillis()
                     synchronized(lock) { lock.notifyAll() }
@@ -410,15 +430,53 @@ internal object TerminalSessionManager {
             if (closed) return
             closed = true
             alive = false
-            // 仅对尚未 waitpid 回收的进程组发信号，避免 PID 已被同 UID 复用后误杀无辜子进程
-            synchronized(pidLock) {
-                if (!reaped) {
-                    PtyNative.nativeKillProcessGroup(pid, SIGTERM)
-                    PtyNative.nativeKillProcessGroup(pid, SIGKILL)
+            // 先向尚未回收的进程组发送 SIGHUP/SIGTERM 优雅退出，再写唤醒管道立刻释放读线程与缓冲
+            val needGraceKill =
+                synchronized(pidLock) {
+                    if (!reaped) {
+                        PtyNative.nativeKillProcessGroup(pid, SIGHUP)
+                        PtyNative.nativeKillProcessGroup(pid, SIGTERM)
+                        true
+                    } else {
+                        false
+                    }
                 }
-            }
+            wakeReadThread()
             synchronized(lock) { lock.notifyAll() }
             listeners.clear()
+            if (needGraceKill) {
+                Thread(
+                    {
+                        val deadline = System.currentTimeMillis() + CLOSE_GRACE_MS
+                        synchronized(pidLock) {
+                            while (!reaped) {
+                                val remaining = deadline - System.currentTimeMillis()
+                                if (remaining <= 0L) break
+                                try {
+                                    pidLock.wait(remaining)
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
+                            if (!reaped) {
+                                PtyNative.nativeKillProcessGroup(pid, SIGKILL)
+                            }
+                        }
+                    },
+                    "fg-pty-kill-$id",
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+
+        private fun wakeReadThread() {
+            synchronized(wakeWriteLock) {
+                if (!wakeWriteClosed) {
+                    PtyNative.nativeWakePipe(wakeWriteFd)
+                }
+            }
         }
 
         private fun appendOutput(chunk: ByteArray): Long {
@@ -448,6 +506,13 @@ internal object TerminalSessionManager {
             try {
                 if (fdClosed.compareAndSet(false, true)) {
                     PtyNative.nativeClose(masterFd)
+                    PtyNative.nativeClose(wakeReadFd)
+                    synchronized(wakeWriteLock) {
+                        if (!wakeWriteClosed) {
+                            wakeWriteClosed = true
+                            PtyNative.nativeClose(wakeWriteFd)
+                        }
+                    }
                 }
             } finally {
                 writeLock.unlock()

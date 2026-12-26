@@ -1,9 +1,6 @@
 package info.loveyu.mfca.ui.tools
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +19,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
+import info.loveyu.mfca.ui.component.copyTextSafely
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,9 +66,7 @@ internal fun SmallBadge(text: String, highlight: Boolean = false) {
 }
 
 internal fun copyToolText(context: Context, label: String, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "已复制: $label", Toast.LENGTH_SHORT).show()
+    copyTextSafely(context, label, text, successMsg = "已复制: $label")
 }
 
 internal fun formatToolTime(ms: Long): String {

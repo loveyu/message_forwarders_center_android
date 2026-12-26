@@ -8,10 +8,12 @@ import info.loveyu.mfca.shell.ShellCommandExecutor
 import info.loveyu.mfca.shell.ShellExecRequest
 import info.loveyu.mfca.shell.ShellRuntimeType
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -64,7 +66,8 @@ internal class RuleEngineCallHandler(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    LogManager.logWarn("RULE", "Rule [$ruleName] call [$varName = $callExpr] failed: ${e.message}")
+                    val safeErr = SensitiveRedactor.redactText(e.message ?: e.javaClass.simpleName)
+                    LogManager.logWarn("RULE", "Rule [$ruleName] call [$varName = $callExpr] failed: $safeErr")
                     callVars[varName] = null
                 }
             }
@@ -112,7 +115,8 @@ internal class RuleEngineCallHandler(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    LogManager.logWarn("RULE", "Rule [$ruleName] call [$varName = $callExpr] failed: ${e.message}")
+                    val safeErr = SensitiveRedactor.redactText(e.message ?: e.javaClass.simpleName)
+                    LogManager.logWarn("RULE", "Rule [$ruleName] call [$varName = $callExpr] failed: $safeErr")
                     callVars[varName] = null
                 }
             }
@@ -201,7 +205,7 @@ internal class RuleEngineCallHandler(
         callVars: Map<String, Any?>,
         ruleName: String
     ): Any? {
-        val maxAttempts = config.retry?.maxAttempts ?: 1
+        val maxAttempts = (config.retry?.maxAttempts ?: 1).coerceAtLeast(1)
         var lastException: Exception? = null
         repeat(maxAttempts) { attempt ->
             try {
@@ -209,7 +213,7 @@ internal class RuleEngineCallHandler(
             } catch (e: Exception) {
                 lastException = e
                 if (attempt < maxAttempts - 1) {
-                    val interval = config.retry?.interval?.millis ?: 1000L
+                    val interval = (config.retry?.interval?.millis ?: 1000L).coerceAtLeast(100L)
                     Thread.sleep(interval)
                 }
             }
@@ -349,6 +353,7 @@ internal class RuleEngineCallHandler(
             .connectTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
             .build()
 
         val url = expressionEngine.evaluateFormatTemplateWithExtras(
@@ -364,10 +369,13 @@ internal class RuleEngineCallHandler(
         } else {
             String(data)
         }
-        val contentType = requestHeaders["content-type"]
-            ?: requestHeaders["Content-Type"]
-            ?: "application/octet-stream"
-        val requestBody = bodyStr.toRequestBody(contentType.toMediaType())
+        val contentType =
+            requestHeaders.entries
+                .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                ?.value
+                ?: "application/octet-stream"
+        val mediaType = contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val requestBody = bodyStr.toRequestBody(mediaType)
 
         val requestBuilder = Request.Builder().url(url)
         requestHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }

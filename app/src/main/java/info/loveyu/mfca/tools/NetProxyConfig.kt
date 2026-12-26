@@ -2,6 +2,7 @@ package info.loveyu.mfca.tools
 
 import info.loveyu.mfca.m2m.core.M2mManager
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -179,6 +180,9 @@ internal object NetProxyResolver {
 
         if (proxy != null) {
             applyProxyToBuilder(builder, proxy, safeTimeout)
+        } else {
+            // 直连模式显式禁用系统代理，避免被 Wi-Fi 系统代理劫持
+            builder.proxy(Proxy.NO_PROXY)
         }
 
         if (insecureSsl) {
@@ -281,6 +285,15 @@ internal object NetProxyResolver {
         timeoutMs: Int,
         onSocketCreated: ((Socket) -> Unit)? = null,
     ): Socket {
+        val u = (proxy.username ?: "").toByteArray(Charsets.UTF_8)
+        val p = (proxy.password ?: "").toByteArray(Charsets.UTF_8)
+        if (u.size > 255 || p.size > 255) {
+            throw IOException("SOCKS5 认证用户名或密码超过 255 字节上限")
+        }
+        val hostBytes = host.toByteArray(Charsets.US_ASCII)
+        if (hostBytes.size > 255) {
+            throw IOException("SOCKS5 目标主机名超过 255 字节上限")
+        }
         val socket = Socket()
         onSocketCreated?.invoke(socket)
         try {
@@ -297,35 +310,43 @@ internal object NetProxyResolver {
             out.flush()
             val ver = inp.read()
             val method = inp.read()
+            if (ver < 0 || method < 0) throw EOFException("SOCKS5 握手响应提前结束")
             if (ver != 0x05 || method == 0xFF) throw IOException("SOCKS5 握手失败")
             if (method == 0x02) {
-                val u = (proxy.username ?: "").toByteArray(Charsets.UTF_8)
-                val p = (proxy.password ?: "").toByteArray(Charsets.UTF_8)
                 out.write(byteArrayOf(0x01, u.size.toByte()))
                 out.write(u)
                 out.write(byteArrayOf(p.size.toByte()))
                 out.write(p)
                 out.flush()
-                if (inp.read() != 0x01 || inp.read() != 0x00) throw IOException("SOCKS5 认证失败")
+                val authVer = inp.read()
+                val authStatus = inp.read()
+                if (authVer < 0 || authStatus < 0) throw EOFException("SOCKS5 认证响应提前结束")
+                if (authVer != 0x01 || authStatus != 0x00) throw IOException("SOCKS5 认证失败")
             }
-            val hostBytes = host.toByteArray(Charsets.US_ASCII)
             out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()))
             out.write(hostBytes)
             out.write(byteArrayOf(((port shr 8) and 0xFF).toByte(), (port and 0xFF).toByte()))
             out.flush()
             val rVer = inp.read()
             val rRep = inp.read()
-            inp.read() // RSV
+            val rRsv = inp.read() // RSV
             val atyp = inp.read()
+            if (rVer < 0 || rRep < 0 || rRsv < 0 || atyp < 0) throw EOFException("SOCKS5 连接响应提前结束")
             if (rVer != 0x05 || rRep != 0x00) throw IOException("SOCKS5 连接目标失败 (code=$rRep)")
             val skipLen =
                 when (atyp) {
                     0x01 -> 4
                     0x04 -> 16
-                    0x03 -> inp.read()
+                    0x03 -> {
+                        val domainLen = inp.read()
+                        if (domainLen < 0) throw EOFException("SOCKS5 域名长度读取提前结束")
+                        domainLen
+                    }
                     else -> throw IOException("SOCKS5 未知地址类型: $atyp")
                 }
-            repeat(skipLen + 2) { inp.read() }
+            repeat(skipLen + 2) {
+                if (inp.read() < 0) throw EOFException("SOCKS5 绑定地址读取提前结束")
+            }
             return socket
         } catch (e: Exception) {
             runCatching { socket.close() }
@@ -366,15 +387,41 @@ internal object NetProxyResolver {
         private var delegate: Socket? = null
 
         @Volatile
+        private var inFlightSocket: Socket? = null
+
+        @Volatile
+        private var closed: Boolean = false
+
+        @Volatile
         private var pendingSoTimeout: Int = defaultTimeoutMs
 
         override fun connect(endpoint: SocketAddress, timeout: Int) {
+            if (closed) throw IOException("Socket 已关闭")
             val addr = endpoint as? InetSocketAddress ?: throw IOException("不支持的地址类型: $endpoint")
             val host = addr.hostString ?: addr.hostName
             val effectiveTimeout = if (timeout > 0) timeout else defaultTimeoutMs
-            val real = connectViaSocks5(host, addr.port, proxy, effectiveTimeout)
+            val real =
+                try {
+                    connectViaSocks5(host, addr.port, proxy, effectiveTimeout) { created ->
+                        inFlightSocket = created
+                        if (closed) {
+                            runCatching { created.close() }
+                        }
+                    }
+                } finally {
+                    inFlightSocket = null
+                }
+            if (closed) {
+                runCatching { real.close() }
+                throw IOException("Socket 已关闭")
+            }
             if (pendingSoTimeout > 0) real.soTimeout = pendingSoTimeout
             delegate = real
+            // 赋值后二次检查，防止 close() 在 connectViaSocks5 返回与赋值之间并发执行导致泄漏
+            if (closed) {
+                runCatching { real.close() }
+                throw IOException("Socket 已关闭")
+            }
         }
 
         override fun connect(endpoint: SocketAddress) = connect(endpoint, defaultTimeoutMs)
@@ -384,12 +431,19 @@ internal object NetProxyResolver {
         override fun getOutputStream(): OutputStream = (delegate ?: throw IOException("Socket 未连接")).getOutputStream()
 
         override fun close() {
-            delegate?.close() ?: super.close()
+            closed = true
+            runCatching { inFlightSocket?.close() }
+            val current = delegate
+            if (current != null) {
+                current.close()
+            } else {
+                super.close()
+            }
         }
 
         override fun isConnected(): Boolean = delegate?.isConnected ?: false
 
-        override fun isClosed(): Boolean = delegate?.isClosed ?: super.isClosed()
+        override fun isClosed(): Boolean = closed || delegate?.isClosed == true || super.isClosed()
 
         override fun isBound(): Boolean = delegate?.isBound ?: super.isBound()
 

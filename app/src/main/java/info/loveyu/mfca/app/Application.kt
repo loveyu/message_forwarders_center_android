@@ -23,7 +23,6 @@ class Application : Application() {
         if (isHeadlessServiceProcess()) {
             return
         }
-        val preferences = Preferences(this)
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
@@ -33,9 +32,10 @@ class Application : Application() {
                     .build(),
             )
         }
-        LogManager.init(this, preferences)
-        // 仅主进程启动远程调试 API，避免 :cli / :popup 等独立子进程争抢调试端口
+        // 仅主进程初始化文件日志与远程调试 API，避免 :cli / :popup 等独立子进程并发写日志目录或争抢调试端口
         if (getProcessName() == packageName) {
+            val preferences = Preferences(this)
+            LogManager.init(this, preferences)
             DebugApiManager.init(this)
         }
         ThemeModeManager.initialize(this)
@@ -74,14 +74,14 @@ class Application : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (isHeadlessServiceProcess()) return
+        if (getProcessName() != packageName) return
         LogManager.logWarn("APP", "onTrimMemory(level=$level)")
         flushLogsAsync()
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        if (isHeadlessServiceProcess()) return
+        if (getProcessName() != packageName) return
         LogManager.logWarn("APP", "onLowMemory()")
         flushLogsAsync()
     }

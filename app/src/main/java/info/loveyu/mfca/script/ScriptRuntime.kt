@@ -43,8 +43,8 @@ internal class ScriptRuntime private constructor(
 
     val registry = ScriptRegistry(appCtx)
     val engine =
-        ScriptEngine { quickJs, execCtx, logs ->
-            hostApi.install(quickJs, execCtx, logs)
+        ScriptEngine { quickJs, execCtx, logs, control ->
+            hostApi.install(quickJs, execCtx, logs, control)
         }
 
     private val remoteRefreshExecutor =
@@ -66,6 +66,16 @@ internal class ScriptRuntime private constructor(
         configuredDownloadProxy = downloadProxy?.trim()?.takeIf { it.isNotEmpty() }
         remoteErrors.keys.retainAll(nextMap.keys)
         LogManager.logInfo("SCRIPT", "Synced ${nextMap.size} scripts from AppConfig")
+
+        // 清理 contentUrl 已变更的旧缓存，避免新配置在重新下载前误执行旧 URL 脚本
+        scripts.forEach { cfg ->
+            if (cfg.contentUrl.isNotBlank() &&
+                registry.getRemoteCacheMeta(cfg.name) != null &&
+                !registry.isRemoteCachedFor(cfg.name, cfg.contentUrl)
+            ) {
+                registry.deleteRemoteCache(cfg.name)
+            }
+        }
 
         // 对未缓存或 URL 发生变更的 contentUrl 脚本在独立下载线程异步预热，避免占满事件执行线程池
         val pendingRemote =
@@ -108,7 +118,11 @@ internal class ScriptRuntime private constructor(
     fun listEffectiveScriptSummaries(): List<EffectiveScriptSummary> {
         val cfgMap = configScripts
         val localSizes = registry.listScriptSizes()
-        val remoteMeta = registry.listRemoteCacheMeta()
+        val expectedUrls =
+            cfgMap.mapNotNull { (k, v) ->
+                v.contentUrl.trim().takeIf { it.isNotEmpty() }?.let { k to it }
+            }.toMap()
+        val remoteMeta = registry.listRemoteCacheMeta(expectedUrls)
         val localRules = registry.loadRules().associateBy { it.name }
         val allNames = (cfgMap.keys + localSizes.keys).sorted()
 
@@ -188,14 +202,24 @@ internal class ScriptRuntime private constructor(
                                 ),
                         )
                     if (result.ok) {
+                        val safeOutput =
+                            result.output?.let { raw ->
+                                val clipped =
+                                    if (raw.length > MAX_LOG_OUTPUT_CHARS) {
+                                        raw.take(MAX_LOG_OUTPUT_CHARS) + "…"
+                                    } else {
+                                        raw
+                                    }
+                                SensitiveRedactor.redactText(clipped)
+                            }
                         LogManager.logInfo(
                             "SCRIPT",
-                            "Script '${script.name}' completed in ${result.durationMs}ms (output=${result.output})",
+                            "Script '${script.name}' completed in ${result.durationMs}ms (output=$safeOutput)",
                         )
                     } else {
                         LogManager.logError(
                             "SCRIPT",
-                            "Script '${script.name}' failed in ${result.durationMs}ms: ${result.error}",
+                            "Script '${script.name}' failed in ${result.durationMs}ms: ${SensitiveRedactor.redactText(result.error.orEmpty())}",
                         )
                     }
                 }
@@ -302,10 +326,11 @@ internal class ScriptRuntime private constructor(
             } else {
                 null
             }
-        val remoteMeta = if (cfg?.contentUrl?.isNotBlank() == true) registry.getRemoteCacheMeta(name) else null
+        val expectedUrl = cfg?.contentUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteMeta = if (expectedUrl != null) registry.getRemoteCacheMeta(name, expectedUrl) else null
         val remoteContent =
-            if (localContent == null && cfg != null && cfg.content.isBlank() && cfg.contentUrl.isNotBlank()) {
-                runCatching { registry.readRemoteCache(name) }.getOrNull()
+            if (localContent == null && cfg != null && cfg.content.isBlank() && expectedUrl != null) {
+                runCatching { registry.readRemoteCache(name, expectedUrl) }.getOrNull()
             } else {
                 null
             }
@@ -349,6 +374,7 @@ internal class ScriptRuntime private constructor(
     companion object {
         private const val STALE_EVENT_MAX_AGE_MS = 30_000L
         private const val MAX_REMOTE_SCRIPT_BYTES = 2L * 1024L * 1024L
+        private const val MAX_LOG_OUTPUT_CHARS = 256
 
         @Volatile
         private var instance: ScriptRuntime? = null

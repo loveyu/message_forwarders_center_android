@@ -1,6 +1,5 @@
 package info.loveyu.mfca.m2m.ui
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
@@ -54,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.config.models.M2mAccessControlMode
 import info.loveyu.mfca.m2m.core.M2mStateStore
+import info.loveyu.mfca.ui.component.copyTextSafely
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -163,7 +163,14 @@ internal fun AppPackageSelectScreen(
                             val cb =
                                 context.getSystemService(Context.CLIPBOARD_SERVICE)
                                     as? ClipboardManager
-                            val text = cb?.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+                            val text =
+                                runCatching {
+                                    cb?.primaryClip
+                                        ?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)
+                                        ?.toString()
+                                }.getOrNull().orEmpty()
                             val imported = text.lines().map { it.trim() }.filter { it.isNotBlank() }
                             selectedPackages = selectedPackages + imported
                             Toast.makeText(
@@ -175,19 +182,16 @@ internal fun AppPackageSelectScreen(
                         },
                         onExportClipboard = {
                             val text = selectedPackages.sorted().joinToString("\n")
-                            val cb =
-                                context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as? ClipboardManager
-                            cb?.setPrimaryClip(ClipData.newPlainText("packages", text))
-                            Toast.makeText(
-                                    context,
+                            copyTextSafely(
+                                context = context,
+                                label = "packages",
+                                text = text,
+                                successMsg =
                                     context.getString(
                                         R.string.vpn_exported_packages,
                                         selectedPackages.size,
                                     ),
-                                    Toast.LENGTH_SHORT,
-                                )
-                                .show()
+                            )
                         },
                         onToggleSortMode = {
                             sortMode = if (sortMode == "selected_first") null else "selected_first"

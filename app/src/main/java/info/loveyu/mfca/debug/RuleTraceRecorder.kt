@@ -61,6 +61,7 @@ internal object RuleTraceRecorder {
     @Volatile private var dbHelper: RuleTraceDbHelper? = null
     @Volatile private var captureEnabledFlag: Boolean = true
     @Volatile private var maxRecordsLimit: Int = 500
+    @Volatile private var writesPaused: Boolean = false
 
     val captureEnabled: Boolean
         get() = captureEnabledFlag
@@ -100,7 +101,27 @@ internal object RuleTraceRecorder {
 
     /** 当前是否处于实时采集态（仅在远程调试 API 运行且开关打开时返回 true）。 */
     fun isCaptureActive(): Boolean =
-        dbHelper != null && captureEnabledFlag && DebugApiManager.state.value.isRunning
+        !writesPaused && dbHelper != null && captureEnabledFlag && DebugApiManager.state.value.isRunning
+
+    /** 等待在途后台写入任务排空（供备份 checkpoint 前调用）。 */
+    fun drainPendingWrites(timeoutMs: Long = 2_000L) {
+        runCatching { writerExecutor.submit {}.get(timeoutMs, TimeUnit.MILLISECONDS) }
+    }
+
+    /** 暂停实时采集、等待写队列落盘并关闭底层 SQLiteOpenHelper（供备份恢复覆盖 `.db` 前调用）。 */
+    fun pauseAndCloseDb(timeoutMs: Long = 3_000L) {
+        writesPaused = true
+        drainPendingWrites(timeoutMs)
+        synchronized(this) {
+            runCatching { dbHelper?.close() }
+            dbHelper = null
+        }
+    }
+
+    /** 备份恢复结束后解除暂停。 */
+    fun resumeAfterRestore() {
+        writesPaused = false
+    }
 
     fun startSession(
         inputMessage: InputMessage,
@@ -180,9 +201,11 @@ internal object RuleTraceRecorder {
     // ── 后台串行写库 ──
 
     private fun submitInsert(record: RuleTraceRecord) {
+        if (writesPaused) return
         val db = dbHelper ?: return
         val limit = maxRecordsLimit
         writerExecutor.execute {
+            if (writesPaused) return@execute
             try {
                 db.insert(record, maxRecords = limit)
             } catch (e: Exception) {
@@ -198,8 +221,10 @@ internal object RuleTraceRecorder {
         detailJson: String,
         elapsedMs: Long,
     ) {
+        if (writesPaused) return
         val db = dbHelper ?: return
         writerExecutor.execute {
+            if (writesPaused) return@execute
             try {
                 db.updateByTraceId(traceId, status, summary, detailJson, elapsedMs)
             } catch (e: Exception) {

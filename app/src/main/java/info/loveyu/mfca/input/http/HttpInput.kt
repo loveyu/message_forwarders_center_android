@@ -112,21 +112,13 @@ class HttpInput(
         val remoteIp = session.remoteIpAddress
         if (!checkIpAccess(remoteIp, parsedConfig)) {
             LogManager.logWarn("HTTP", "IP denied: $remoteIp for $inputName")
-            return newFixedLengthResponse(
-                Response.Status.FORBIDDEN,
-                MIME_PLAINTEXT,
-                "Forbidden"
-            )
+            return closeResponse(Response.Status.FORBIDDEN, "Forbidden")
         }
 
         // Authentication - all configured methods must pass
         if (!authenticate(session, parsedConfig)) {
             LogManager.logWarn("HTTP", "Auth failed for $inputName from $remoteIp")
-            return newFixedLengthResponse(
-                Response.Status.UNAUTHORIZED,
-                MIME_PLAINTEXT,
-                "Unauthorized"
-            )
+            return closeResponse(Response.Status.UNAUTHORIZED, "Unauthorized")
         }
 
         // Multi-path matching (empty paths = allow all)
@@ -135,22 +127,14 @@ class HttpInput(
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("HTTP", "Path not matched: $uri for $inputName (allowed: ${httpConfig.paths})")
             }
-            return newFixedLengthResponse(
-                Response.Status.NOT_FOUND,
-                MIME_PLAINTEXT,
-                "Not Found"
-            )
+            return closeResponse(Response.Status.NOT_FOUND, "Not Found")
         }
 
         // Method check (empty methods = allow all)
         if (parsedConfig.methods.isNotEmpty()) {
             if (!parsedConfig.methods.contains(session.method.name.uppercase())) {
                 LogManager.logDebug("HTTP", "Method ${session.method} not allowed for $inputName (allowed: ${parsedConfig.methods})")
-                return newFixedLengthResponse(
-                    Response.Status.NOT_FOUND,
-                    MIME_PLAINTEXT,
-                    "Not Found"
-                )
+                return closeResponse(Response.Status.NOT_FOUND, "Not Found")
             }
         }
 
@@ -284,6 +268,17 @@ class HttpInput(
         }
 
         private const val MAX_REQUEST_BODY_BYTES = 4L * 1024L * 1024L // 4MB 上限防 OOM
+        private const val STREAM_BUFFER_BYTES = 8192
+        private const val MAX_INITIAL_CAPACITY_BYTES = 65_536
+
+        /** 构造带 Connection: close 的纯文本错误响应，防止未消费完 body 时 Keep-Alive 帧失步。 */
+        internal fun closeResponse(
+            status: NanoHTTPD.Response.IStatus,
+            body: String,
+        ): NanoHTTPD.Response =
+            NanoHTTPD.newFixedLengthResponse(status, NanoHTTPD.MIME_PLAINTEXT, body).apply {
+                addHeader("Connection", "close")
+            }
 
         /**
          * Handle a request: parse body, build message, invoke listener, return response.
@@ -299,34 +294,27 @@ class HttpInput(
             try {
                 val transferEncoding = session.headers["transfer-encoding"]?.lowercase()
                 if (transferEncoding?.contains("chunked") == true) {
-                    return NanoHTTPD.newFixedLengthResponse(
+                    return closeResponse(
                         NanoHTTPD.Response.Status.LENGTH_REQUIRED,
-                        NanoHTTPD.MIME_PLAINTEXT,
                         "Chunked transfer encoding requires Content-Length",
                     )
                 }
                 val rawLength = session.headers["content-length"]
                 val contentLength =
                     if (rawLength != null) {
-                        rawLength.toLongOrNull() ?: return NanoHTTPD.newFixedLengthResponse(
+                        rawLength.toLongOrNull() ?: return closeResponse(
                             NanoHTTPD.Response.Status.BAD_REQUEST,
-                            NanoHTTPD.MIME_PLAINTEXT,
                             "Invalid Content-Length",
                         )
                     } else {
                         0L
                     }
                 if (contentLength < 0L) {
-                    return NanoHTTPD.newFixedLengthResponse(
-                        NanoHTTPD.Response.Status.BAD_REQUEST,
-                        NanoHTTPD.MIME_PLAINTEXT,
-                        "Invalid Content-Length",
-                    )
+                    return closeResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "Invalid Content-Length")
                 }
                 if (contentLength > MAX_REQUEST_BODY_BYTES) {
-                    return NanoHTTPD.newFixedLengthResponse(
+                    return closeResponse(
                         NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE,
-                        NanoHTTPD.MIME_PLAINTEXT,
                         "Payload exceeds $MAX_REQUEST_BODY_BYTES bytes",
                     )
                 }
@@ -414,25 +402,28 @@ class HttpInput(
                     return resp
                 }
                 return defaultResponse
+            } catch (e: java.io.EOFException) {
+                LogManager.logWarn("HTTP", "Incomplete body from $sourceName: ${e.message}")
+                return closeResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "Incomplete request body")
             } catch (e: Exception) {
                 LogManager.logError("HTTP", "Error processing request from $sourceName: ${e.message}")
-                return NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.INTERNAL_ERROR,
-                    NanoHTTPD.MIME_PLAINTEXT,
-                    "Internal Error"
-                )
+                return closeResponse(NanoHTTPD.Response.Status.INTERNAL_ERROR, "Internal Error")
             }
         }
 
         private fun readExactBody(input: java.io.InputStream, expectedLength: Int): ByteArray {
-            val buffer = ByteArray(expectedLength)
-            var offset = 0
-            while (offset < expectedLength) {
-                val n = input.read(buffer, offset, expectedLength - offset)
-                if (n == -1) break
-                offset += n
+            val out = java.io.ByteArrayOutputStream(expectedLength.coerceAtMost(MAX_INITIAL_CAPACITY_BYTES))
+            val buffer = ByteArray(STREAM_BUFFER_BYTES)
+            var remaining = expectedLength
+            while (remaining > 0) {
+                val n = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (n == -1) {
+                    throw java.io.EOFException("Unexpected EOF: read ${expectedLength - remaining} of $expectedLength bytes")
+                }
+                out.write(buffer, 0, n)
+                remaining -= n
             }
-            return if (offset == expectedLength) buffer else buffer.copyOf(offset)
+            return out.toByteArray()
         }
     }
 }
@@ -444,7 +435,8 @@ class HttpInput(
  * start()/stop() 为空操作（服务器由 SharedHttpInput 管理）。
  */
 class HttpVirtualInput(
-    private val httpConfig: HttpInputConfig
+    private val httpConfig: HttpInputConfig,
+    private val appContext: android.content.Context? = null,
 ) : InputSource {
     companion object {
         const val NO_MATCH_PRIORITY = 0
@@ -515,36 +507,31 @@ class HttpVirtualInput(
         // Path matching
         if (!matchesPath(uri)) return null
 
+        // Network conditions (when/deny)
+        val ctx = appContext
+        if (ctx != null && !NetworkChecker.shouldEnable(ctx, httpConfig.whenCondition, httpConfig.deny)) {
+            LogManager.logDebug("HTTP", "Virtual input $inputName skipped: network conditions not met")
+            return null
+        }
+
         // IP access control
         val remoteIp = session.remoteIpAddress
         if (!HttpInput.checkIpAccess(remoteIp, parsedConfig)) {
             LogManager.logWarn("HTTP", "IP denied: $remoteIp for $inputName")
-            return NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.FORBIDDEN,
-                NanoHTTPD.MIME_PLAINTEXT,
-                "Forbidden"
-            )
+            return HttpInput.closeResponse(NanoHTTPD.Response.Status.FORBIDDEN, "Forbidden")
         }
 
         // Authentication
         if (!HttpInput.authenticate(session, parsedConfig)) {
             LogManager.logWarn("HTTP", "Auth failed for virtual input $inputName from $remoteIp")
-            return NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.UNAUTHORIZED,
-                NanoHTTPD.MIME_PLAINTEXT,
-                "Unauthorized"
-            )
+            return HttpInput.closeResponse(NanoHTTPD.Response.Status.UNAUTHORIZED, "Unauthorized")
         }
 
         // Method check
         if (parsedConfig.methods.isNotEmpty()) {
             if (!parsedConfig.methods.contains(session.method.name.uppercase())) {
                 LogManager.logDebug("HTTP", "Method ${session.method} not allowed for virtual input $inputName")
-                return NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.NOT_FOUND,
-                    NanoHTTPD.MIME_PLAINTEXT,
-                    "Not Found"
-                )
+                return HttpInput.closeResponse(NanoHTTPD.Response.Status.NOT_FOUND, "Not Found")
             }
         }
 

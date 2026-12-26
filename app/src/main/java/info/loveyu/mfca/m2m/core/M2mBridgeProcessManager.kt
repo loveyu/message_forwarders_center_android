@@ -94,7 +94,12 @@ object M2mBridgeProcessManager {
         if (current.process.isAlive) {
             return current
         }
-        runningProcess = null
+        synchronized(lifecycleLock) {
+            if (runningProcess === current) {
+                runningProcess = null
+            }
+            closeControlSockets(current)
+        }
         return null
     }
 
@@ -229,6 +234,7 @@ object M2mBridgeProcessManager {
                         if (runningProcess === running) {
                             runningProcess = null
                         }
+                        closeControlSockets(running)
                     }
                     onUnexpectedExit(exitCode, tail)
                 }
@@ -290,8 +296,7 @@ object M2mBridgeProcessManager {
         current.stopping = true
         runningProcess = null
         LogManager.logInfo("VPN", "Stopping VPN bridge for ${current.candidateName}")
-        runCatching { current.controlSocket.close() }
-        runCatching { current.controlServer.close() }
+        closeControlSockets(current)
         current.process.destroy()
         if (!current.process.waitFor(1500, TimeUnit.MILLISECONDS)) {
             current.process.destroyForcibly()
@@ -396,38 +401,47 @@ object M2mBridgeProcessManager {
     private fun sanitize(value: String): String =
         info.loveyu.mfca.util.SensitiveRedactor.sanitizeSafeFileName(value)
 
-    private fun writeConfigFile(workDir: File, artifacts: PreparedM2mArtifacts): File {
-        val config = buildString {
-            appendLine("tunnel:")
-            appendLine("  mtu: ${MfcaM2mService.TUN_MTU}")
-            appendLine("  ipv4: '${MfcaM2mService.TUN_GATEWAY}'")
-            appendLine("socks5:")
-            appendLine("  port: ${artifacts.localProxyPort}")
-            appendLine("  address: '127.0.0.1'")
-            if (artifacts.udpRelay) {
-                appendLine("  udp: 'udp'")
-            }
-            if (artifacts.dnsHijack) {
-                appendLine("mapdns:")
-                appendLine("  address: '${MfcaM2mService.TUN_DNS_PRIMARY}'")
-                appendLine("  port: 53")
-                appendLine("  network: '${MfcaM2mService.MAPDNS_NETWORK}'")
-                appendLine("  netmask: '${MfcaM2mService.MAPDNS_NETMASK}'")
-                appendLine("  cache-size: ${MfcaM2mService.MAPDNS_CACHE_SIZE}")
-            }
-            appendLine("misc:")
-            val bridgeLogLevel = when (artifacts.logLevel) {
-                M2mLogLevel.debug -> "debug"
-                M2mLogLevel.info -> "info"
-                M2mLogLevel.warning -> "warn"
-                M2mLogLevel.error -> "error"
-                M2mLogLevel.silent -> "off"
-                null -> "warn"
-            }
-            appendLine("  log-level: '$bridgeLogLevel'")
+    private fun closeControlSockets(running: RunningProcess) {
+        runCatching { running.controlSocket.close() }
+        runCatching { running.controlServer.close() }
+    }
+
+    internal fun buildConfigContent(artifacts: PreparedM2mArtifacts): String = buildString {
+        appendLine("tunnel:")
+        appendLine("  mtu: ${MfcaM2mService.TUN_MTU}")
+        appendLine("  ipv4: '${MfcaM2mService.TUN_GATEWAY}'")
+        if (artifacts.ipv6) {
+            appendLine("  ipv6: '${MfcaM2mService.TUN_GATEWAY_IPV6}'")
         }
+        appendLine("socks5:")
+        appendLine("  port: ${artifacts.localProxyPort}")
+        appendLine("  address: '127.0.0.1'")
+        if (artifacts.udpRelay) {
+            appendLine("  udp: 'udp'")
+        }
+        if (artifacts.dnsHijack) {
+            appendLine("mapdns:")
+            appendLine("  address: '${MfcaM2mService.TUN_DNS_PRIMARY}'")
+            appendLine("  port: 53")
+            appendLine("  network: '${MfcaM2mService.MAPDNS_NETWORK}'")
+            appendLine("  netmask: '${MfcaM2mService.MAPDNS_NETMASK}'")
+            appendLine("  cache-size: ${MfcaM2mService.MAPDNS_CACHE_SIZE}")
+        }
+        appendLine("misc:")
+        val bridgeLogLevel = when (artifacts.logLevel) {
+            M2mLogLevel.debug -> "debug"
+            M2mLogLevel.info -> "info"
+            M2mLogLevel.warning -> "warn"
+            M2mLogLevel.error -> "error"
+            M2mLogLevel.silent -> "off"
+            null -> "warn"
+        }
+        appendLine("  log-level: '$bridgeLogLevel'")
+    }
+
+    private fun writeConfigFile(workDir: File, artifacts: PreparedM2mArtifacts): File {
         val configFile = File(workDir, "config.yml")
-        configFile.writeText(config)
+        configFile.writeText(buildConfigContent(artifacts))
         return configFile
     }
 }

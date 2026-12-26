@@ -3,6 +3,7 @@ import { useNavigate } from "react-router"
 import { Alert, Badge, Button, Card, Descriptions, Space, Tag, Typography } from "antd"
 import { ExportOutlined, LinkOutlined, RightOutlined } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
+import { CopyableText } from "@/components/CopyableText"
 import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { ComponentItem, RuleTraceDetail } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
@@ -96,9 +97,12 @@ export function ComponentDetailDrawer({
               </Tag>
             </div>
             {item.id !== item.name && (
-              <Typography.Text copyable type="secondary" className="mono text-xs font-normal">
-                {item.id}
-              </Typography.Text>
+              <CopyableText
+                text={item.id}
+                type="secondary"
+                className="mono text-xs font-normal"
+                label="组件 ID"
+              />
             )}
           </div>
         ) : (
@@ -116,13 +120,12 @@ export function ComponentDetailDrawer({
               showIcon
               title="组件运行异常"
               description={
-                <Typography.Text
-                  copyable
+                <CopyableText
+                  text={item.error}
                   type="danger"
                   className="mono block whitespace-pre-wrap text-xs"
-                >
-                  {item.error}
-                </Typography.Text>
+                  label="异常信息"
+                />
               }
             />
           )}
@@ -157,9 +160,7 @@ export function ComponentDetailDrawer({
                 {item.copyableLinks.map((link) => (
                   <div key={link} className="flex items-center gap-2">
                     <LinkOutlined className="shrink-0 text-black/45 dark:text-white/45" />
-                    <Typography.Text copyable className="mono break-all text-xs">
-                      {link}
-                    </Typography.Text>
+                    <CopyableText text={link} className="mono break-all text-xs" label="访问地址" />
                   </div>
                 ))}
               </div>
@@ -221,9 +222,7 @@ export function ComponentDetailDrawer({
                     }}
                   >
                     <Descriptions.Item label="组件 ID">
-                      <Typography.Text copyable className="mono text-xs">
-                        {item.id}
-                      </Typography.Text>
+                      <CopyableText text={item.id} className="mono text-xs" label="组件 ID" />
                     </Descriptions.Item>
                     {section.entries.map((entry, eIdx) => (
                       <Descriptions.Item key={`${entry.key}-${eIdx}`} label={entry.key}>

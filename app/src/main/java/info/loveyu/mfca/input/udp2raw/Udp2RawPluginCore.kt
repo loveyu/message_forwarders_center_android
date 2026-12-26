@@ -1,6 +1,7 @@
 package info.loveyu.mfca.input.udp2raw
 
 import info.loveyu.mfca.plugin.PluginCore
+import java.io.File
 
 /**
  * Plugin core for udp2raw.
@@ -26,11 +27,14 @@ class Udp2RawPluginCore : PluginCore {
         // libudp2raw_plugin.so 在 C 层持有全局单实例状态，跨实例统一串行保护
         internal val nativeInstanceLock = Any()
         @Volatile private var processLoaded = false
+        @Volatile private var activeOwner: Udp2RawPluginCore? = null
     }
 
     override fun load(soPath: String) {
         synchronized(nativeInstanceLock) {
             if (!processLoaded) {
+                // Android 14+ 要求动态加载的 .so 不可写
+                runCatching { File(soPath).setWritable(false, false) }
                 System.load(soPath)
                 processLoaded = true
             }
@@ -45,22 +49,41 @@ class Udp2RawPluginCore : PluginCore {
     override fun start(args: List<String>, logFile: String?): Int {
         synchronized(nativeInstanceLock) {
             check(isLoaded()) { "Plugin not loaded; call load() first" }
-            if (isRunning()) {
+            if (isNativeRunning()) {
                 return -2
             }
-            return nativeStart(args.toTypedArray(), logFile)
+            activeOwner = null
+            val ret = nativeStart(args.toTypedArray(), logFile)
+            if (ret == 0) {
+                activeOwner = this
+            }
+            return ret
         }
     }
 
     override fun stop() {
         synchronized(nativeInstanceLock) {
-            if (isLoaded()) {
+            if (isLoaded() && activeOwner === this) {
                 runCatching { nativeStop() }
+                if (!isNativeRunning()) {
+                    activeOwner = null
+                }
             }
         }
     }
 
-    override fun isRunning(): Boolean = isLoaded() && runCatching { nativeIsRunning() }.getOrDefault(false)
+    override fun isRunning(): Boolean {
+        synchronized(nativeInstanceLock) {
+            if (activeOwner !== this) return false
+            val alive = isNativeRunning()
+            if (!alive) {
+                activeOwner = null
+            }
+            return alive
+        }
+    }
+
+    private fun isNativeRunning(): Boolean = isLoaded() && runCatching { nativeIsRunning() }.getOrDefault(false)
 
     // ── JNI declarations ─────────────────────────────────────────────────────
     // Resolved from libudp2raw_plugin.so after System.load().

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginInput {
     #[serde(rename = "type")]
     type_field: Option<String>,
@@ -18,6 +19,7 @@ struct PluginInput {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginOutput {
     action: String,
     #[serde(skip_serializing_if = "Option::is_none")]

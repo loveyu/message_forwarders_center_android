@@ -62,6 +62,7 @@ class WebSocketOutput(
                             return@launch
                         }
                         SendResult.SKIP -> {
+                            handleOnFailureQueue(item)
                             deliverOnce(false)
                             return@launch
                         }
@@ -84,6 +85,11 @@ class WebSocketOutput(
     }
 
     private fun doSend(item: QueueItem): SendResult {
+        if (!NetworkChecker.shouldEnable(context, config.whenCondition, config.deny)) {
+            LogManager.logDebug("WS", "[$name] Skipping: output network conditions not met")
+            return SendResult.SKIP
+        }
+
         val link = wsLink
         if (link == null) {
             LogManager.logError("WS", "[$name] Link not found: ${config.linkId}")

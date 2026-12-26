@@ -5,6 +5,7 @@ import info.loveyu.mfca.config.models.DeadLetterConfig
 import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.queue.QueueItem
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -27,7 +28,9 @@ object DeadLetterHandler {
     private var pipelineRunner: ((InputMessage) -> Unit)? = null
 
     private val fileSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val fileLock = Any()
     private const val MAX_DLQ_FILES = 200
+    private const val MAX_DLQ_DATA_CHARS = 16 * 1024
 
     fun initialize(
         ctx: Context,
@@ -87,40 +90,53 @@ object DeadLetterHandler {
     private fun saveDeadLetterToFile(item: QueueItem, queueName: String, error: String) {
         val ctx = context ?: return
         try {
-            val dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "dead_letters")
-            dir.mkdirs()
-
+            // 仅写入内部私有 filesDir，避免外部存储明文暴露凭据/消息体
+            val dir = File(ctx.filesDir, "dead_letters")
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.getDefault()).format(Date())
             val seq = fileSeq.incrementAndGet()
             val file = File(dir, "dlq_${timestamp}_$seq.txt")
             val tmpFile = File(dir, ".dlq_${timestamp}_$seq.tmp")
+
+            val safeError = SensitiveRedactor.redactText(error)
+            val safeMeta = SensitiveRedactor.redactHeaders(item.metadata)
+            val rawData = String(item.data, Charsets.UTF_8)
+            val clippedData =
+                if (rawData.length > MAX_DLQ_DATA_CHARS) {
+                    rawData.take(MAX_DLQ_DATA_CHARS) + "...(truncated, total=${item.data.size} bytes)"
+                } else {
+                    rawData
+                }
+            val safeData = SensitiveRedactor.redactText(clippedData)
 
             val content = buildString {
                 appendLine("Dead Letter Item")
                 appendLine("===============")
                 appendLine("Failed at: ${Date()}")
                 appendLine("Queue: $queueName")
-                appendLine("Error: $error")
+                appendLine("Error: $safeError")
                 appendLine("Retry count: ${item.retryCount}")
                 appendLine("Tag: ${item.tag}")
                 appendLine()
-                appendLine("Metadata: ${item.metadata}")
+                appendLine("Metadata: $safeMeta")
                 appendLine()
                 appendLine("Data:")
-                appendLine(String(item.data))
+                appendLine(safeData)
             }
 
-            try {
-                tmpFile.writeText(content)
-                if (!tmpFile.renameTo(file)) {
-                    tmpFile.copyTo(file, overwrite = true)
-                    tmpFile.delete()
+            synchronized(fileLock) {
+                dir.mkdirs()
+                try {
+                    tmpFile.writeText(content)
+                    if (!tmpFile.renameTo(file)) {
+                        tmpFile.copyTo(file, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } catch (e: Exception) {
+                    runCatching { tmpFile.delete() }
+                    throw e
                 }
-            } catch (e: Exception) {
-                runCatching { tmpFile.delete() }
-                throw e
+                pruneOldFiles(dir)
             }
-            pruneOldFiles(dir)
             LogManager.logDebug("DLQ", "Dead letter saved to: ${file.absolutePath}")
         } catch (e: Exception) {
             LogManager.logWarn("DLQ", "Failed to save dead letter file: ${e.message}")
@@ -128,9 +144,14 @@ object DeadLetterHandler {
     }
 
     private fun pruneOldFiles(dir: File) {
-        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("dlq_") } ?: return
+        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("dlq_") && f.name.endsWith(".txt") } ?: return
         if (files.size <= MAX_DLQ_FILES) return
-        files.sortedBy { it.lastModified() }
+        // 按时间戳前缀与单调序号稳定排序淘汰，避免同秒 lastModified 精度导致误删新文件
+        files
+            .sortedWith(
+                compareBy<File> { it.name.substringBeforeLast('_') }
+                    .thenBy { it.name.substringAfterLast('_').removeSuffix(".txt").toLongOrNull() ?: 0L },
+            )
             .take(files.size - MAX_DLQ_FILES)
             .forEach { runCatching { it.delete() } }
     }

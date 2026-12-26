@@ -44,7 +44,16 @@ internal object PtyNative {
     external fun nativeKillProcessGroup(pid: Int, signal: Int): Int
 
     @JvmStatic
+    external fun nativeCreateWakePipe(fdsOut: IntArray): Int
+
+    @JvmStatic
+    external fun nativeWakePipe(writeFd: Int): Int
+
+    @JvmStatic
     external fun nativeRead(fd: Int, buffer: ByteArray, maxLen: Int): Int
+
+    @JvmStatic
+    external fun nativeReadWithWake(masterFd: Int, wakeFd: Int, buffer: ByteArray, maxLen: Int): Int
 
     @JvmStatic
     external fun nativeWrite(fd: Int, data: ByteArray, offset: Int, length: Int): Int

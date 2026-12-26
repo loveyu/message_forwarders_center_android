@@ -274,7 +274,7 @@ internal object SyncthingPluginManager {
                 if (isActuallyRunning(appCtx)) {
                     stopAndWaitInternal(appCtx, STOP_WAIT_MS)
                 } else {
-                    SyncthingProcessController.unbind(appCtx)
+                    SyncthingProcessController.ensureProcessExited(appCtx, activeGuiPort())
                 }
             }
         }

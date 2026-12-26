@@ -2,6 +2,7 @@ package info.loveyu.mfca.pipeline.expression
 
 import info.loveyu.mfca.config.models.OutputFormatStep
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -112,11 +113,17 @@ private fun ExpressionEngine.evaluateExtractExpr(
             }.toTypedArray()
 
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Extract FN $funcName args=[${args.joinToString(", ") { truncateForLog(it) }}]")
+                LogManager.logDebug(
+                    "EXPR",
+                    "Extract FN $funcName args=[${args.joinToString(", ") { truncateForLog(SensitiveRedactor.redactText(it?.toString() ?: "null")) }}]",
+                )
             }
             val result = fn.invoke(args)
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Extract FN $funcName -> result=${truncateForLog(result)}")
+                LogManager.logDebug(
+                    "EXPR",
+                    "Extract FN $funcName -> result=${truncateForLog(SensitiveRedactor.redactText(result?.toString() ?: "null"))}",
+                )
             }
             return result
         }
@@ -215,7 +222,13 @@ internal fun ExpressionEngine.applyFormatSteps(
         val json = try { JSONObject(dataStr) } catch (_: Exception) { null }
 
         if (debugEnabled) {
-            LogManager.logDebug("EXPR", "FormatStep: target=$target, template=${truncateForLog(template)}")
+            val safeTemplate =
+                if (target.startsWith("\$header.") && SensitiveRedactor.isSensitiveHeader(target.removePrefix("\$header."))) {
+                    "***"
+                } else {
+                    truncateForLog(SensitiveRedactor.redactText(template))
+                }
+            LogManager.logDebug("EXPR", "FormatStep: target=$target, template=$safeTemplate")
         }
 
         if (step.raw != null) {

@@ -45,13 +45,13 @@ object HttpInputDsnParser {
         val listen = uri.host ?: "0.0.0.0"
         val port = if (uri.port > 0) uri.port else 8080
 
-        // 使用 rawUserInfo / rawQuery 避免 URI 与 URLDecoder 双重解码破坏含 %/:/&/= 的凭据
+        // 使用 rawUserInfo / rawQuery 避免 URI 与 URLDecoder 双重解码破坏含 %/+/:/&/= 的凭据
         val basicAuth = uri.rawUserInfo?.let { userinfo ->
             val parts = userinfo.split(":", limit = 2)
             if (parts.size == 2) {
                 BasicAuth(
-                    username = URLDecoder.decode(parts[0], "UTF-8"),
-                    password = URLDecoder.decode(parts[1], "UTF-8")
+                    username = URLDecoder.decode(parts[0].replace("+", "%2B"), "UTF-8"),
+                    password = URLDecoder.decode(parts[1].replace("+", "%2B"), "UTF-8")
                 )
             } else null
         }

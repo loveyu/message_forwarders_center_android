@@ -186,9 +186,13 @@ internal object M2mPreparationOps {
             val effectiveDnsHijack = store?.getDnsHijack(name) ?: true
             val apiPort = ServerSocket(0).use { it.localPort }
             val apiSecret = store?.getOrCreateApiSecret() ?: ""
+            val dnsListenPort =
+                M2mPortDiagnostics.allocateDnsListenPort(
+                    excludePorts = (externalPorts + vpnInternalPort + apiPort).filter { it > 0 }.toSet(),
+                )
             LogManager.logDebug(
                 "VPN",
-                "Effective settings for $name: vpnInternalPort=$vpnInternalPort, externalPorts=$externalPorts, apiPort=$apiPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack",
+                "Effective settings for $name: vpnInternalPort=$vpnInternalPort, externalPorts=$externalPorts, apiPort=$apiPort, dnsListenPort=$dnsListenPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack",
             )
             val profileFile =
                 M2mProfileManager.buildRuntimeProfile(
@@ -201,6 +205,7 @@ internal object M2mPreparationOps {
                     ruleMode = effectiveRuleMode,
                     logLevel = effectiveLogLevel,
                     externalProxyPorts = externalPorts,
+                    dnsListenPort = dnsListenPort,
                 ).getOrThrow()
             LogManager.logInfo("VPN", "Prepared VPN profile for $name: ${profileFile.absolutePath}")
             PreparedM2mArtifacts(

@@ -29,6 +29,7 @@ import {
   uploadDebugFile,
   type DebugFileItem,
 } from "@/core/api/files"
+import { useAppStore } from "@/core/store/app"
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 B"
@@ -51,6 +52,8 @@ export default function FilesPage() {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const root = searchParams.get("root")?.trim() || "sdcard"
   const path = searchParams.get("path")?.trim() || ""
@@ -77,6 +80,8 @@ export default function FilesPage() {
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ["debug-files", root, path],
     queryFn: () => listDebugFiles(root, path),
+    enabled: Boolean(token) && !authRequired,
+    retry: false,
   })
 
   const uploadMutation = useMutation({

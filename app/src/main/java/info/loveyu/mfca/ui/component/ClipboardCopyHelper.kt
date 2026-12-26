@@ -19,6 +19,7 @@ internal fun copyTextSafely(
     text: String,
     successMsg: String = "已复制",
     tailOnTruncate: Boolean = false,
+    showToast: Boolean = true,
 ): Boolean {
     val bytes = text.toByteArray(Charsets.UTF_8)
     val truncated = bytes.size > MAX_CLIPBOARD_UTF8_BYTES
@@ -39,16 +40,20 @@ internal fun copyTextSafely(
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
     return runCatching {
         cm.setPrimaryClip(ClipData.newPlainText(label, clipped))
-        val msg =
-            if (truncated) {
-                if (tailOnTruncate) "内容过长，已复制末尾约 128KB" else "内容过长，已复制前约 128KB"
-            } else {
-                successMsg
-            }
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        if (showToast) {
+            val msg =
+                if (truncated) {
+                    if (tailOnTruncate) "内容过长，已复制末尾约 128KB" else "内容过长，已复制前约 128KB"
+                } else {
+                    successMsg
+                }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
         true
     }.getOrElse {
-        Toast.makeText(context, "复制失败：内容超出系统剪贴板限制", Toast.LENGTH_SHORT).show()
+        if (showToast) {
+            Toast.makeText(context, "复制失败：内容超出系统剪贴板限制", Toast.LENGTH_SHORT).show()
+        }
         false
     }
 }

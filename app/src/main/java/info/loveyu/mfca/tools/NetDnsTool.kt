@@ -2,6 +2,7 @@ package info.loveyu.mfca.tools
 
 import info.loveyu.mfca.m2m.core.M2mManager
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -211,7 +212,7 @@ internal object NetDnsTool {
                 buf.copyOf(packet.length)
             }
         val latency = System.currentTimeMillis() - start
-        val (status, records) = parseDnsResponse(respBytes)
+        val (status, records) = parseDnsResponse(respBytes, expectedTxId = txId)
         DnsLookupResult(
             modeLabel = DnsQueryMode.UDP.label,
             server = "$host:$port",
@@ -266,8 +267,17 @@ internal object NetDnsTool {
         return out.toByteArray()
     }
 
-    private fun parseDnsResponse(data: ByteArray): Pair<String, List<DnsRecordItem>> {
+    internal fun parseDnsResponse(
+        data: ByteArray,
+        expectedTxId: Int? = null,
+    ): Pair<String, List<DnsRecordItem>> {
         if (data.size < 12) return "FORMERR" to emptyList()
+        if (expectedTxId != null) {
+            val actualTxId = readU16(data, 0)
+            if (actualTxId != expectedTxId) {
+                throw IOException("DNS 响应事务 ID 不匹配 (expected=$expectedTxId, actual=$actualTxId)")
+            }
+        }
         val rcode = data[3].toInt() and 0x0F
         val qdCount = readU16(data, 4)
         val anCount = readU16(data, 6)
@@ -278,15 +288,16 @@ internal object NetDnsTool {
             offset = next + 4
         }
         val records = mutableListOf<DnsRecordItem>()
-        repeat(anCount) {
-            if (offset >= data.size) return@repeat
+        for (i in 0 until anCount) {
+            if (offset >= data.size) break
             val (name, afterName) = readName(data, offset)
-            if (afterName + 10 > data.size) return@repeat
+            if (afterName + 10 > data.size) break
             val type = readU16(data, afterName)
             val ttl = readU32(data, afterName + 4)
             val rdLength = readU16(data, afterName + 8)
             val rdataStart = afterName + 10
-            val rdataEnd = (rdataStart + rdLength).coerceAtMost(data.size)
+            if (rdataStart + rdLength > data.size) break
+            val rdataEnd = rdataStart + rdLength
             val value =
                 when (type) {
                     1 -> if (rdLength == 4) InetAddress.getByAddress(data.copyOfRange(rdataStart, rdataEnd)).hostAddress ?: "" else ""

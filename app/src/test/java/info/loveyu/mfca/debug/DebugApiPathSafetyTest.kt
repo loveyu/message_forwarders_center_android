@@ -3,8 +3,10 @@ package info.loveyu.mfca.debug
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DebugApiPathSafetyTest {
@@ -60,6 +62,45 @@ class DebugApiPathSafetyTest {
             assertNull(DebugApiBackupHandlers.resolveSafeRestoreTarget(dataRoot, "files\\a.json"))
         } finally {
             dataRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `isRestrictedFile blocks syncthing credential files under data root`() {
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/.api_key"))
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home/key.pem"))
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home/cert.pem"))
+        assertFalse(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/syncthing.log"))
+        assertFalse(DebugApiFileHandlers.isRestrictedFile("sdcard", "plugins/syncthing/.api_key"))
+    }
+
+    @Test
+    fun `parseSharedPrefsXml reads primitive and string set entries`() {
+        val tmp = Files.createTempFile("mfca_prefs_", ".xml").toFile()
+        try {
+            tmp.writeText(
+                """
+                <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+                <map>
+                    <string name="config_file_path">https://example.com/a.yaml</string>
+                    <int name="max_log_lines" value="2000" />
+                    <long name="debug_api_expires_at_ms" value="1234567890123" />
+                    <boolean name="auto_start" value="true" />
+                    <set name="tags">
+                        <string>a</string>
+                        <string>b</string>
+                    </set>
+                </map>
+                """.trimIndent(),
+            )
+            val parsed = DebugApiBackupHandlers.parseSharedPrefsXml(tmp)
+            assertEquals("https://example.com/a.yaml", parsed["config_file_path"])
+            assertEquals(2000, parsed["max_log_lines"])
+            assertEquals(1234567890123L, parsed["debug_api_expires_at_ms"])
+            assertEquals(true, parsed["auto_start"])
+            assertEquals(setOf("a", "b"), parsed["tags"])
+        } finally {
+            tmp.delete()
         }
     }
 }

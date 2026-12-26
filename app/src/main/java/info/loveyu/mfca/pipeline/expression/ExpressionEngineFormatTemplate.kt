@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.expression
 
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import org.json.JSONObject
 
 internal fun ExpressionEngine.evaluateFormatTemplate(
@@ -37,6 +38,11 @@ private fun ExpressionEngine.doEvaluateFormatTemplate(
     val result = StringBuilder()
     var i = 0
     while (i < template.length) {
+        if (template[i] == '}' && i + 1 < template.length && template[i + 1] == '}') {
+            result.append('}')
+            i += 2
+            continue
+        }
         if (template[i] == '{') {
             if (i + 1 < template.length && template[i + 1] == '{') {
                 result.append('{')
@@ -52,7 +58,7 @@ private fun ExpressionEngine.doEvaluateFormatTemplate(
             val expr = template.substring(i + 1, closeIdx).trim()
             val resolved = resolveFormatExpression(expr, dataStr, json, headers, context)
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Format: {$expr} -> ${truncateForLog(resolved)}")
+                LogManager.logDebug("EXPR", "Format: {$expr} -> ${redactExpressionValueForLog(expr, resolved, headers)}")
             }
             result.append(resolved)
             i = closeIdx + 1
@@ -205,6 +211,11 @@ internal fun ExpressionEngine.evaluateFormatTemplateWithExtras(
     val result = StringBuilder()
     var i = 0
     while (i < template.length) {
+        if (template[i] == '}' && i + 1 < template.length && template[i + 1] == '}') {
+            result.append('}')
+            i += 2
+            continue
+        }
         if (template[i] == '{') {
             if (i + 1 < template.length && template[i + 1] == '{') {
                 result.append('{')
@@ -282,4 +293,40 @@ private fun ExpressionEngine.resolveFormatExpressionWithExtras(
     }
 
     return resolveFormatExpression(expr, dataStr, json, headers, context)
+}
+
+internal fun isSensitiveHeaderExpr(expr: String): Boolean {
+    val normalized = expr.trim()
+    if (normalized == "headers") return true
+    val headerKey =
+        when {
+            normalized.startsWith("\$headers.") -> normalized.substring(9)
+            normalized.startsWith("headers.") -> normalized.substring(8)
+            else -> return false
+        }
+    return SensitiveRedactor.isSensitiveHeader(headerKey)
+}
+
+internal fun redactExpressionValueForLog(
+    expr: String,
+    value: Any?,
+    headers: Map<String, String>? = null,
+): String {
+    val normalized = expr.trim()
+    if (normalized == "headers") {
+        return truncateForLog(headers?.let { SensitiveRedactor.redactHeaders(it).toString() } ?: "***")
+    }
+    val headerKey =
+        when {
+            normalized.startsWith("\$headers.") -> normalized.substring(9)
+            normalized.startsWith("headers.") -> normalized.substring(8)
+            else -> null
+        }
+    if (headerKey != null) {
+        if (SensitiveRedactor.isSensitiveHeader(headerKey)) return "***"
+        val raw = value?.toString() ?: return "null"
+        return truncateForLog(SensitiveRedactor.redactHeaders(mapOf(headerKey to raw))[headerKey])
+    }
+    val raw = value?.toString() ?: return "null"
+    return truncateForLog(SensitiveRedactor.redactText(raw))
 }

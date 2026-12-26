@@ -114,14 +114,14 @@ fun ConfigScreenContent(
     }
 
     fun restartService() {
-        val stopIntent = Intent(context, ForwardService::class.java).apply {
-            action = ForwardService.ACTION_STOP
+        val intent = Intent(context, ForwardService::class.java).apply {
+            action = if (ForwardService.isServiceAlive()) {
+                ForwardService.ACTION_RELOAD_CONFIG
+            } else {
+                ForwardService.ACTION_START
+            }
         }
-        context.startService(stopIntent)
-        val startIntent = Intent(context, ForwardService::class.java).apply {
-            action = ForwardService.ACTION_START
-        }
-        context.startService(startIntent)
+        context.startForegroundService(intent)
     }
 
     fun handleDownloadConfig() {

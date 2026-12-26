@@ -1,13 +1,6 @@
 package info.loveyu.mfca.service
 
-import android.app.AlarmManager
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.PowerManager
-import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.link.LinkManager
@@ -31,12 +24,9 @@ internal class ForwardServiceTickController(
         const val MIN_TICK_INTERVAL_MS = 5_000L
         private const val NOTIFICATION_PRESENCE_CHECK_INTERVAL_MS = 10 * 60 * 1000L
         private const val NOTIFY_HISTORY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000L
-        private const val TICK_WAKEUP_WAKELOCK_TIMEOUT_MS = 5_000L
-        private const val TICK_WAKEUP_RELEASE_GRACE_MS = 500L
-        private const val TICK_WAKEUP_REQUEST_CODE = 10042
     }
 
-    private val wakeupAction: String = "${service.packageName}.ACTION_TICK_WAKEUP"
+    private val wakeupHelper = TickWakeupHelper(service, appScheduler)
     private val tickScheduler = CoalescingTicker(
         scheduler = appScheduler,
         onTick = { onTick() },
@@ -46,11 +36,6 @@ internal class ForwardServiceTickController(
     private var deferredTriggerTickFuture: ScheduledFuture<*>? = null
     private var m2mDebounceFuture: ScheduledFuture<*>? = null
     private val triggerTickGuard = Any()
-    private var wakeLockReleaseFuture: ScheduledFuture<*>? = null
-    private var wakeupReceiver: BroadcastReceiver? = null
-    private var wakeupPendingIntent: PendingIntent? = null
-    private val wakeLockGuard = Any()
-    private var wakeupWakeLock: PowerManager.WakeLock? = null
     var tickCount = 0
 
     @Volatile
@@ -75,18 +60,22 @@ internal class ForwardServiceTickController(
     var chargingTickIntervalMs: Long = 40_000L
 
     fun start() {
-        registerWakeupReceiverIfNeeded()
+        wakeupHelper.registerReceiverIfNeeded { tickScheduler.request() }
+        LinkManager.setOnMqttPingIdleListener {
+            wakeupHelper.onMqttPingIdle { LinkManager.hasPendingMqttPing() }
+        }
         cancelEarlyTick()
         tickScheduler.start(tickIntervalMs)
     }
 
     fun stop() {
+        LinkManager.setOnMqttPingIdleListener(null)
         tickScheduler.stop()
         cancelEarlyTick()
         cancelDeferredTriggerTick()
         cancelM2mDebounceRecheck()
-        unregisterWakeupReceiver()
-        releaseWakeupWakeLock()
+        wakeupHelper.unregisterReceiver()
+        wakeupHelper.releaseWakeLock()
     }
 
     private fun cancelDeferredTriggerTick() {
@@ -137,7 +126,7 @@ internal class ForwardServiceTickController(
     fun cancelEarlyTick() {
         earlyTickFuture?.cancel(false)
         earlyTickFuture = null
-        cancelWakeupAlarm()
+        wakeupHelper.cancelAlarm()
     }
 
     private fun scheduleEarlyTick(delayMs: Long?) {
@@ -153,120 +142,7 @@ internal class ForwardServiceTickController(
             }
         }
         // ScheduledExecutorService 在设备休眠时不会唤醒 CPU，使用 AlarmManager 兜底准时唤醒 MQTT 心跳
-        scheduleWakeupAlarm(boundedDelayMs)
-    }
-
-    private fun registerWakeupReceiverIfNeeded() {
-        if (wakeupReceiver != null) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != wakeupAction || !ForwardService.isRunning) return
-                acquireWakeupWakeLock()
-                tickScheduler.request()
-            }
-        }
-        try {
-            service.registerReceiver(receiver, IntentFilter(wakeupAction), Context.RECEIVER_NOT_EXPORTED)
-            wakeupReceiver = receiver
-            val intent = Intent(wakeupAction).setPackage(service.packageName)
-            wakeupPendingIntent = PendingIntent.getBroadcast(
-                service,
-                TICK_WAKEUP_REQUEST_CODE,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        } catch (e: Exception) {
-            LogManager.logWarn("SERVICE", "Failed to register tick wakeup receiver: ${e.message}")
-        }
-    }
-
-    private fun unregisterWakeupReceiver() {
-        val receiver = wakeupReceiver ?: return
-        wakeupReceiver = null
-        try {
-            service.unregisterReceiver(receiver)
-        } catch (_: Exception) {
-        }
-        wakeupPendingIntent?.cancel()
-        wakeupPendingIntent = null
-    }
-
-    private fun scheduleWakeupAlarm(delayMs: Long) {
-        val pendingIntent = wakeupPendingIntent ?: return
-        val alarmManager = service.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAtMs = SystemClock.elapsedRealtime() + delayMs
-        try {
-            if (alarmManager.canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtMs,
-                    pendingIntent,
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtMs,
-                    pendingIntent,
-                )
-            }
-        } catch (e: Exception) {
-            LogManager.logDebug("SERVICE", "Failed to schedule tick wakeup alarm: ${e.message}")
-        }
-    }
-
-    private fun cancelWakeupAlarm() {
-        val pendingIntent = wakeupPendingIntent ?: return
-        val alarmManager = service.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        try {
-            alarmManager.cancel(pendingIntent)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun acquireWakeupWakeLock() {
-        synchronized(wakeLockGuard) {
-            wakeLockReleaseFuture?.cancel(false)
-            wakeLockReleaseFuture = null
-            val pm = service.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            val wl = wakeupWakeLock
-                ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mfca:tick-wakeup").apply {
-                    setReferenceCounted(false)
-                    wakeupWakeLock = this
-                }
-            if (!wl.isHeld) {
-                wl.acquire(TICK_WAKEUP_WAKELOCK_TIMEOUT_MS)
-            }
-        }
-    }
-
-    private fun scheduleWakeupWakeLockRelease() {
-        synchronized(wakeLockGuard) {
-            if (wakeupWakeLock?.isHeld != true) return
-            wakeLockReleaseFuture?.cancel(false)
-            // 留出短暂宽限窗口，确保 Paho CommsSender 线程将 PINGREQ 写入底层 Socket
-            try {
-                wakeLockReleaseFuture = appScheduler.schedule(
-                    { releaseWakeupWakeLock() },
-                    TICK_WAKEUP_RELEASE_GRACE_MS,
-                    TimeUnit.MILLISECONDS,
-                )
-            } catch (_: java.util.concurrent.RejectedExecutionException) {
-                releaseWakeupWakeLock()
-            }
-        }
-    }
-
-    private fun releaseWakeupWakeLock() {
-        synchronized(wakeLockGuard) {
-            wakeLockReleaseFuture?.cancel(false)
-            wakeLockReleaseFuture = null
-            try {
-                if (wakeupWakeLock?.isHeld == true) {
-                    wakeupWakeLock?.release()
-                }
-            } catch (_: Exception) {
-            }
-        }
+        wakeupHelper.scheduleAlarm(boundedDelayMs)
     }
 
     private val vpnSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -277,9 +153,10 @@ internal class ForwardServiceTickController(
         cancelEarlyTick()
         cancelDeferredTriggerTick()
         if (!ForwardService.isRunning) {
-            releaseWakeupWakeLock()
+            wakeupHelper.releaseWakeLock()
             return
         }
+        wakeupHelper.tickInProgress = true
         try {
             val now = System.currentTimeMillis()
             lastTickTime = now
@@ -304,11 +181,11 @@ internal class ForwardServiceTickController(
                                     val remainingMs = M2mManager.checkSwitchDebounceRemainingMs(target)
                                     if (remainingMs <= 0L) {
                                         cancelM2mDebounceRecheck()
+                                        // needsRestart=true 表示等待显式重启；同候选已健康运行时不发无意义的 forceRestart=false sync
                                         val alreadyHealthyRunning =
                                             target != null &&
                                                 target == state.runningCandidateName &&
-                                                state.runtimeStatus == M2mRuntimeStatus.running &&
-                                                !state.needsRestart
+                                                state.runtimeStatus == M2mRuntimeStatus.running
                                         val alreadyIdleNoMatch =
                                             target == null &&
                                                 state.runningCandidateName == null &&
@@ -415,7 +292,8 @@ internal class ForwardServiceTickController(
 
             scheduleEarlyTick(nextLinkTickDelayMs)
         } finally {
-            scheduleWakeupWakeLockRelease()
+            wakeupHelper.tickInProgress = false
+            wakeupHelper.scheduleWakeLockRelease(LinkManager.hasPendingMqttPing())
         }
     }
 

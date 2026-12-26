@@ -14,6 +14,7 @@ import info.loveyu.mfca.m2m.core.M2mCoreManager
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
+import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.m2m.util.MfcaM2mLogLevelApplier
 import info.loveyu.mfca.m2m.util.MfcaM2mNotificationHelper
@@ -21,6 +22,7 @@ import info.loveyu.mfca.m2m.util.MfcaM2mPhysicalNetworkTracker
 import info.loveyu.mfca.m2m.util.MfcaM2mRetryHandler
 import info.loveyu.mfca.m2m.util.MfcaM2mTunHelper
 import info.loveyu.mfca.m2m.util.autoDownloadFirstMatch
+import info.loveyu.mfca.m2m.util.dispatchDestroyCleanupAsync
 import info.loveyu.mfca.m2m.util.startBridgeProcessLocked
 import info.loveyu.mfca.m2m.util.startCoreProcessLocked
 import info.loveyu.mfca.plugin.M2mPluginCore
@@ -33,16 +35,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class MfcaM2mService : VpnService() {
     internal val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val destroyCleanupDispatched = AtomicBoolean(false)
-    @Volatile private var ownedProtector: M2mPluginCore.SocketProtector? = null
-    @Volatile private var tunInterface: ParcelFileDescriptor? = null
+    private val instanceGeneration = serviceInstanceGeneration.incrementAndGet()
+    internal val destroyCleanupDispatched = AtomicBoolean(false)
+    @Volatile internal var ownedProtector: M2mPluginCore.SocketProtector? = null
+    @Volatile internal var tunInterface: ParcelFileDescriptor? = null
     @Volatile internal var runtimeSessionId: Long = 0L
     @Volatile internal var activeCoreGeneration: Long? = null
     @Volatile internal var activeBridgeGeneration: Long? = null
-    private val physicalNetworkTracker by lazy {
+    internal val physicalNetworkTracker by lazy {
         MfcaM2mPhysicalNetworkTracker(
             context = this,
             scope = serviceScope,
@@ -111,9 +115,14 @@ class MfcaM2mService : VpnService() {
     override fun onRevoke() {
         LogManager.logWarn("VPN", "VPN permission revoked by system")
         runtimeSessionId = 0L
+        retryHandler.cancelPendingRetry("vpn revoked")
+        clearPendingLogLevel()
+        M2mConfigCacheManager.cancelDownload()
+        M2mCoreManager.cancelDownload()
         M2mManager.setEnabled(false)
         // 避免 onRevoke 之后系统立刻 onDestroy cancel serviceScope，直接投递独立后台清理线程
         stopResourcesAsync(clearState = true)
+        stopSelf()
         super.onRevoke()
     }
 
@@ -130,46 +139,9 @@ class MfcaM2mService : VpnService() {
         super.onDestroy()
     }
 
-    private fun stopResourcesAsync(clearState: Boolean) {
-        // 避免 onRevoke() 后系统紧接着回调 onDestroy() 重复派发清理线程或传入 null 误杀新实例
-        if (!destroyCleanupDispatched.compareAndSet(false, true)) return
-        val tunToClose = tunInterface
-        tunInterface = null
-        val coreGen = activeCoreGeneration
-        val bridgeGen = activeBridgeGeneration
-        activeCoreGeneration = null
-        activeBridgeGeneration = null
-        Thread({
-            // 按严格逆序停止：仅停本实例预分配/持有的 generation，绝不以 null 盲杀并发新会话
-            if (bridgeGen != null) {
-                M2mBridgeProcessManager.stop(expectedGeneration = bridgeGen)
-            }
-            MfcaM2mTunHelper.close(tunToClose)
-            if (coreGen != null) {
-                M2mProcessManager.stop(expectedGeneration = coreGen)
-            }
-            physicalNetworkTracker.unregister()
-            // 仅当无活跃核心、无在途启动且全局 protector 仍属本实例时清理，避免误清并发新实例导致 TUN 路由环路
-            val myProtector = ownedProtector
-            ownedProtector = null
-            if (
-                M2mProcessManager.current() == null &&
-                !M2mProcessManager.isStarting() &&
-                (myProtector == null || M2mPluginCore.socketProtector === myProtector)
-            ) {
-                if (myProtector != null && M2mPluginCore.socketProtector === myProtector) {
-                    M2mPluginCore.socketProtector = null
-                }
-                M2mManager.onTunDestroyed()
-                if (clearState) {
-                    M2mManager.clearRunningCandidate(M2mRuntimeStatus.idle, "m2m 已停止")
-                }
-            }
-        }, "m2m-destroy-cleanup").apply {
-            isDaemon = true
-            start()
-        }
-    }
+    internal fun isLatestServiceInstance(): Boolean = serviceInstanceGeneration.get() == instanceGeneration
+
+    private fun stopResourcesAsync(clearState: Boolean) = dispatchDestroyCleanupAsync(clearState)
 
     internal suspend fun syncRuntime(forceRestart: Boolean, isRetry: Boolean) {
         runtimeMutex.withLock {
@@ -194,10 +166,6 @@ class MfcaM2mService : VpnService() {
         }
         if (!isRetry) {
             retryHandler.resetForActiveSync("runtime sync requested")
-        }
-        if (M2mManager.state.value.runtimeStatus == M2mRuntimeStatus.preparing) {
-            LogManager.logDebug("VPN", "Skipping sync, preparation already in progress")
-            return
         }
 
         val current = M2mProcessManager.current()
@@ -244,14 +212,17 @@ class MfcaM2mService : VpnService() {
             current?.candidateName == selected.config.name &&
                 (if (isProxyOnlySelected) currentBridge == null && tunInterface == null else currentBridge?.candidateName == selected.config.name)
         if (!forceRestart && runtimeMatches) {
-            val message =
-                if (isProxyOnlySelected) {
-                    "m2m 纯代理运行中: ${selected.config.name}"
-                } else {
-                    "m2m 运行中: ${selected.config.name}"
-                }
             LogManager.logDebug("VPN", "Candidate ${selected.config.name} already running, skipping sync")
-            M2mManager.markRunning(selected.config.name, message)
+            // 同候选已处于 running 时不再重复 markRunning，避免未验证新配置覆写 last_good 并误清 pendingRestartReason
+            if (!shouldSkipRedundantMarkRunning(M2mManager.state.value, selected.config.name)) {
+                val message =
+                    if (isProxyOnlySelected) {
+                        "m2m 纯代理运行中: ${selected.config.name}"
+                    } else {
+                        "m2m 运行中: ${selected.config.name}"
+                    }
+                M2mManager.markRunning(selected.config.name, message)
+            }
             MfcaM2mNotificationHelper.updateNotification(this)
             return
         }
@@ -461,6 +432,12 @@ class MfcaM2mService : VpnService() {
     companion object {
         // 进程级互斥锁：避免旧实例停止/销毁与新实例启动并发操作全局 mihomo 核心和 TUN
         private val runtimeMutex = Mutex()
+        // 进程级服务实例代次：确保旧实例异步销毁线程不会误清并发新实例的全局运行态
+        private val serviceInstanceGeneration = AtomicLong(0L)
+
+        internal fun shouldSkipRedundantMarkRunning(state: M2mUiState, candidateName: String): Boolean =
+            state.runningCandidateName == candidateName && state.runtimeStatus == M2mRuntimeStatus.running
+
         fun setPendingLogLevel(apiPort: Int, apiSecret: String?, logLevel: M2mLogLevel?) = MfcaM2mLogLevelApplier.setPending(apiPort, apiSecret, logLevel)
         fun clearPendingLogLevel() = MfcaM2mLogLevelApplier.clearPending()
         fun tryApplyPendingLogLevel() = MfcaM2mLogLevelApplier.tryApplyPending()
@@ -470,6 +447,8 @@ class MfcaM2mService : VpnService() {
         const val TUN_GATEWAY = "172.19.0.1"
         const val TUN_PORTAL = "172.19.0.2"
         const val TUN_GATEWAY_CIDR = "$TUN_GATEWAY/$TUN_SUBNET_PREFIX"
+        const val TUN_GATEWAY_IPV6 = "fdfe:dcba:9876::1"
+        const val TUN_SUBNET_PREFIX_IPV6 = 126
         const val TUN_DNS_PRIMARY = "1.1.1.1"
         const val TUN_DNS_SECONDARY = "8.8.8.8"
         const val NET_ANY = "0.0.0.0"

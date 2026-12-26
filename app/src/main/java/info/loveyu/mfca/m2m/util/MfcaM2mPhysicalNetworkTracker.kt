@@ -8,7 +8,9 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.ParcelFileDescriptor
 import info.loveyu.mfca.m2m.core.M2mManager
+import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -60,40 +62,53 @@ internal class MfcaM2mPhysicalNetworkTracker(
             val cb =
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        if (callback !== this) return
-                        losingUntilMs.remove(network)
-                        refreshSelection(cm, reason = "available")
+                        synchronized(registerLock) {
+                            if (callback !== this) return
+                            losingUntilMs.remove(network)
+                        }
+                        refreshSelection(this, cm, reason = "available")
                     }
 
                     override fun onLosing(network: Network, maxMsToLive: Int) {
-                        if (callback !== this) return
                         val ttlMs = maxMsToLive.toLong().coerceAtLeast(1_000L)
-                        losingUntilMs[network] = System.currentTimeMillis() + ttlMs
-                        refreshSelection(cm, reason = "losing")
+                        synchronized(registerLock) {
+                            if (callback !== this) return
+                            losingUntilMs[network] = System.currentTimeMillis() + ttlMs
+                        }
+                        refreshSelection(this, cm, reason = "losing")
                     }
 
                     override fun onLost(network: Network) {
-                        if (callback !== this) return
-                        losingUntilMs.remove(network)
-                        linkSignatures.remove(network)
-                        refreshSelection(cm, reason = "lost")
+                        synchronized(registerLock) {
+                            if (callback !== this) return
+                            losingUntilMs.remove(network)
+                            linkSignatures.remove(network)
+                        }
+                        refreshSelection(this, cm, reason = "lost")
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                        if (callback !== this) return
-                        refreshSelection(cm, reason = "capabilities")
+                        refreshSelection(this, cm, reason = "capabilities")
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                        if (callback !== this) return
                         val newSig = formatLinkSignature(linkProperties)
-                        val prevSig = linkSignatures.put(network, newSig)
-                        if (prevSig != null && prevSig != newSig && network == currentNetwork) {
-                            LogManager.logInfo(
-                                "VPN",
-                                "Physical network link changed on $network, scheduling connection/DNS cleanup",
-                            )
-                            scheduleConnectionCleanup("link_properties_changed")
+                        var linkChanged = false
+                        synchronized(registerLock) {
+                            if (callback !== this) return
+                            val prevSig = linkSignatures.put(network, newSig)
+                            if (prevSig != null && prevSig != newSig && network == currentNetwork) {
+                                linkChanged = true
+                                LogManager.logInfo(
+                                    "VPN",
+                                    "Physical network link changed on $network, scheduling connection/DNS cleanup",
+                                )
+                                scheduleConnectionCleanup("link_properties_changed")
+                            }
+                        }
+                        if (linkChanged) {
+                            NetworkChecker.invalidateCache()
+                            ForwardService.triggerTick()
                         }
                     }
                 }
@@ -148,27 +163,42 @@ internal class MfcaM2mPhysicalNetworkTracker(
         }
     }
 
-    private fun refreshSelection(cm: ConnectivityManager, reason: String) {
-        val prev = currentNetwork
-        val next = selectBestPhysicalNetwork(cm)
-        if (next == prev) return
+    private fun refreshSelection(
+        owner: ConnectivityManager.NetworkCallback,
+        cm: ConnectivityManager,
+        reason: String,
+    ) {
+        var switchedTo: Network? = null
+        var changed = false
+        synchronized(registerLock) {
+            if (callback !== owner) return
+            val prev = currentNetwork
+            val next = selectBestPhysicalNetwork(cm)
+            if (next == prev) return
 
-        currentNetwork = next
-        bindFailureGuard.reset()
-        onUnderlyingNetworkChanged(next)
+            currentNetwork = next
+            bindFailureGuard.reset()
+            switchedTo = next
+            changed = true
 
-        if (next != null) {
-            val shouldCleanup = hasObservedNetwork
-            hasObservedNetwork = true
-            if (shouldCleanup) {
-                LogManager.logInfo(
-                    "VPN",
-                    "Physical network switched ($reason): $prev -> $next, scheduling connection/DNS cleanup",
-                )
-                scheduleConnectionCleanup("network_switched:$reason")
+            if (next != null) {
+                val shouldCleanup = hasObservedNetwork
+                hasObservedNetwork = true
+                if (shouldCleanup) {
+                    LogManager.logInfo(
+                        "VPN",
+                        "Physical network switched ($reason): $prev -> $next, scheduling connection/DNS cleanup",
+                    )
+                    scheduleConnectionCleanup("network_switched:$reason")
+                }
+            } else {
+                LogManager.logWarn("VPN", "Physical network unavailable ($reason), previous=$prev")
             }
-        } else {
-            LogManager.logWarn("VPN", "Physical network unavailable ($reason), previous=$prev")
+        }
+        if (changed) {
+            onUnderlyingNetworkChanged(switchedTo)
+            NetworkChecker.invalidateCache()
+            ForwardService.triggerTick()
         }
     }
 

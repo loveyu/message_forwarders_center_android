@@ -83,11 +83,20 @@ export function ScriptEditorDrawer({
   const [runError, setRunError] = useState<string | null>(null)
   const [remoteCheck, setRemoteCheck] = useState<ScriptValidateData | null>(null)
   const hydratedKeyRef = useRef<string | null>(null)
+  const targetKeyRef = useRef<string | null>(null)
+  const dirtyRef = useRef(false)
 
   useEffect(() => {
     if (!open) {
       hydratedKeyRef.current = null
+      targetKeyRef.current = null
+      dirtyRef.current = false
       return
+    }
+    const targetKey = mode === "create" ? "create" : detail ? `edit:${detail.name}` : null
+    if (targetKey !== targetKeyRef.current) {
+      targetKeyRef.current = targetKey
+      dirtyRef.current = false
     }
     const nextKey =
       mode === "create"
@@ -96,6 +105,11 @@ export function ScriptEditorDrawer({
           ? `edit:${detail.name}:${detailLoaded ? "loaded" : "stub"}:${detail.remoteUpdatedMs ?? 0}`
           : null
     if (!nextKey || hydratedKeyRef.current === nextKey) return
+    // 用户已有未保存草稿时，禁止后台 remoteUpdatedMs 或详情轮询静默覆盖编辑内容
+    if (dirtyRef.current) {
+      hydratedKeyRef.current = nextKey
+      return
+    }
     hydratedKeyRef.current = nextKey
 
     setRunResult(null)
@@ -131,6 +145,8 @@ export function ScriptEditorDrawer({
   }, [content, loadingDetail])
 
   const handleContentChange = (next: string) => {
+    if (loadingDetail) return
+    dirtyRef.current = true
     setContent(next)
     setRemoteCheck(null)
   }
@@ -201,6 +217,7 @@ export function ScriptEditorDrawer({
       })
     },
     onSuccess: (res) => {
+      dirtyRef.current = false
       message.success(`脚本「${res.name}」已保存到手机`)
       onSaved(res.name)
     },
@@ -356,10 +373,13 @@ export function ScriptEditorDrawer({
             </Typography.Text>
             <Input
               size="small"
-              disabled={mode === "edit"}
+              disabled={mode === "edit" || loadingDetail}
               placeholder="wsw_portal_auth"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true
+                setName(e.target.value)
+              }}
             />
           </div>
           <div className="sm:col-span-6">
@@ -371,10 +391,14 @@ export function ScriptEditorDrawer({
               mode="multiple"
               maxTagCount="responsive"
               allowClear
+              disabled={loadingDetail}
               className="w-full"
               options={WIFI_EVENT_OPTIONS}
               value={events}
-              onChange={setEvents}
+              onChange={(v) => {
+                dirtyRef.current = true
+                setEvents(v)
+              }}
               placeholder="全部 WiFi 事件"
             />
           </div>
@@ -387,8 +411,12 @@ export function ScriptEditorDrawer({
               min={500}
               max={60_000}
               step={1000}
+              disabled={loadingDetail}
               value={timeoutMs}
-              onChange={(v) => setTimeoutMs(Number(v) || 15_000)}
+              onChange={(v) => {
+                dirtyRef.current = true
+                setTimeoutMs(Number(v) || 15_000)
+              }}
               className="!w-full"
             />
           </div>
@@ -401,11 +429,15 @@ export function ScriptEditorDrawer({
               mode="tags"
               maxTagCount="responsive"
               allowClear
+              disabled={loadingDetail}
               tokenSeparators={[","]}
               className="w-full"
               options={availableNetworkGroups.map((g) => ({ label: g, value: g }))}
               value={wifiGroups}
-              onChange={setWifiGroups}
+              onChange={(v) => {
+                dirtyRef.current = true
+                setWifiGroups(v)
+              }}
               placeholder="如 office（留空不限）"
             />
           </div>
@@ -418,10 +450,14 @@ export function ScriptEditorDrawer({
               mode="tags"
               maxTagCount="responsive"
               allowClear
+              disabled={loadingDetail}
               tokenSeparators={[","]}
               className="w-full"
               value={ssids}
-              onChange={setSsids}
+              onChange={(v) => {
+                dirtyRef.current = true
+                setSsids(v)
+              }}
               placeholder="留空不限；例：wsw-download, ~OP-.*"
             />
           </div>
@@ -429,11 +465,27 @@ export function ScriptEditorDrawer({
 
         <Space size={16} wrap className="shrink-0">
           <Space size={6}>
-            <Switch size="small" checked={enabled} onChange={setEnabled} />
+            <Switch
+              size="small"
+              disabled={loadingDetail}
+              checked={enabled}
+              onChange={(v) => {
+                dirtyRef.current = true
+                setEnabled(v)
+              }}
+            />
             <Typography.Text className="text-xs">启用自动触发</Typography.Text>
           </Space>
           <Space size={6}>
-            <Switch size="small" checked={captivePortalOnly} onChange={setCaptivePortalOnly} />
+            <Switch
+              size="small"
+              disabled={loadingDetail}
+              checked={captivePortalOnly}
+              onChange={(v) => {
+                dirtyRef.current = true
+                setCaptivePortalOnly(v)
+              }}
+            />
             <Typography.Text className="text-xs">仅 Captive Portal 触发</Typography.Text>
           </Space>
           {detail?.config && (
@@ -491,6 +543,7 @@ export function ScriptEditorDrawer({
             value={loadingDetail ? "// 正在加载脚本内容..." : content}
             onChange={handleContentChange}
             language="javascript"
+            readOnly={loadingDetail}
             fillHeight
             showToolbar
             title="QuickJS 源码"

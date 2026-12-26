@@ -62,6 +62,7 @@ class TcpOutput(
                             return@launch
                         }
                         SendResult.SKIP -> {
+                            handleOnFailureQueue(item)
                             deliverOnce(false)
                             return@launch
                         }
@@ -84,6 +85,11 @@ class TcpOutput(
     }
 
     private fun doSend(item: QueueItem): SendResult {
+        if (!NetworkChecker.shouldEnable(context, config.whenCondition, config.deny)) {
+            LogManager.logDebug("TCP", "[$name] Skipping: output network conditions not met")
+            return SendResult.SKIP
+        }
+
         val link = tcpLink
         if (link == null) {
             LogManager.logError("TCP", "[$name] Link not found: ${config.linkId}")

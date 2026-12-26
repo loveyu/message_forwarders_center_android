@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,12 @@ import (
 )
 
 const pluginVersion = "flowgate-cli-1.0.0"
+
+// StdinReader 抽象支持 ctx 取消的 stdin 读取器，同时保留底层 fd 供终端属性探测。
+type StdinReader interface {
+	io.Reader
+	Fd() uintptr
+}
 
 // Invocation 描述单次命令行调用上下文（独立于主进程全局 stdin/stdout/cwd）。
 type Invocation struct {
@@ -19,7 +26,7 @@ type Invocation struct {
 	Cwd     string
 	Args    []string
 	Env     []string
-	Stdin   *os.File
+	Stdin   StdinReader
 	Stdout  *os.File
 	Stderr  *os.File
 }

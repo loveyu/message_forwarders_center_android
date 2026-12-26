@@ -19,17 +19,29 @@ internal class ScriptStorage(
         shared: Boolean = false,
     ): String? = prefs().getString(storageKey(scriptName, key, shared), null)
 
+    @Synchronized
     fun set(
         scriptName: String,
         key: String,
         value: String?,
         shared: Boolean = false,
     ) {
-        val fullKey = storageKey(scriptName, key, shared)
-        val editor = prefs().edit()
+        val nsPrefix = namespacePrefix(scriptName, shared)
+        val fullKey = nsPrefix + key
+        val sp = prefs()
+        val editor = sp.edit()
         if (value == null) {
             editor.remove(fullKey)
         } else {
+            require(value.toByteArray(Charsets.UTF_8).size <= MAX_VALUE_BYTES) {
+                "storage value exceeds ${MAX_VALUE_BYTES / 1024}KB limit"
+            }
+            if (!sp.contains(fullKey)) {
+                val existingCount = sp.all.keys.count { it.startsWith(nsPrefix) }
+                require(existingCount < MAX_KEYS_PER_NAMESPACE) {
+                    "storage namespace key limit ($MAX_KEYS_PER_NAMESPACE) exceeded"
+                }
+            }
             editor.putString(fullKey, value)
         }
         editor.apply()
@@ -70,7 +82,7 @@ internal class ScriptStorage(
         if (shared) {
             "shared:"
         } else {
-            "ns_${scriptName.replace(Regex("[^A-Za-z0-9_-]"), "_")}:"
+            "ns_${scriptName.replace(UNSAFE_NS_REGEX, "_")}:"
         }
 
     private fun storageKey(
@@ -82,6 +94,9 @@ internal class ScriptStorage(
     private companion object {
         // 统一使用单个文件以便 backup_rules / data_extraction_rules 精确排除
         const val PREFS_NAME = "flowgate_script_storage"
+        const val MAX_VALUE_BYTES = 64 * 1024
+        const val MAX_KEYS_PER_NAMESPACE = 200
+        val UNSAFE_NS_REGEX = Regex("[^A-Za-z0-9_-]")
     }
 }
 

@@ -1,12 +1,10 @@
 package info.loveyu.mfca.m2m.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import info.loveyu.mfca.m2m.models.M2mConnectionItem
 import info.loveyu.mfca.m2m.models.M2mConnectionsSnapshot
 import info.loveyu.mfca.m2m.traffic.M2mTrafficStatsCollector
+import info.loveyu.mfca.ui.component.copyTextSafely
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -18,9 +16,7 @@ internal object M2mConnectionCopyHelper {
     fun copyText(context: Context, label: String, text: String) {
         val value = text.trim()
         if (value.isEmpty()) return
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
-        Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+        copyTextSafely(context, label, value, successMsg = "已复制$label")
     }
 
     fun formatTarget(conn: M2mConnectionItem): String =

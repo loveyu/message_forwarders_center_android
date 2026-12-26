@@ -12,6 +12,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -117,22 +119,18 @@ func handleClientConn(conn *net.UnixConn) {
 	// 读取 4 字节大端 JSON 长度 + SCM_RIGHTS 透传的 [stdin, stdout, stderr] 三个 fd
 	lenBuf := make([]byte, 4)
 	oob := make([]byte, syscall.CmsgSpace(3*4))
-	n, oobn, _, _, err := conn.ReadMsgUnix(lenBuf, oob)
-	if err != nil || n != 4 {
-		return
-	}
-	msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
-	if err != nil {
-		return
-	}
+	n, oobn, flags, _, err := conn.ReadMsgUnix(lenBuf, oob)
 	var fds []int
-	for _, m := range msgs {
-		parsed, pErr := syscall.ParseUnixRights(&m)
-		if pErr == nil {
-			fds = append(fds, parsed...)
+	if oobn > 0 {
+		if msgs, parseErr := syscall.ParseSocketControlMessage(oob[:oobn]); parseErr == nil {
+			for _, m := range msgs {
+				if parsed, pErr := syscall.ParseUnixRights(&m); pErr == nil {
+					fds = append(fds, parsed...)
+				}
+			}
 		}
 	}
-	if len(fds) < 3 {
+	if err != nil || n != 4 || flags&syscall.MSG_CTRUNC != 0 || len(fds) < 3 {
 		for _, fd := range fds {
 			_ = syscall.Close(fd)
 		}
@@ -169,6 +167,14 @@ func handleClientConn(conn *net.UnixConn) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stdinReader, err := newCtxFdReader(ctx, fds[0])
+	if err != nil {
+		_, _ = fmt.Fprintf(stderrFile, "fgcmd: 初始化 stdin 唤醒通道失败: %v\n", err)
+		writeExitCode(conn, 126)
+		return
+	}
+	defer stdinReader.Close()
+
 	winchCh := make(chan struct{}, 4)
 
 	// 异步读取 fgcmd 转发的控制信号字节（SIGINT=2, SIGTERM=15, SIGHUP=1, SIGWINCH=28）
@@ -201,13 +207,142 @@ func handleClientConn(conn *net.UnixConn) {
 		Cwd:     req.Cwd,
 		Args:    req.Args,
 		Env:     req.Env,
-		Stdin:   stdinFile,
+		Stdin:   stdinReader,
 		Stdout:  stdoutFile,
 		Stderr:  stderrFile,
 	}
 
 	exitCode := dispatchCommand(inv)
+	// 先取消上下文并等待所有在途 stdin poll/read 退出，避免命令结束后残留协程抢占 zsh PTY 输入
+	cancel()
+	stdinReader.Close()
 	writeExitCode(conn, exitCode)
+}
+
+// ctxFdReader 基于 poll({fd, cancelPipe}) 实现可取消的阻塞 fd 读取，不修改共享 PTY 的 O_NONBLOCK 标志。
+type ctxFdReader struct {
+	ctx       context.Context
+	fd        int
+	cancelR   int
+	cancelW   int
+	doneCh    chan struct{}
+	wakeOnce  sync.Once
+	closeOnce sync.Once
+	mu        sync.RWMutex
+	closed    bool
+}
+
+func newCtxFdReader(ctx context.Context, fd int) (*ctxFdReader, error) {
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
+		return nil, err
+	}
+	r := &ctxFdReader{
+		ctx:     ctx,
+		fd:      fd,
+		cancelR: p[0],
+		cancelW: p[1],
+		doneCh:  make(chan struct{}),
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			r.wake()
+		case <-r.doneCh:
+		}
+	}()
+	return r, nil
+}
+
+func (r *ctxFdReader) Fd() uintptr {
+	return uintptr(r.fd)
+}
+
+func (r *ctxFdReader) wake() {
+	r.wakeOnce.Do(func() {
+		var b [1]byte
+		b[0] = 1
+		for {
+			_, err := unix.Write(r.cancelW, b[:])
+			if err == unix.EINTR {
+				continue
+			}
+			break
+		}
+	})
+}
+
+func (r *ctxFdReader) Read(p []byte) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if r.closed {
+		return 0, context.Canceled
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	pfds := []unix.PollFd{
+		{Fd: int32(r.fd), Events: unix.POLLIN},
+		{Fd: int32(r.cancelR), Events: unix.POLLIN},
+	}
+	for {
+		if err := r.ctx.Err(); err != nil {
+			return 0, err
+		}
+		pfds[0].Revents = 0
+		pfds[1].Revents = 0
+		n, err := unix.Poll(pfds, -1)
+		if err != nil {
+			if err == unix.EINTR {
+				continue
+			}
+			return 0, err
+		}
+		if n == 0 {
+			continue
+		}
+		if pfds[1].Revents != 0 {
+			if err := r.ctx.Err(); err != nil {
+				return 0, err
+			}
+			return 0, context.Canceled
+		}
+		if pfds[0].Revents&unix.POLLNVAL != 0 {
+			return 0, syscall.EBADF
+		}
+		if pfds[0].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR) != 0 {
+			for {
+				nr, rErr := unix.Read(r.fd, p)
+				if rErr == unix.EINTR {
+					if err := r.ctx.Err(); err != nil {
+						return 0, err
+					}
+					continue
+				}
+				if rErr != nil {
+					return 0, rErr
+				}
+				if nr == 0 {
+					return 0, io.EOF
+				}
+				return nr, nil
+			}
+		}
+	}
+}
+
+func (r *ctxFdReader) Close() {
+	r.closeOnce.Do(func() {
+		r.wake()
+		close(r.doneCh)
+		r.mu.Lock()
+		r.closed = true
+		_ = unix.Close(r.cancelR)
+		_ = unix.Close(r.cancelW)
+		r.mu.Unlock()
+	})
 }
 
 func writeExitCode(conn *net.UnixConn, code int) {

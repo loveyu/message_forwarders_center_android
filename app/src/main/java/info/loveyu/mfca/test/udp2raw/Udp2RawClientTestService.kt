@@ -20,6 +20,7 @@ class Udp2RawClientTestService : Service() {
         const val MSG_LOG = 100
         const val MSG_CLIENT_READY = 101
         const val MSG_ERROR = 102
+        private const val MAX_LOG_CHUNK_BYTES = 64 * 1024
     }
 
     private val plugin = Udp2RawPluginCore()
@@ -143,14 +144,20 @@ class Udp2RawClientTestService : Service() {
                             while (!Thread.currentThread().isInterrupted()) {
                                 if (logFile.exists()) {
                                     val len = logFile.length()
+                                    if (len < position) position = 0L
                                     if (len > position) {
                                         try {
                                             RandomAccessFile(logFile, "r").use { raf ->
+                                                val remaining = len - position
+                                                val readLen = minOf(remaining, MAX_LOG_CHUNK_BYTES.toLong()).toInt()
+                                                if (remaining > MAX_LOG_CHUNK_BYTES) {
+                                                    position = len - readLen
+                                                }
                                                 raf.seek(position)
-                                                val bytes = ByteArray((len - position).toInt())
+                                                val bytes = ByteArray(readLen)
                                                 raf.readFully(bytes)
-                                                position = len
-                                                String(bytes)
+                                                position += readLen
+                                                String(bytes, Charsets.UTF_8)
                                                     .lines()
                                                     .forEach { line ->
                                                         if (line.isNotBlank()) sendLog(line)

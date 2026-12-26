@@ -16,6 +16,7 @@ import {
   LinkOutlined,
 } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
+import { CopyableText } from "@/components/CopyableText"
 import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { NotifyHistoryItem } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
@@ -234,9 +235,11 @@ export function NotifyRecordDetailDrawer({
               </Descriptions.Item>
               {record.iconUrl && (
                 <Descriptions.Item label="图标 URL">
-                  <Typography.Text copyable className="mono break-all text-xs">
-                    {record.iconUrl}
-                  </Typography.Text>
+                  <CopyableText
+                    text={record.iconUrl}
+                    className="mono break-all text-xs"
+                    label="图标 URL"
+                  />
                 </Descriptions.Item>
               )}
             </Descriptions>

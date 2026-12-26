@@ -76,25 +76,30 @@ internal class DebugApiM2mControlHandlers(private val context: Context) {
         val candidate =
             query["candidate"]?.trim()?.takeIf { it.isNotEmpty() }
                 ?: json?.optString("candidate")?.trim()?.takeIf { it.isNotEmpty() }
-        if (candidate != null) {
-            if (state.candidates.none { it.config.name == candidate }) {
-                return ApiResult.error(Status.BAD_REQUEST, "未找到 M2M 候选配置: $candidate")
+        val targetCandidate =
+            if (candidate != null) {
+                state.candidates.firstOrNull { it.config.name == candidate }
+                    ?: return ApiResult.error(Status.BAD_REQUEST, "未找到 M2M 候选配置: $candidate")
+            } else {
+                null
             }
-            val selectResult = M2mManager.selectManualCandidate(candidate)
+        // 在任何持久化状态写入前先校验系统 VPN 权限，确保返回 409 时不脏写 switchMode
+        val targetMode = targetCandidate?.effectiveAccessControlMode ?: state.activeAccessControlMode
+        val isProxyOnly = targetMode == M2mAccessControlMode.proxyOnly
+        if (!isProxyOnly && VpnService.prepare(context) != null) {
+            return ApiResult.error(
+                Status.CONFLICT,
+                "尚未授予系统 VPN 权限，请先在手机 App 内手动开启一次并允许授权",
+            )
+        }
+        if (shouldSelectManualCandidateForAction(restart, candidate, state.activeCandidateName)) {
+            val selectResult = M2mManager.selectManualCandidate(candidate!!)
             if (selectResult.isFailure) {
                 return ApiResult.error(
                     Status.CONFLICT,
                     selectResult.exceptionOrNull()?.message ?: "候选在当前环境不可用",
                 )
             }
-        }
-        // 非纯代理模式下未授予系统 VPN 权限时直接返回 409，避免前台服务静默失败
-        val isProxyOnly = M2mManager.state.value.activeAccessControlMode == M2mAccessControlMode.proxyOnly
-        if (!isProxyOnly && VpnService.prepare(context) != null) {
-            return ApiResult.error(
-                Status.CONFLICT,
-                "尚未授予系统 VPN 权限，请先在手机 App 内手动开启一次并允许授权",
-            )
         }
         M2mManager.clearAllCandidateCooldowns()
         if (restart && M2mManager.state.value.isEnabled) {
@@ -228,5 +233,14 @@ internal class DebugApiM2mControlHandlers(private val context: Context) {
                 put("suggestedLocalPort", state.suggestedLocalPort ?: JSONObject.NULL)
             },
         )
+    }
+
+    companion object {
+        /** `m2mRestart` 指定的候选与当前活跃候选一致时直接原地重启，避免将 `auto` 篡改为 `manual`。 */
+        internal fun shouldSelectManualCandidateForAction(
+            restart: Boolean,
+            requestedCandidate: String?,
+            activeCandidateName: String?,
+        ): Boolean = requestedCandidate != null && !(restart && requestedCandidate == activeCandidateName)
     }
 }

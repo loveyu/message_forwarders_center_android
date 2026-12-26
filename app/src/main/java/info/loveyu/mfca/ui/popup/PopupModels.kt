@@ -124,6 +124,7 @@ data class PopupRequest(
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 60_000L
+        const val MAX_TIMEOUT_MS = 60_000L
 
         fun fromJsonString(jsonStr: String): PopupRequest {
             val obj = JSONObject(jsonStr)
@@ -190,7 +191,7 @@ data class PopupRequest(
                 networkHandle = networkHandle,
                 dismissible = obj.optBoolean("dismissible", true),
                 waitForResult = obj.optBoolean("waitForResult", false),
-                timeoutMs = obj.optLong("timeoutMs", DEFAULT_TIMEOUT_MS).coerceAtLeast(1_000L),
+                timeoutMs = obj.optLong("timeoutMs", DEFAULT_TIMEOUT_MS).coerceIn(1_000L, MAX_TIMEOUT_MS),
                 tag = obj.optString("tag").takeIf { it.isNotBlank() },
             )
         }

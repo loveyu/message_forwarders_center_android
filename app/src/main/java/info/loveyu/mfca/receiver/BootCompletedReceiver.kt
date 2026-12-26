@@ -6,6 +6,7 @@ import android.content.Intent
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.AppStatusManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.Preferences
 
 class BootCompletedReceiver : BroadcastReceiver() {
     companion object {
@@ -18,9 +19,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
             serviceAlive: Boolean,
             serviceRunning: Boolean,
             serviceStarting: Boolean,
+            enforceUserStopCheck: Boolean = false,
+            currentBootCount: Int = -1,
+            userStoppedBootCount: Int = -1,
         ): Boolean {
             if (!autoStart) return false
             if (serviceAlive && (serviceRunning || serviceStarting)) return false
+            if (enforceUserStopCheck && currentBootCount >= 0 && currentBootCount == userStoppedBootCount) {
+                return false
+            }
             return true
         }
     }
@@ -37,17 +44,26 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     LogManager.logInfo("BOOT", "Boot event ($action) ignored: autoStart=false")
                     return
                 }
+                val enforceUserStopCheck =
+                    action == Intent.ACTION_USER_UNLOCKED || action == ACTION_QUICKBOOT_POWERON
+                val currentBootCount =
+                    if (enforceUserStopCheck) ServiceWatchdogJob.currentBootCount(context) else -1
+                val userStoppedBootCount =
+                    if (enforceUserStopCheck) Preferences(context).userStoppedBootCount else -1
                 if (
                     !shouldStartOnBootBroadcast(
                         autoStart = status.autoStart,
                         serviceAlive = ForwardService.isServiceAlive(),
                         serviceRunning = ForwardService.isRunning,
                         serviceStarting = ForwardService.isStarting,
+                        enforceUserStopCheck = enforceUserStopCheck,
+                        currentBootCount = currentBootCount,
+                        userStoppedBootCount = userStoppedBootCount,
                     )
                 ) {
                     LogManager.logInfo(
                         "BOOT",
-                        "Boot event ($action): service already alive/starting, skipping duplicate start",
+                        "Boot event ($action) skipped: alive=${ForwardService.isServiceAlive()}, bootCount=$currentBootCount, stoppedBoot=$userStoppedBootCount",
                     )
                     return
                 }

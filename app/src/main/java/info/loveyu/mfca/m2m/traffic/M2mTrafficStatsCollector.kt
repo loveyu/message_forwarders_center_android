@@ -13,6 +13,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileReader
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
 import info.loveyu.mfca.m2m.models.M2mTrafficStats
@@ -213,7 +214,7 @@ internal class M2mTrafficStatsCollector {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("http://127.0.0.1:$port/connections")
-            conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 2000
             conn.readTimeout = 2000
@@ -237,7 +238,7 @@ internal class M2mTrafficStatsCollector {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("http://127.0.0.1:$port/traffic")
-            conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 1500
             conn.readTimeout = 2500

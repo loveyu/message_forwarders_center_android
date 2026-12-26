@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -126,10 +127,13 @@ func runWs(inv *Invocation) int {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	_, _ = fmt.Fprintf(inv.Stderr, "已连接 %s（输入一行即发送，Ctrl+C 退出）\n", wsURL)
 
+	wsCtx, wsCancel := context.WithCancel(inv.Ctx)
+	defer wsCancel()
+
 	errCh := make(chan error, 2)
 	go func() {
 		for {
-			_, data, rErr := conn.Read(inv.Ctx)
+			_, data, rErr := conn.Read(wsCtx)
 			if rErr != nil {
 				errCh <- rErr
 				return
@@ -140,10 +144,14 @@ func runWs(inv *Invocation) int {
 	go func() {
 		sc := bufio.NewScanner(inv.Stdin)
 		for sc.Scan() {
-			if wErr := conn.Write(inv.Ctx, websocket.MessageText, sc.Bytes()); wErr != nil {
+			if wErr := conn.Write(wsCtx, websocket.MessageText, sc.Bytes()); wErr != nil {
 				errCh <- wErr
 				return
 			}
+		}
+		if sErr := sc.Err(); sErr != nil {
+			errCh <- sErr
+			return
 		}
 		errCh <- io.EOF
 	}()
@@ -152,6 +160,7 @@ func runWs(inv *Invocation) int {
 	case <-inv.Ctx.Done():
 		return 0
 	case e := <-errCh:
+		wsCancel()
 		if e != nil && e != io.EOF && inv.Ctx.Err() == nil {
 			_, _ = fmt.Fprintf(inv.Stderr, "ws: 连接结束: %v\n", e)
 		}

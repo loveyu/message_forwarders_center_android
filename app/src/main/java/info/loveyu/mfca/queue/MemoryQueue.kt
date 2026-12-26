@@ -38,6 +38,7 @@ class MemoryQueue(
 
     private val lifecycleLock = Any()
     private val counter = AtomicInteger(0)
+    private val pendingRetryCount = AtomicInteger(0)
     private val started = AtomicBoolean(false)
     @Volatile private var stopped = false
     @Volatile private var consumer: QueueConsumer? = null
@@ -49,20 +50,26 @@ class MemoryQueue(
         private const val BLOCK_ENQUEUE_TIMEOUT_MS = 5_000L
     }
 
-    override fun enqueue(item: QueueItem): Boolean {
+    override fun enqueue(item: QueueItem): Boolean = enqueueInternal(item, releasePendingSlot = null)
+
+    private fun enqueueInternal(item: QueueItem, releasePendingSlot: (() -> Unit)?): Boolean {
         if (item.isDeadLetter) {
             LogManager.logWarn("QUEUE", "Rejected dead-letter item in queue $name")
             return false
         }
         val cap = config.capacity.coerceAtLeast(1)
         synchronized(queueLock) {
-            if (counter.get() >= cap) {
+            releasePendingSlot?.invoke()
+            if (stopped) return false
+            if (counter.get() + pendingRetryCount.get() >= cap) {
                 when (config.overflow) {
                     OverflowStrategy.dropOldest -> {
                         val dropped = queue.poll()
-                        if (dropped != null) {
-                            counter.decrementAndGet()
+                        if (dropped == null) {
+                            LogManager.logWarn("QUEUE", "Memory queue $name dropped item (all slots held by pending retries)")
+                            return false
                         }
+                        counter.decrementAndGet()
                         queue.offer(item)
                         counter.incrementAndGet()
                     }
@@ -73,7 +80,7 @@ class MemoryQueue(
                     OverflowStrategy.block -> {
                         // 在队列满时限时等待消费者释放槽位，防止无界膨胀导致 OOM
                         val deadline = System.currentTimeMillis() + BLOCK_ENQUEUE_TIMEOUT_MS
-                        while (counter.get() >= cap && !stopped) {
+                        while (counter.get() + pendingRetryCount.get() >= cap && !stopped) {
                             val remain = deadline - System.currentTimeMillis()
                             if (remain <= 0L) {
                                 LogManager.logWarn("QUEUE", "Memory queue $name block enqueue timed out, dropping item")
@@ -99,6 +106,8 @@ class MemoryQueue(
             return true
         }
     }
+
+    internal fun pendingRetryCount(): Int = pendingRetryCount.get()
 
     override fun dequeue(): QueueItem? {
         synchronized(queueLock) {
@@ -192,25 +201,52 @@ class MemoryQueue(
     }
 
     private fun handleFailure(workerId: Int, item: QueueItem, error: String) {
+        if (stopped) return
         val nextRetry = item.retryCount + 1
         if (nextRetry >= config.maxRetry) {
             finalizeFailedItem(item, nextRetry, error, nonRetryable = false)
             return
         }
 
-        // 异步延迟重入，避免在 worker 协程内长时间 delay 导致整条队列队头阻塞
+        // 异步延迟重入，避免在 worker 协程内长时间 delay 导致整条队列队头阻塞；
+        // 同时将退避中的消息计入 pendingRetryCount，防止高失败率下绕过容量限制无限堆积协程
         val backoffMs = calculateBackoff(item.retryCount)
         LogManager.logDebug(
             "QUEUE",
             "Worker $workerId scheduling retry in ${backoffMs}ms (attempt $nextRetry/${config.maxRetry})",
         )
-        scope.launch {
-            delay(backoffMs)
-            val reEnqueued = enqueue(item.copy(retryCount = nextRetry))
-            if (!reEnqueued) {
-                finalizeFailedItem(item, nextRetry, "Retry re-enqueue rejected (queue full): $error", nonRetryable = false)
+        pendingRetryCount.incrementAndGet()
+        val slotHeld = AtomicBoolean(true)
+        fun releaseSlotLocked() {
+            if (slotHeld.compareAndSet(true, false)) {
+                pendingRetryCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                queueLock.notifyAll()
             }
         }
+        fun releaseSlot() {
+            if (slotHeld.get()) {
+                synchronized(queueLock) { releaseSlotLocked() }
+            }
+        }
+        val retryJob =
+            scope.launch {
+                try {
+                    delay(backoffMs)
+                    if (stopped) return@launch
+                    val reEnqueued = enqueueInternal(item.copy(retryCount = nextRetry), releasePendingSlot = ::releaseSlotLocked)
+                    if (!reEnqueued && !stopped) {
+                        finalizeFailedItem(
+                            item,
+                            nextRetry,
+                            "Retry re-enqueue rejected (queue full): $error",
+                            nonRetryable = false,
+                        )
+                    }
+                } finally {
+                    releaseSlot()
+                }
+            }
+        retryJob.invokeOnCompletion { releaseSlot() }
     }
 
     private fun finalizeFailedItem(

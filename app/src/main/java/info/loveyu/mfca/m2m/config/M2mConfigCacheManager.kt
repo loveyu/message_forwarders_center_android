@@ -108,6 +108,9 @@ object M2mConfigCacheManager {
                             configuredRuleMode = configuredRuleMode,
                         ),
                     )
+                    if (isChanged) {
+                        clearProviderCaches(context, config.name)
+                    }
                     isChanged
                 }
             if (changed) {
@@ -119,10 +122,10 @@ object M2mConfigCacheManager {
         }
     }
 
-    private val candidateLocks = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>()
+    private val candidateLocks = ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>()
 
     private inline fun <T> withCandidateLock(candidateName: String, block: () -> T): T {
-        val key = candidateName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val key = sanitize(candidateName)
         val lock = candidateLocks.computeIfAbsent(key) { java.util.concurrent.locks.ReentrantLock() }
         lock.lock()
         return try {
@@ -189,50 +192,72 @@ object M2mConfigCacheManager {
     /** 将指定候选配置回滚至上次验证可用的 Last-Known-Good 备份。 */
     fun rollbackToLastGood(context: Context, candidateName: String): Result<Boolean> {
         return runCatching {
-            val lastGoodFile = lastGoodSourceFile(context, candidateName)
-            require(lastGoodFile.exists() && lastGoodFile.length() > 0L) {
-                "候选 $candidateName 没有上次可用配置备份"
+            withCandidateLock(candidateName) {
+                val lastGoodFile = lastGoodSourceFile(context, candidateName)
+                require(lastGoodFile.exists() && lastGoodFile.length() > 0L) {
+                    "候选 $candidateName 没有上次可用配置备份"
+                }
+                val content = lastGoodFile.readText()
+                val parsedYaml =
+                    org.snakeyaml.engine.v2.api.Load(
+                        org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
+                    ).loadFromString(content)
+                require(parsedYaml is Map<*, *> && parsedYaml.isNotEmpty()) {
+                    "备份配置内容不是有效的 YAML 映射"
+                }
+                val configuredRuleMode = resolveYamlRuleMode(parsedYaml)
+                val backupHash = loadLastGoodMeta(context, candidateName)?.contentHash ?: sha256(content)
+                val currentHash = loadMeta(context, candidateName)?.contentHash
+                if (sourceFile(context, candidateName).exists() && currentHash == backupHash) {
+                    return@withCandidateLock false
+                }
+                writeTextAtomically(sourceFile(context, candidateName), content)
+                saveMeta(
+                    context,
+                    candidateName,
+                    CacheMeta(
+                        lastUpdatedMs = System.currentTimeMillis(),
+                        contentHash = backupHash,
+                        configuredRuleMode = configuredRuleMode,
+                    ),
+                )
+                clearProviderCaches(context, candidateName)
+                LogManager.logWarn("VPN", "Rolled back m2m config for $candidateName to last-known-good (hash=$backupHash)")
+                true
             }
-            val content = lastGoodFile.readText()
-            val parsedYaml =
-                org.snakeyaml.engine.v2.api.Load(
-                    org.snakeyaml.engine.v2.api.LoadSettings.builder().build(),
-                ).loadFromString(content)
-            require(parsedYaml is Map<*, *> && parsedYaml.isNotEmpty()) {
-                "备份配置内容不是有效的 YAML 映射"
-            }
-            val configuredRuleMode = resolveYamlRuleMode(parsedYaml)
-            val backupHash = loadLastGoodMeta(context, candidateName)?.contentHash ?: sha256(content)
-            val currentHash = loadMeta(context, candidateName)?.contentHash
-            if (sourceFile(context, candidateName).exists() && currentHash == backupHash) {
-                return@runCatching false
-            }
-            writeTextAtomically(sourceFile(context, candidateName), content)
-            saveMeta(
-                context,
-                candidateName,
-                CacheMeta(
-                    lastUpdatedMs = System.currentTimeMillis(),
-                    contentHash = backupHash,
-                    configuredRuleMode = configuredRuleMode,
-                ),
-            )
-            LogManager.logWarn("VPN", "Rolled back m2m config for $candidateName to last-known-good (hash=$backupHash)")
-            true
         }
     }
 
     fun deleteCache(context: Context, candidateName: String): Result<Unit> {
         return runCatching {
-            val source = sourceFile(context, candidateName)
-            fallbackRuleModeCache.remove(source.absolutePath)
-            source.delete()
-            metaFile(context, candidateName).delete()
-            lastGoodSourceFile(context, candidateName).delete()
-            lastGoodMetaFile(context, candidateName).delete()
-            LogManager.logInfo("VPN", "Config cache deleted for $candidateName")
+            withCandidateLock(candidateName) {
+                val source = sourceFile(context, candidateName)
+                fallbackRuleModeCache.remove(source.absolutePath)
+                source.delete()
+                metaFile(context, candidateName).delete()
+                lastGoodSourceFile(context, candidateName).delete()
+                lastGoodMetaFile(context, candidateName).delete()
+                runtimeProfileFile(context, candidateName).delete()
+                clearProviderCaches(context, candidateName)
+                LogManager.logInfo("VPN", "Config cache deleted for $candidateName")
+            }
         }
     }
+
+    /** 清理候选运行目录下的 provider 缓存子目录（rules/ruleset/proxies），避免配置更新或回滚后残留旧规则。 */
+    internal fun clearProviderCaches(context: Context, candidateName: String) {
+        val runtimeDir = File(context.filesDir, "vpn/runtime/${sanitize(candidateName)}")
+        if (!runtimeDir.isDirectory) return
+        listOf("rules", "ruleset", "proxies").forEach { subName ->
+            val subDir = File(runtimeDir, subName)
+            if (subDir.exists()) {
+                runCatching { subDir.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun runtimeProfileFile(context: Context, name: String) =
+        File(context.filesDir, "vpn/profiles/${sanitize(name)}.runtime.yaml")
 
     fun getCachedSourceFile(context: Context, candidateName: String): File? {
         return sourceFile(context, candidateName).takeIf { it.exists() }

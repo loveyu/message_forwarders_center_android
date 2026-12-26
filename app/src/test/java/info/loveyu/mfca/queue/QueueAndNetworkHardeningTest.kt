@@ -3,12 +3,15 @@ package info.loveyu.mfca.queue
 import android.content.ContextWrapper
 import info.loveyu.mfca.config.models.BackoffConfig
 import info.loveyu.mfca.config.models.BackoffType
+import info.loveyu.mfca.config.models.DeadLetterConfig
 import info.loveyu.mfca.config.models.Duration
 import info.loveyu.mfca.config.models.InternalOutputConfig
 import info.loveyu.mfca.config.models.InternalOutputType
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.MemoryQueueConfig
 import info.loveyu.mfca.config.models.OverflowStrategy
+import info.loveyu.mfca.config.models.PipelineStep
+import info.loveyu.mfca.deadletter.DeadLetterHandler
 import info.loveyu.mfca.input.http.SharedHttpInput
 import info.loveyu.mfca.output.file.FileOutput
 import info.loveyu.mfca.util.network.NetworkChecker
@@ -100,6 +103,60 @@ class QueueAndNetworkHardeningTest {
             assertEquals(1, firstAttempts.get())
         } finally {
             queue.stop()
+        }
+    }
+
+    @Test
+    fun `MemoryQueue counts pending retries toward capacity and skips dead letter on stop`() {
+        val dlqCount = AtomicInteger(0)
+        DeadLetterHandler.initialize(
+            ContextWrapper(null),
+            DeadLetterConfig(enabled = true, pipeline = listOf(PipelineStep(to = listOf("dlq_out")))),
+        ) {
+            dlqCount.incrementAndGet()
+        }
+        val queue =
+            MemoryQueue(
+                "q_pending_cap",
+                MemoryQueueConfig(
+                    capacity = 1,
+                    overflow = OverflowStrategy.dropNew,
+                    workers = 1,
+                    maxRetry = 3,
+                    backoff = BackoffConfig(BackoffType.linear, Duration("400ms"), Duration("400ms")),
+                ),
+            )
+        val firstFailed = CountDownLatch(1)
+        queue.setConsumer {
+            firstFailed.countDown()
+            false
+        }
+        queue.start()
+        try {
+            assertTrue(queue.enqueue(QueueItem(id = 1, data = "item-1".toByteArray())))
+            assertTrue(firstFailed.await(2, TimeUnit.SECONDS))
+
+            // 等待退避重试槽位生效
+            val deadline = System.currentTimeMillis() + 1_000L
+            while (queue.pendingRetryCount() < 1 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(1, queue.pendingRetryCount())
+
+            // 退避中的消息必须占用容量，禁止新消息绕过 capacity=1 无限涌入
+            assertFalse(queue.enqueue(QueueItem(id = 2, data = "item-2".toByteArray())))
+
+            // 停机取消退避协程后应释放 pendingRetryCount 且不误落死信
+            queue.stop()
+            val releaseDeadline = System.currentTimeMillis() + 1_000L
+            while (queue.pendingRetryCount() > 0 && System.currentTimeMillis() < releaseDeadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(0, queue.pendingRetryCount())
+            assertEquals(0, dlqCount.get())
+        } finally {
+            queue.stop()
+            DeadLetterHandler.clear()
         }
     }
 

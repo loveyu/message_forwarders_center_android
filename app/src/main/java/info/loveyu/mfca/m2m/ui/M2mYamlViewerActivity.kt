@@ -2,12 +2,9 @@
 
 package info.loveyu.mfca.m2m.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.horizontalScroll
@@ -44,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.traffic.M2mTrafficStatsCollector
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -129,11 +127,7 @@ private fun M2mYamlViewerScreen(candidateName: String, onBack: () -> Unit) {
                     if (text != null) {
                         IconButton(
                             onClick = {
-                                val cm =
-                                    context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                        as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText(candidateName, text))
-                                Toast.makeText(context, "已复制 YAML", Toast.LENGTH_SHORT).show()
+                                copyTextSafely(context, candidateName, text, successMsg = "已复制 YAML")
                             },
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "复制 YAML")

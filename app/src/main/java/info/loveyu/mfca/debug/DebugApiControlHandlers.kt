@@ -17,6 +17,7 @@ import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.ui.component.getAllComponentStatuses
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.Preferences
+import info.loveyu.mfca.util.SensitiveRedactor
 import info.loveyu.mfca.util.cache.IconCacheManager
 import info.loveyu.mfca.util.config.ConfigBackupManager
 import info.loveyu.mfca.util.network.NetworkChecker
@@ -47,7 +48,7 @@ internal class DebugApiControlHandlers(private val context: Context) {
         val data =
             JSONObject().apply {
                 put("hasConfig", !savedYaml.isNullOrBlank())
-                put("configUrl", ForwardService.currentConfigUrl)
+                put("configUrl", SensitiveRedactor.redactUrl(ForwardService.currentConfigUrl))
                 put("yaml", savedYaml ?: "")
             }
         return ApiResult.ok(data)

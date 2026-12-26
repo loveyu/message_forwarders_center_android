@@ -36,9 +36,12 @@ object RuleNodes {
                     any("format") {
                         description = "Template string (e.g. '{data.title}: {data.message}') or structured format step list"
                     }
-                    stringList("formatSteps") {
-                        description = "Structured format steps (mutually exclusive with format)"
-                    }
+                    objectList(
+                        "formatSteps",
+                        block = {
+                            description = "Structured format steps (mutually exclusive with format)"
+                        },
+                    ) {}
                     any("call") {
                         description =
                             "List of call invocations: [{varName: 'callName(arg1, arg2)'}]. " +

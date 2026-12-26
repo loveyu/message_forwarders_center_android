@@ -139,8 +139,17 @@ object OutputManager {
                     val timeoutMs = 90_000L
                     if (target is HttpOutput) {
                         val result = CompletableDeferred<OutputResult>()
-                        target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
-                        when (val outcome = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() }) {
+                        val sendJob = target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                        val outcome =
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() }
+                            } finally {
+                                // 90s 超时或队列停机取消时主动中止在途 HTTP 请求与重试，防止与队列重投并行双发
+                                if (!result.isCompleted) {
+                                    sendJob.cancel()
+                                }
+                            }
+                        when (outcome) {
                             is OutputResult.Success -> true
                             is OutputResult.Failure -> {
                                 if (!outcome.retryable) {

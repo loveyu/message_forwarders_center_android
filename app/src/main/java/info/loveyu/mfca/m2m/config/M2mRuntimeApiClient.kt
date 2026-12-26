@@ -13,6 +13,7 @@ import info.loveyu.mfca.m2m.models.M2mProxyInfo
 import info.loveyu.mfca.m2m.models.M2mSubscriptionInfo
 import info.loveyu.mfca.m2m.models.M2mVehicleType
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
 import org.json.JSONObject
@@ -401,7 +402,7 @@ internal object M2mRuntimeApiClient {
         var conn: HttpURLConnection? = null
         try {
             val url = URL("http://127.0.0.1:$apiPort$path")
-            conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
             conn.requestMethod = method
             conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = readTimeoutMs

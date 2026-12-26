@@ -237,7 +237,7 @@ internal class InputMockSlot9 : PluginBase("input_test_slot_9") {
             put("dataBase64", encoded)
             put("logs", JSONObject.wrap(listOf(
                 JSONObject().apply { put("level", "info"); put("message", "Slot9: reversed data") },
-                JSONObject().apply { put("level", "info"); put("message", "Slot9: len=$decoded.length") },
+                JSONObject().apply { put("level", "info"); put("message", "Slot9: len=${decoded.length}") },
             )))
         }.toString()
         inputMockRecords.getOrPut(9) { mutableListOf() }.add(inputJson to output)

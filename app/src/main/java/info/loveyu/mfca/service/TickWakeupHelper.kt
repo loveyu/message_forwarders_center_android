@@ -1,0 +1,165 @@
+package info.loveyu.mfca.service
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import android.os.SystemClock
+import info.loveyu.mfca.util.LogManager
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * 负责 Doze 唤醒闹钟与短时 WakeLock 生命周期管理。
+ *
+ * 在途存在 MQTT PINGREQ 时自动延长释放宽限至 [TICK_WAKEUP_PING_GRACE_MS]，
+ * 收到 PINGRESP 后通过 [onMqttPingIdle] 提前释放唤醒锁。
+ */
+internal class TickWakeupHelper(
+    private val service: ForwardService,
+    private val appScheduler: ScheduledExecutorService,
+) {
+    companion object {
+        private const val TICK_WAKEUP_WAKELOCK_TIMEOUT_MS = 8_000L
+        private const val TICK_WAKEUP_RELEASE_GRACE_MS = 500L
+        private const val TICK_WAKEUP_PING_GRACE_MS = 3_500L
+        private const val TICK_WAKEUP_REQUEST_CODE = 10042
+    }
+
+    private val wakeupAction: String = "${service.packageName}.ACTION_TICK_WAKEUP"
+    private val wakeLockGuard = Any()
+    private var wakeLockReleaseFuture: ScheduledFuture<*>? = null
+    private var wakeupReceiver: BroadcastReceiver? = null
+    private var wakeupPendingIntent: PendingIntent? = null
+    private var wakeupWakeLock: PowerManager.WakeLock? = null
+
+    @Volatile
+    var tickInProgress: Boolean = false
+
+    fun registerReceiverIfNeeded(onWakeup: () -> Unit) {
+        if (wakeupReceiver != null) return
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action != wakeupAction || !ForwardService.isRunning) return
+                    acquireWakeLock()
+                    onWakeup()
+                }
+            }
+        try {
+            service.registerReceiver(receiver, IntentFilter(wakeupAction), Context.RECEIVER_NOT_EXPORTED)
+            wakeupReceiver = receiver
+            val intent = Intent(wakeupAction).setPackage(service.packageName)
+            wakeupPendingIntent =
+                PendingIntent.getBroadcast(
+                    service,
+                    TICK_WAKEUP_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+        } catch (e: Exception) {
+            LogManager.logWarn("SERVICE", "Failed to register tick wakeup receiver: ${e.message}")
+        }
+    }
+
+    fun unregisterReceiver() {
+        val receiver = wakeupReceiver ?: return
+        wakeupReceiver = null
+        try {
+            service.unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        }
+        wakeupPendingIntent?.cancel()
+        wakeupPendingIntent = null
+    }
+
+    fun scheduleAlarm(delayMs: Long) {
+        val pendingIntent = wakeupPendingIntent ?: return
+        val alarmManager = service.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAtMs = SystemClock.elapsedRealtime() + delayMs
+        try {
+            if (alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtMs,
+                    pendingIntent,
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtMs,
+                    pendingIntent,
+                )
+            }
+        } catch (e: Exception) {
+            LogManager.logDebug("SERVICE", "Failed to schedule tick wakeup alarm: ${e.message}")
+        }
+    }
+
+    fun cancelAlarm() {
+        val pendingIntent = wakeupPendingIntent ?: return
+        val alarmManager = service.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        try {
+            alarmManager.cancel(pendingIntent)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun acquireWakeLock() {
+        synchronized(wakeLockGuard) {
+            wakeLockReleaseFuture?.cancel(false)
+            wakeLockReleaseFuture = null
+            val pm = service.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val wl =
+                wakeupWakeLock
+                    ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mfca:tick-wakeup").apply {
+                        setReferenceCounted(false)
+                        wakeupWakeLock = this
+                    }
+            if (!wl.isHeld) {
+                wl.acquire(TICK_WAKEUP_WAKELOCK_TIMEOUT_MS)
+            }
+        }
+    }
+
+    fun scheduleWakeLockRelease(hasPendingPing: Boolean) {
+        synchronized(wakeLockGuard) {
+            if (wakeupWakeLock?.isHeld != true) return
+            wakeLockReleaseFuture?.cancel(false)
+            // 在途存在 PINGREQ 时给予足够宽限等待 PINGRESP，避免夜间基带/WiFi PSM 提前休眠
+            val graceMs = if (hasPendingPing) TICK_WAKEUP_PING_GRACE_MS else TICK_WAKEUP_RELEASE_GRACE_MS
+            try {
+                wakeLockReleaseFuture =
+                    appScheduler.schedule(
+                        { releaseWakeLock() },
+                        graceMs,
+                        TimeUnit.MILLISECONDS,
+                    )
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                releaseWakeLock()
+            }
+        }
+    }
+
+    fun onMqttPingIdle(hasPendingPing: () -> Boolean) {
+        if (tickInProgress || hasPendingPing()) return
+        releaseWakeLock()
+    }
+
+    fun releaseWakeLock() {
+        synchronized(wakeLockGuard) {
+            wakeLockReleaseFuture?.cancel(false)
+            wakeLockReleaseFuture = null
+            try {
+                if (wakeupWakeLock?.isHeld == true) {
+                    wakeupWakeLock?.release()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

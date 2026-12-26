@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import { Button, Card, Popconfirm, Space, Statistic, Table, Tag, Typography, message } from "antd"
+import { App as AntdApp, Button, Card, Popconfirm, Space, Statistic, Table, Tag, Typography } from "antd"
 import { CloseOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mConnectionItem, M2mConnectionsData } from "@/core/api/m2mRuntimeTypes"
@@ -13,6 +13,7 @@ interface M2mConnectionsTabProps {
 
 /** 活跃连接与分节点流量汇总 Tab。 */
 export function M2mConnectionsTab({ data, loading, onRefresh }: M2mConnectionsTabProps) {
+  const { message } = AntdApp.useApp()
   const connections = useMemo(() => data?.connections ?? [], [data?.connections])
 
   const nodeSummary = useMemo(() => {
@@ -140,13 +141,14 @@ export function M2mConnectionsTab({ data, loading, onRefresh }: M2mConnectionsTa
               width: 64,
               align: "center",
               render: (_, c) => (
-                <Button
-                  size="small"
-                  type="text"
-                  danger
-                  icon={<CloseOutlined />}
-                  onClick={() => handleCloseOne(c.id)}
-                />
+                <Popconfirm
+                  title="确认断开此连接？"
+                  okText="断开"
+                  cancelText="取消"
+                  onConfirm={() => handleCloseOne(c.id)}
+                >
+                  <Button size="small" type="text" danger icon={<CloseOutlined />} />
+                </Popconfirm>
               ),
             },
           ]}

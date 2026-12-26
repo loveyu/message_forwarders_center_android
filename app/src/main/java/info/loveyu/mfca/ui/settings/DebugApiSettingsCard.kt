@@ -1,9 +1,6 @@
 package info.loveyu.mfca.ui.settings
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -30,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.debug.DebugApiState
+import info.loveyu.mfca.ui.component.copyTextSafely
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -185,7 +183,5 @@ private fun formatCountdown(remainingMs: Long): String {
 }
 
 private fun copyText(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "已复制 $label", Toast.LENGTH_SHORT).show()
+    copyTextSafely(context, label, text, successMsg = "已复制 $label")
 }

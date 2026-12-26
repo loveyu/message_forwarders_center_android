@@ -184,6 +184,29 @@ class AutoStartReliabilityTest {
                 serviceStarting = false,
             )
         )
+        // QUICKBOOT_POWERON / USER_UNLOCKED 需校验同一次开机周期内未主动停服
+        assertFalse(
+            BootCompletedReceiver.shouldStartOnBootBroadcast(
+                autoStart = true,
+                serviceAlive = false,
+                serviceRunning = false,
+                serviceStarting = false,
+                enforceUserStopCheck = true,
+                currentBootCount = 42,
+                userStoppedBootCount = 42,
+            )
+        )
+        assertTrue(
+            BootCompletedReceiver.shouldStartOnBootBroadcast(
+                autoStart = true,
+                serviceAlive = false,
+                serviceRunning = false,
+                serviceStarting = false,
+                enforceUserStopCheck = true,
+                currentBootCount = 43,
+                userStoppedBootCount = 42,
+            )
+        )
     }
 
     @Test

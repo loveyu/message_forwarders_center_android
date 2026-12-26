@@ -26,6 +26,7 @@ object M2mProfileManager {
         ruleMode: M2mRuleMode? = null,
         logLevel: M2mLogLevel? = null,
         externalProxyPorts: List<Int> = emptyList(),
+        dnsListenPort: Int = MfcaM2mService.M2M_DNS_PORT,
     ): Result<File> {
         return runCatching {
             val targetDir = File(context.filesDir, "vpn/profiles")
@@ -41,6 +42,7 @@ object M2mProfileManager {
                     ruleMode,
                     logLevel,
                     externalProxyPorts,
+                    dnsListenPort,
                 )
             val tmpFile = File(targetDir, ".$safeName.runtime.${System.nanoTime()}.tmp")
             try {
@@ -66,6 +68,7 @@ object M2mProfileManager {
         ruleMode: M2mRuleMode? = null,
         logLevel: M2mLogLevel? = null,
         externalProxyPorts: List<Int> = emptyList(),
+        dnsListenPort: Int = MfcaM2mService.M2M_DNS_PORT,
     ): String {
         val root =
             Load(loadSettings).loadFromString(source) as? Map<*, *>
@@ -147,7 +150,7 @@ object M2mProfileManager {
                 }
             } ?: linkedMapOf<String, Any?>()
         dns["enable"] = true
-        dns["listen"] = "127.0.0.1:${MfcaM2mService.M2M_DNS_PORT}"
+        dns["listen"] = "127.0.0.1:$dnsListenPort"
         dns["enhanced-mode"] = "fake-ip"
         if (!dns.containsKey("fake-ip-range")) {
             dns["fake-ip-range"] = "28.0.0.1/8"

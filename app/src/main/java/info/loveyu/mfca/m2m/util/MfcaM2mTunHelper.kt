@@ -35,10 +35,18 @@ internal object MfcaM2mTunHelper {
             .addAddress(MfcaM2mService.TUN_GATEWAY, MfcaM2mService.TUN_SUBNET_PREFIX)
             .addRoute(MfcaM2mService.NET_ANY, 0)
             .addDnsServer(MfcaM2mService.TUN_DNS_PRIMARY)
-            .addDnsServer(MfcaM2mService.TUN_DNS_SECONDARY)
+
+        // 开启 DNS 劫持时仅注册主 DNS，避免系统查询落入第二 DNS 绕过 vpnbridge mapdns
+        if (!artifacts.dnsHijack) {
+            builder.addDnsServer(MfcaM2mService.TUN_DNS_SECONDARY)
+        }
 
         if (artifacts.ipv6) {
-            LogManager.logDebug("VPN", "TUN: adding IPv6 route ::/0")
+            LogManager.logDebug(
+                "VPN",
+                "TUN: adding IPv6 address ${MfcaM2mService.TUN_GATEWAY_IPV6}/${MfcaM2mService.TUN_SUBNET_PREFIX_IPV6} and route ::/0",
+            )
+            builder.addAddress(MfcaM2mService.TUN_GATEWAY_IPV6, MfcaM2mService.TUN_SUBNET_PREFIX_IPV6)
             builder.addRoute("::", 0)
         }
 

@@ -40,6 +40,7 @@ internal class SyncthingPluginService : Service() {
         private val lock = Any()
         private val core = SyncthingPluginCore()
         private val startSeq = AtomicLong(0L)
+        private val appliedCustomEnvKeys = linkedSetOf<String>()
         private val worker =
             Executors.newSingleThreadExecutor { r ->
                 Thread(r, "syncthing-service-worker").apply { isDaemon = true }
@@ -159,15 +160,32 @@ internal class SyncthingPluginService : Service() {
                     localDiscovery && SyncthingConfigHelper.isLocalDiscoveryEnabled(configFile, fallback = true)
                 updateMulticastLock(appCtx, needMulticast)
 
+                val gatewayIpv4 = resolveGatewayIpv4(appCtx)
                 val envMap =
                     SyncthingEnvHelper.buildEnvMap(
                         sqliteTmpDir = sqliteTmp.absolutePath,
-                        gatewayIpv4 = resolveGatewayIpv4(appCtx),
+                        gatewayIpv4 = gatewayIpv4,
                         proxy = proxy,
                         forceDirectProxy = forceDirectProxy,
                         customEnv = customEnv,
                     )
-                val env = JSONObject().apply { envMap.forEach { (k, v) -> put(k, v) } }
+                val currentCustomKeys =
+                    customEnv.keys
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it in envMap }
+                        .toSet()
+                val env =
+                    JSONObject().apply {
+                        envMap.forEach { (k, v) -> put(k, v) }
+                        if (gatewayIpv4.isNullOrBlank()) {
+                            put("FALLBACK_NET_GATEWAY_IPV4", "")
+                        }
+                        appliedCustomEnvKeys.forEach { oldKey ->
+                            if (oldKey !in currentCustomKeys && oldKey !in envMap) {
+                                put(oldKey, "")
+                            }
+                        }
+                    }
                 val effectiveProxyDisplay = SyncthingEnvHelper.redactProxy(envMap["all_proxy"].orEmpty())
 
                 val startConfig =
@@ -184,6 +202,8 @@ internal class SyncthingPluginService : Service() {
                     }
 
                 val rc = core.start(listOf(startConfig.toString()), logFile.absolutePath)
+                appliedCustomEnvKeys.clear()
+                appliedCustomEnvKeys.addAll(currentCustomKeys)
                 if (rc != 0) {
                     val detail = core.lastError() ?: "code=$rc"
                     throw IllegalStateException("Syncthing 启动失败: $detail")

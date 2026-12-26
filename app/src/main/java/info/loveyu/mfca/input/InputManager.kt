@@ -135,7 +135,7 @@ object InputManager {
             val sharedInput = SharedHttpInput(linkConfig)
 
             httpConfigs.forEach { httpConfig ->
-                val virtualInput = HttpVirtualInput(httpConfig)
+                val virtualInput = HttpVirtualInput(httpConfig, ctx)
                 virtualInput.setPluginDispatcher(createInputDispatcher(inputPluginEngine, httpConfig.plugins))
                 sharedInput.addVirtualInput(virtualInput)
 

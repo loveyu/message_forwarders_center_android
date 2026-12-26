@@ -54,7 +54,7 @@ open class PopupActivity : ComponentActivity() {
         const val EXTRA_REQUEST_JSON = "popup_request_json"
     }
 
-    private var currentRequest: PopupRequest? = null
+    private var currentRequest by mutableStateOf<PopupRequest?>(null)
     private var resultSent = false
     private var webViewRef: WebView? = null
 
@@ -67,7 +67,7 @@ open class PopupActivity : ComponentActivity() {
         }
         PopupManager.cancelFallbackNotification(this, request)
         currentRequest = request
-        renderRequest(request)
+        renderContent()
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -98,9 +98,8 @@ open class PopupActivity : ComponentActivity() {
                 )
             }
         }
-        currentRequest = request
         resultSent = false
-        renderRequest(request)
+        currentRequest = request
     }
 
     override fun onDestroy() {
@@ -118,11 +117,11 @@ open class PopupActivity : ComponentActivity() {
 
     // ── Rendering ──
 
-    private fun renderRequest(request: PopupRequest) {
-        val isWebMode = request.mode == PopupMode.HTML || request.mode == PopupMode.URL
-
+    private fun renderContent() {
         setContent {
             MfcaTheme {
+                val request = currentRequest ?: return@MfcaTheme
+                val isWebMode = request.mode == PopupMode.HTML || request.mode == PopupMode.URL
                 var currentUrl by remember(request.requestId) { mutableStateOf(request.url.orEmpty()) }
                 val displayTitle =
                     when {
@@ -191,12 +190,16 @@ open class PopupActivity : ComponentActivity() {
                                     if (currentUrl.isNotBlank()) {
                                         TextButton(
                                             onClick = {
-                                                runCatching {
-                                                    startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)).apply {
-                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                        },
-                                                    )
+                                                val parsed = Uri.parse(currentUrl)
+                                                val scheme = parsed.scheme?.lowercase()
+                                                if (scheme == "http" || scheme == "https") {
+                                                    runCatching {
+                                                        startActivity(
+                                                            Intent(Intent.ACTION_VIEW, parsed).apply {
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            },
+                                                        )
+                                                    }
                                                 }
                                             },
                                         ) {
@@ -238,6 +241,9 @@ open class PopupActivity : ComponentActivity() {
                                             html = request.html,
                                             url = request.url,
                                             onWebViewReady = { webViewRef = it },
+                                            onWebViewRelease = { wv ->
+                                                if (webViewRef === wv) webViewRef = null
+                                            },
                                             onUrlChanged = { currentUrl = it },
                                             onResolve = { data ->
                                                 finishWithResult(

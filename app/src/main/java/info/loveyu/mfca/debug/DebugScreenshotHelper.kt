@@ -248,6 +248,13 @@ internal object DebugScreenshotHelper {
         val capturedRef = AtomicReference<Bitmap?>(null)
         val errorRef = AtomicReference<Throwable?>(null)
 
+        fun publishBitmap(bmp: Bitmap) {
+            capturedRef.set(bmp)
+            if (timedOut.get()) {
+                capturedRef.getAndSet(null)?.let { if (!it.isRecycled) it.recycle() }
+            }
+        }
+
         mainHandler.post {
             try {
                 if (timedOut.get()) {
@@ -287,11 +294,13 @@ internal object DebugScreenshotHelper {
                                             if (!bitmap.isRecycled) bitmap.recycle()
                                         } else {
                                             compositeOverlayWindows(bitmap, decorView)
-                                            capturedRef.set(bitmap)
+                                            publishBitmap(bitmap)
                                         }
                                     } catch (_: Throwable) {
-                                        if (!bitmap.isRecycled) {
-                                            capturedRef.set(bitmap)
+                                        if (timedOut.get()) {
+                                            if (!bitmap.isRecycled) bitmap.recycle()
+                                        } else if (!bitmap.isRecycled) {
+                                            publishBitmap(bitmap)
                                         }
                                     } finally {
                                         latch.countDown()
@@ -307,7 +316,7 @@ internal object DebugScreenshotHelper {
                                         } else {
                                             decorView.draw(Canvas(bitmap))
                                             compositeOverlayWindows(bitmap, decorView)
-                                            capturedRef.set(bitmap)
+                                            publishBitmap(bitmap)
                                         }
                                     } catch (drawErr: Throwable) {
                                         if (!bitmap.isRecycled) bitmap.recycle()
@@ -333,7 +342,7 @@ internal object DebugScreenshotHelper {
                         } else {
                             decorView.draw(Canvas(bitmap))
                             compositeOverlayWindows(bitmap, decorView)
-                            capturedRef.set(bitmap)
+                            publishBitmap(bitmap)
                         }
                     } catch (drawErr: Throwable) {
                         if (!bitmap.isRecycled) bitmap.recycle()

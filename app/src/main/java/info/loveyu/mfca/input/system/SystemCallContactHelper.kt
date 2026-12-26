@@ -81,7 +81,8 @@ internal class SystemCallContactHelper(private val context: Context) {
         val uri = Uri.parse(photoUriStr)
         val bytes = readBytesLimited(uri) ?: decodeScaledJpeg(uri) ?: return ""
         val md5 = md5Hex(bytes)
-        avatarUrlCache[md5]?.let { return it }
+        val cacheKey = "${cfg.baseUrl.trimEnd('/')}|$md5"
+        avatarUrlCache[cacheKey]?.let { return it }
         return try {
             val existing = IconUploadEnricher.checkRemote(client, cfg, md5)
             val resolved =
@@ -95,7 +96,7 @@ internal class SystemCallContactHelper(private val context: Context) {
                     )
             if (!resolved.isNullOrBlank()) {
                 if (avatarUrlCache.size >= 500) avatarUrlCache.clear()
-                avatarUrlCache[md5] = resolved
+                avatarUrlCache[cacheKey] = resolved
                 resolved
             } else {
                 ""

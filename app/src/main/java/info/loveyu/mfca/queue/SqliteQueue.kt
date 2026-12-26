@@ -3,8 +3,6 @@ package info.loveyu.mfca.queue
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
-import info.loveyu.mfca.config.models.BackoffType
 import info.loveyu.mfca.config.models.SqliteQueueConfig
 import info.loveyu.mfca.deadletter.DeadLetterHandler
 import info.loveyu.mfca.util.LogManager
@@ -85,8 +83,17 @@ class SqliteQueue(
             LogManager.logWarn("QUEUE", "SQLite queue $name reached max capacity ($MAX_QUEUE_ITEMS), rejecting item")
             return false
         }
-        if (item.data.size > MAX_ITEM_DATA_BYTES) {
-            LogManager.logWarn("QUEUE", "SQLite queue $name rejected oversized item (${item.data.size}B > ${MAX_ITEM_DATA_BYTES}B)")
+        val serializedMetadata = SqliteQueueCodec.serializeMetadata(item.metadata)
+        val serializedHeaders = SqliteQueueCodec.serializeHeaders(item.headers)
+        val totalBytes =
+            SqliteQueueCodec.computeSerializedItemBytes(
+                item.data,
+                serializedMetadata,
+                serializedHeaders,
+                item.tag,
+            )
+        if (totalBytes > MAX_ITEM_DATA_BYTES) {
+            LogManager.logWarn("QUEUE", "SQLite queue $name rejected oversized item (${totalBytes}B > ${MAX_ITEM_DATA_BYTES}B)")
             return false
         }
         synchronized(dbLifecycleLock) {
@@ -100,8 +107,8 @@ class SqliteQueue(
                     put("retry_count", item.retryCount)
                     put("next_attempt_at", item.nextAttemptAt)
                     put("inflight_until", 0L)
-                    put("metadata", SqliteQueueCodec.serializeMetadata(item.metadata))
-                    put("headers", SqliteQueueCodec.serializeHeaders(item.headers))
+                    put("metadata", serializedMetadata)
+                    put("headers", serializedHeaders)
                     put("tag", item.tag)
                 }
             val id = db.insert("queue_items", null, values)
@@ -124,17 +131,23 @@ class SqliteQueue(
         db.beginTransaction()
         try {
             val item =
-                db.query(
-                    "queue_items",
-                    null,
-                    "next_attempt_at <= ? AND inflight_until <= ?",
-                    arrayOf(now.toString(), now.toString()),
-                    null,
-                    null,
-                    "priority DESC, next_attempt_at ASC, enqueued_at ASC",
-                    "1",
-                ).use { cursor ->
-                    if (cursor.moveToFirst()) cursorToItem(cursor) else null
+                try {
+                    db.query(
+                        "queue_items",
+                        null,
+                        "next_attempt_at <= ? AND inflight_until <= ?",
+                        arrayOf(now.toString(), now.toString()),
+                        null,
+                        null,
+                        "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+                        "1",
+                    ).use { cursor ->
+                        if (cursor.moveToFirst()) cursorToItem(cursor) else null
+                    }
+                } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
+                    evictOversizedHeadItem(db, now)
+                    db.setTransactionSuccessful()
+                    return null
                 } ?: run {
                     db.setTransactionSuccessful()
                     return null
@@ -190,15 +203,29 @@ class SqliteQueue(
     }
 
     private fun evictOversizedHeadItem(db: SQLiteDatabase, now: Long) {
+        evictOversizedItem(
+            db = db,
+            selection = "next_attempt_at <= ? AND inflight_until <= ?",
+            selectionArgs = arrayOf(now.toString(), now.toString()),
+            orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+        )
+    }
+
+    private fun evictOversizedItem(
+        db: SQLiteDatabase,
+        selection: String?,
+        selectionArgs: Array<String>?,
+        orderBy: String,
+    ) {
         val badId =
             db.query(
                 "queue_items",
                 arrayOf("id"),
-                "next_attempt_at <= ? AND inflight_until <= ?",
-                arrayOf(now.toString(), now.toString()),
+                selection,
+                selectionArgs,
                 null,
                 null,
-                "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+                orderBy,
                 "1",
             ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
         if (badId != null) {
@@ -242,17 +269,27 @@ class SqliteQueue(
     override fun peek(): QueueItem? = synchronized(dbLifecycleLock) {
         if (stopped.get() || dbClosed.get()) return null
         val db = dbHelper.readableDatabase
-        db.query(
-            "queue_items",
-            null,
-            null,
-            null,
-            null,
-            null,
-            "priority DESC, enqueued_at ASC",
-            "1",
-        ).use { cursor ->
-            if (cursor.moveToFirst()) cursorToItem(cursor) else null
+        try {
+            db.query(
+                "queue_items",
+                null,
+                null,
+                null,
+                null,
+                null,
+                "priority DESC, enqueued_at ASC",
+                "1",
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursorToItem(cursor) else null
+            }
+        } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
+            evictOversizedItem(
+                db = dbHelper.writableDatabase,
+                selection = null,
+                selectionArgs = null,
+                orderBy = "priority DESC, enqueued_at ASC",
+            )
+            null
         }
     }
 
@@ -331,12 +368,23 @@ class SqliteQueue(
             db.beginTransaction()
             try {
                 val item =
-                    db.rawQuery(
-                        "SELECT * FROM queue_items WHERE tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ? " +
-                            "ORDER BY priority DESC, next_attempt_at ASC, enqueued_at ASC LIMIT 1",
-                        args,
-                    ).use { cursor ->
-                        if (cursor.moveToFirst()) cursorToItem(cursor) else null
+                    try {
+                        db.rawQuery(
+                            "SELECT * FROM queue_items WHERE tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ? " +
+                                "ORDER BY priority DESC, next_attempt_at ASC, enqueued_at ASC LIMIT 1",
+                            args,
+                        ).use { cursor ->
+                            if (cursor.moveToFirst()) cursorToItem(cursor) else null
+                        }
+                    } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
+                        evictOversizedItem(
+                            db = db,
+                            selection = "tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ?",
+                            selectionArgs = args,
+                            orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+                        )
+                        db.setTransactionSuccessful()
+                        return null
                     } ?: run {
                         db.setTransactionSuccessful()
                         return null
@@ -413,26 +461,8 @@ class SqliteQueue(
         }
     }
 
-    internal fun calculateBackoff(retryCount: Int): Long {
-        val backoff = config.backoff ?: return config.retryInterval.millis.coerceAtLeast(100L)
-        val initialMs = backoff.initial.millis.coerceAtLeast(100L)
-        val maxMs = backoff.max.millis.coerceAtLeast(initialMs)
-
-        return when (backoff.type) {
-            BackoffType.exponential -> {
-                // 使用 64 位安全位移与乘法防溢出，避免 retryCount >= 31 时回绕为负数
-                val shift = retryCount.coerceIn(0, 30)
-                val multiplier = 1L shl shift
-                val delay = if (initialMs > Long.MAX_VALUE / multiplier) maxMs else initialMs * multiplier
-                minOf(delay, maxMs)
-            }
-            BackoffType.linear -> {
-                val factor = (retryCount + 1).coerceAtLeast(1).toLong()
-                val delay = if (initialMs > Long.MAX_VALUE / factor) maxMs else initialMs * factor
-                minOf(delay, maxMs)
-            }
-        }
-    }
+    internal fun calculateBackoff(retryCount: Int): Long =
+        SqliteQueueCodec.calculateBackoffMs(config.backoff, config.retryInterval.millis, retryCount)
 
     private fun cleanupExpired() {
         val cleanup = config.cleanup ?: return

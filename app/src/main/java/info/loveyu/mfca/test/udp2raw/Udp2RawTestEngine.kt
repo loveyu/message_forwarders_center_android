@@ -12,12 +12,16 @@ import android.os.Message
 import android.os.Messenger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+
+private const val MAX_UDP2RAW_LOG_READ_BYTES = 64 * 1024
 
 enum class StepStatus { IDLE, RUNNING, SUCCESS, FAILED }
 
@@ -87,65 +91,75 @@ suspend fun runUdp2RawTest(
         try {
             withContext(Dispatchers.IO) {
                 addLog("【直连】启动 UDP Echo 服务，端口 ${Udp2RawTestActivity.PORT_ECHO}…")
-                val echoSocket =
-                    DatagramSocket(
-                        Udp2RawTestActivity.PORT_ECHO,
-                        InetAddress.getByName("127.0.0.1"),
-                    )
-                val echoThread =
-                    Thread(
-                        {
-                            val buf = ByteArray(4096)
-                            repeat(3) {
-                                try {
-                                    val pkt = DatagramPacket(buf, buf.size)
-                                    echoSocket.receive(pkt)
-                                    echoSocket.send(
-                                        DatagramPacket(
-                                            pkt.data, pkt.length, pkt.address, pkt.port
-                                        )
-                                    )
-                                } catch (_: Exception) {}
-                            }
-                        },
-                        "direct-echo",
-                    ).apply {
-                        isDaemon = true
-                        start()
-                    }
-                addLog("【直连】Echo 服务已启动")
-
-                val socket = DatagramSocket()
-                socket.soTimeout = 3_000
-                val addr = InetAddress.getByName("127.0.0.1")
-                var directOk = true
-                repeat(3) { i ->
-                    val msg = "direct-udp-$i"
-                    val msgBytes = msg.toByteArray()
-                    socket.send(
-                        DatagramPacket(
-                            msgBytes, msgBytes.size, addr, Udp2RawTestActivity.PORT_ECHO
+                var echoSocket: DatagramSocket? = null
+                var echoThread: Thread? = null
+                try {
+                    val boundEchoSocket =
+                        DatagramSocket(
+                            Udp2RawTestActivity.PORT_ECHO,
+                            InetAddress.getByName("127.0.0.1"),
                         )
-                    )
-                    addLog("【直连】→ 发送: $msg")
-                    try {
-                        val recvBuf = ByteArray(256)
-                        val recvPkt = DatagramPacket(recvBuf, recvBuf.size)
-                        socket.receive(recvPkt)
-                        val reply = String(recvPkt.data, 0, recvPkt.length)
-                        val ok = reply == msg
-                        addLog("【直连】← 收到: $reply ${if (ok) "✓" else "✗"}")
-                        if (!ok) directOk = false
-                    } catch (e: Exception) {
-                        addLog("【直连】← 超时: ${e.message}")
-                        directOk = false
+                    echoSocket = boundEchoSocket
+                    echoThread =
+                        Thread(
+                            {
+                                val buf = ByteArray(4096)
+                                repeat(3) {
+                                    if (boundEchoSocket.isClosed) return@repeat
+                                    try {
+                                        val pkt = DatagramPacket(buf, buf.size)
+                                        boundEchoSocket.receive(pkt)
+                                        boundEchoSocket.send(
+                                            DatagramPacket(
+                                                pkt.data, pkt.length, pkt.address, pkt.port
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                        if (boundEchoSocket.isClosed) return@repeat
+                                    }
+                                }
+                            },
+                            "direct-echo",
+                        ).apply {
+                            isDaemon = true
+                            start()
+                        }
+                    addLog("【直连】Echo 服务已启动")
+
+                    var directOk = true
+                    DatagramSocket().use { socket ->
+                        socket.soTimeout = 3_000
+                        val addr = InetAddress.getByName("127.0.0.1")
+                        repeat(3) { i ->
+                            val msg = "direct-udp-$i"
+                            val msgBytes = msg.toByteArray()
+                            socket.send(
+                                DatagramPacket(
+                                    msgBytes, msgBytes.size, addr, Udp2RawTestActivity.PORT_ECHO
+                                )
+                            )
+                            addLog("【直连】→ 发送: $msg")
+                            try {
+                                val recvBuf = ByteArray(256)
+                                val recvPkt = DatagramPacket(recvBuf, recvBuf.size)
+                                socket.receive(recvPkt)
+                                val reply = String(recvPkt.data, 0, recvPkt.length)
+                                val ok = reply == msg
+                                addLog("【直连】← 收到: $reply ${if (ok) "✓" else "✗"}")
+                                if (!ok) directOk = false
+                            } catch (e: Exception) {
+                                addLog("【直连】← 超时: ${e.message}")
+                                directOk = false
+                            }
+                        }
                     }
+                    if (!directOk) error("Java 直连 UDP 测试失败")
+                    addLog("【直连】测试通过")
+                } finally {
+                    // 先关闭 echoSocket 打断阻塞在 receive() 上的 echoThread，避免端口和线程泄漏
+                    runCatching { echoSocket?.close() }
+                    runCatching { echoThread?.join(1000) }
                 }
-                socket.close()
-                echoThread.join(1000)
-                echoSocket.close()
-                if (!directOk) error("Java 直连 UDP 测试失败")
-                addLog("【直连】测试通过")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -184,17 +198,33 @@ suspend fun runUdp2RawTest(
                 }
 
                 override fun onServiceDisconnected(name: ComponentName) {
-                    if (!serverReadyDeferred.isCompleted) {
-                        serverReadyDeferred.completeExceptionally(
-                            Exception("测试服务进程异常退出（可能因 native crash）")
-                        )
-                    }
+                    val err = Exception("测试服务进程异常退出（可能因 native crash）")
+                    if (!bindDeferred.isCompleted) bindDeferred.completeExceptionally(err)
+                    if (!serverReadyDeferred.isCompleted) serverReadyDeferred.completeExceptionally(err)
+                }
+
+                override fun onBindingDied(name: ComponentName?) {
+                    val err = Exception("测试服务绑定已断开")
+                    if (!bindDeferred.isCompleted) bindDeferred.completeExceptionally(err)
+                    if (!serverReadyDeferred.isCompleted) serverReadyDeferred.completeExceptionally(err)
+                }
+
+                override fun onNullBinding(name: ComponentName?) {
+                    val err = Exception("测试服务返回空绑定")
+                    if (!bindDeferred.isCompleted) bindDeferred.completeExceptionally(err)
+                    if (!serverReadyDeferred.isCompleted) serverReadyDeferred.completeExceptionally(err)
                 }
             }
         serverConn = conn
-        withContext(Dispatchers.Main) {
-            val intent = Intent(context, Udp2RawTestHelperService::class.java)
-            context.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        val boundServer =
+            withContext(Dispatchers.Main) {
+                val intent = Intent(context, Udp2RawTestHelperService::class.java)
+                context.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+            }
+        if (!boundServer) {
+            addLog("❌ 绑定测试服务失败")
+            setStep(2, StepStatus.FAILED)
+            return
         }
         serverBound = true
         serverMessenger =
@@ -277,17 +307,33 @@ suspend fun runUdp2RawTest(
                 }
 
                 override fun onServiceDisconnected(name: ComponentName) {
-                    if (!clientReadyDeferred.isCompleted) {
-                        clientReadyDeferred.completeExceptionally(
-                            Exception("客户端服务进程异常退出")
-                        )
-                    }
+                    val err = Exception("客户端服务进程异常退出")
+                    if (!clientBindDeferred.isCompleted) clientBindDeferred.completeExceptionally(err)
+                    if (!clientReadyDeferred.isCompleted) clientReadyDeferred.completeExceptionally(err)
+                }
+
+                override fun onBindingDied(name: ComponentName?) {
+                    val err = Exception("客户端服务绑定已断开")
+                    if (!clientBindDeferred.isCompleted) clientBindDeferred.completeExceptionally(err)
+                    if (!clientReadyDeferred.isCompleted) clientReadyDeferred.completeExceptionally(err)
+                }
+
+                override fun onNullBinding(name: ComponentName?) {
+                    val err = Exception("客户端服务返回空绑定")
+                    if (!clientBindDeferred.isCompleted) clientBindDeferred.completeExceptionally(err)
+                    if (!clientReadyDeferred.isCompleted) clientReadyDeferred.completeExceptionally(err)
                 }
             }
         clientServiceConn = cConn
-        withContext(Dispatchers.Main) {
-            val intent = Intent(context, Udp2RawClientTestService::class.java)
-            context.bindService(intent, cConn, Context.BIND_AUTO_CREATE)
+        val boundClient =
+            withContext(Dispatchers.Main) {
+                val intent = Intent(context, Udp2RawClientTestService::class.java)
+                context.bindService(intent, cConn, Context.BIND_AUTO_CREATE)
+            }
+        if (!boundClient) {
+            addLog("❌ 绑定客户端服务失败")
+            setStep(4, StepStatus.FAILED)
+            return
         }
         clientBound = true
         clientServiceMessenger =
@@ -339,37 +385,37 @@ suspend fun runUdp2RawTest(
         val echoResults = mutableListOf<Boolean>()
         try {
             withContext(Dispatchers.IO) {
-                val socket = DatagramSocket()
-                socket.soTimeout = 5_000
-                addLog(
-                    "【隧道】本地端口: ${socket.localPort}, 目标: 127.0.0.1:${Udp2RawTestActivity.PORT_CLIENT_UDP}"
-                )
-                val serverAddr = InetAddress.getByName("127.0.0.1")
-                repeat(5) { i ->
-                    val msg = "hello-flowgate-$i"
-                    val sendBuf = msg.toByteArray()
-                    val sendPkt =
-                        DatagramPacket(
-                            sendBuf, sendBuf.size, serverAddr,
-                            Udp2RawTestActivity.PORT_CLIENT_UDP
-                        )
-                    socket.send(sendPkt)
-                    addLog("→ 发送: $msg")
-                    val recvBuf = ByteArray(256)
-                    val recvPkt = DatagramPacket(recvBuf, recvBuf.size)
-                    try {
-                        socket.receive(recvPkt)
-                        val reply = String(recvPkt.data, 0, recvPkt.length)
-                        val ok = reply == msg
-                        echoResults.add(ok)
-                        addLog("← 收到: $reply ${if (ok) "✓" else "✗ (不匹配)"}")
-                    } catch (e: Exception) {
-                        echoResults.add(false)
-                        addLog("← 超时或错误: ${e.message}")
+                DatagramSocket().use { socket ->
+                    socket.soTimeout = 5_000
+                    addLog(
+                        "【隧道】本地端口: ${socket.localPort}, 目标: 127.0.0.1:${Udp2RawTestActivity.PORT_CLIENT_UDP}"
+                    )
+                    val serverAddr = InetAddress.getByName("127.0.0.1")
+                    repeat(5) { i ->
+                        val msg = "hello-flowgate-$i"
+                        val sendBuf = msg.toByteArray()
+                        val sendPkt =
+                            DatagramPacket(
+                                sendBuf, sendBuf.size, serverAddr,
+                                Udp2RawTestActivity.PORT_CLIENT_UDP
+                            )
+                        socket.send(sendPkt)
+                        addLog("→ 发送: $msg")
+                        val recvBuf = ByteArray(256)
+                        val recvPkt = DatagramPacket(recvBuf, recvBuf.size)
+                        try {
+                            socket.receive(recvPkt)
+                            val reply = String(recvPkt.data, 0, recvPkt.length)
+                            val ok = reply == msg
+                            echoResults.add(ok)
+                            addLog("← 收到: $reply ${if (ok) "✓" else "✗ (不匹配)"}")
+                        } catch (e: Exception) {
+                            echoResults.add(false)
+                            addLog("← 超时或错误: ${e.message}")
+                        }
+                        delay(500)
                     }
-                    Thread.sleep(500)
                 }
-                socket.close()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -413,21 +459,32 @@ suspend fun runUdp2RawTest(
     }
 }
 
-private fun dumpLogFile(logFile: File, tag: String, addLog: (String) -> Unit) {
-    if (!logFile.exists()) return
-    try {
-        val content = logFile.readText()
-        if (content.isBlank()) {
-            addLog("【$tag】日志文件为空")
-        } else {
-            addLog("【$tag】--- 日志转储 ---")
-            content.lines().forEach { line ->
-                if (line.isNotBlank()) addLog("【$tag】$line")
+private suspend fun dumpLogFile(logFile: File, tag: String, addLog: (String) -> Unit) {
+    withContext(Dispatchers.IO) {
+        if (!logFile.exists()) return@withContext
+        try {
+            val content =
+                RandomAccessFile(logFile, "r").use { raf ->
+                    val len = raf.length()
+                    if (len <= 0L) return@use ""
+                    val readLen = minOf(len, MAX_UDP2RAW_LOG_READ_BYTES.toLong()).toInt()
+                    raf.seek(len - readLen)
+                    val buf = ByteArray(readLen)
+                    raf.readFully(buf)
+                    String(buf, Charsets.UTF_8)
+                }
+            if (content.isBlank()) {
+                addLog("【$tag】日志文件为空")
+            } else {
+                addLog("【$tag】--- 日志转储 ---")
+                content.lines().forEach { line ->
+                    if (line.isNotBlank()) addLog("【$tag】$line")
+                }
+                addLog("【$tag】--- 日志结束 ---")
             }
-            addLog("【$tag】--- 日志结束 ---")
+        } catch (e: Exception) {
+            addLog("【$tag】读取日志失败: ${e.message}")
         }
-    } catch (e: Exception) {
-        addLog("【$tag】读取日志失败: ${e.message}")
     }
 }
 

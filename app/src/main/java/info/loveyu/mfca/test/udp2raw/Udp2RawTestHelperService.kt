@@ -42,13 +42,16 @@ class Udp2RawTestHelperService : Service() {
 
         /** Service → Activity: a fatal error occurred. data: "error" */
         const val MSG_ERROR = 102
+
+        private const val MAX_LOG_CHUNK_BYTES = 64 * 1024
     }
 
     private val plugin = Udp2RawPluginCore()
-    private var echoSocket: DatagramSocket? = null
-    private var echoThread: Thread? = null
-    private var logTailer: Thread? = null
-    private var replyTo: Messenger? = null
+    private val stopLock = Any()
+    @Volatile private var echoSocket: DatagramSocket? = null
+    @Volatile private var echoThread: Thread? = null
+    @Volatile private var logTailer: Thread? = null
+    @Volatile private var replyTo: Messenger? = null
 
     private val incomingHandler =
         object : Handler(Looper.getMainLooper()) {
@@ -177,31 +180,37 @@ class Udp2RawTestHelperService : Service() {
 
     private fun handleStop() {
         sendLog("【服务端】停止中…")
-        logTailer?.interrupt()
-        logTailer = null
-        try {
-            plugin.stop()
-        } catch (_: Exception) {}
-        try {
-            echoSocket?.close()
-            echoSocket = null
-        } catch (_: Exception) {}
-        sendLog("【服务端】已停止")
+        stopResourcesAsync(exitProcessAfter = false)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        logTailer?.interrupt()
-        logTailer = null
-        try {
-            plugin.stop()
-        } catch (_: Exception) {}
-        try {
-            echoSocket?.close()
-        } catch (_: Exception) {}
-        // Kill the isolated process to ensure clean native state for the next test.
-        // The .so has global C state that cannot be reset by stop() alone.
-        System.exit(0)
+        stopResourcesAsync(exitProcessAfter = true)
+    }
+
+    private fun stopResourcesAsync(exitProcessAfter: Boolean) {
+        Thread(
+            {
+                synchronized(stopLock) {
+                    logTailer?.interrupt()
+                    logTailer = null
+                    runCatching { plugin.stop() }
+                    runCatching { echoSocket?.close() }
+                    echoSocket = null
+                }
+                if (exitProcessAfter) {
+                    // Kill the isolated process to ensure clean native state for the next test.
+                    // The .so has global C state that cannot be reset by stop() alone.
+                    System.exit(0)
+                } else {
+                    sendLog("【服务端】已停止")
+                }
+            },
+            "udp2raw-server-stop",
+        ).apply {
+            isDaemon = true
+            start()
+        }
     }
 
     // ── Log tailer ──────────────────────────────────────────────────────────
@@ -215,14 +224,20 @@ class Udp2RawTestHelperService : Service() {
                             while (!Thread.currentThread().isInterrupted()) {
                                 if (logFile.exists()) {
                                     val len = logFile.length()
+                                    if (len < position) position = 0L
                                     if (len > position) {
                                         try {
                                             RandomAccessFile(logFile, "r").use { raf ->
+                                                val remaining = len - position
+                                                val readLen = minOf(remaining, MAX_LOG_CHUNK_BYTES.toLong()).toInt()
+                                                if (remaining > MAX_LOG_CHUNK_BYTES) {
+                                                    position = len - readLen
+                                                }
                                                 raf.seek(position)
-                                                val bytes = ByteArray((len - position).toInt())
+                                                val bytes = ByteArray(readLen)
                                                 raf.readFully(bytes)
-                                                position = len
-                                                String(bytes)
+                                                position += readLen
+                                                String(bytes, Charsets.UTF_8)
                                                     .lines()
                                                     .forEach { line ->
                                                         if (line.isNotBlank()) sendLog(line)

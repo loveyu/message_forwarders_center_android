@@ -11,6 +11,7 @@ import info.loveyu.mfca.syncthing.SyncthingConfigHelper
 import info.loveyu.mfca.syncthing.SyncthingControlMode
 import info.loveyu.mfca.syncthing.SyncthingPaths
 import info.loveyu.mfca.syncthing.SyncthingPluginManager
+import info.loveyu.mfca.util.StoragePathResolver
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -58,6 +59,39 @@ internal class DebugApiSyncthingHandlers(
 
                     override fun getRequestStatus(): Int = code
                 }
+
+        internal fun isSameOriginRequest(headers: Map<String, String>): Boolean {
+            val rawHost = headers["host"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+            val (hostName, hostPort) = parseHostHeader(rawHost) ?: return false
+            val origin = headers["origin"]?.trim()?.takeIf { it.isNotEmpty() }
+            val referer = headers["referer"]?.trim()?.takeIf { it.isNotEmpty() }
+            val source = origin ?: referer ?: return false
+            val parsed = runCatching { URI(source) }.getOrNull() ?: return false
+            val srcHost = parsed.host?.lowercase() ?: return false
+            val defaultPort = if (parsed.scheme.equals("https", ignoreCase = true)) 443 else 80
+            val srcPort = if (parsed.port > 0) parsed.port else defaultPort
+            val expectedPort = hostPort ?: defaultPort
+            return srcHost == hostName && srcPort == expectedPort
+        }
+
+        private fun parseHostHeader(rawHost: String): Pair<String, Int?>? {
+            if (rawHost.startsWith("[")) {
+                val closeIdx = rawHost.indexOf(']')
+                if (closeIdx <= 1) return null
+                val hostPart = rawHost.substring(0, closeIdx + 1)
+                val rest = rawHost.substring(closeIdx + 1)
+                if (rest.isEmpty()) return hostPart to null
+                if (!rest.startsWith(":")) return null
+                val port = rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                return hostPart to port
+            }
+            val firstColon = rawHost.indexOf(':')
+            if (firstColon < 0) return rawHost to null
+            if (rawHost.indexOf(':', firstColon + 1) >= 0) return null
+            val hostPart = rawHost.substring(0, firstColon).takeIf { it.isNotEmpty() } ?: return null
+            val port = rawHost.substring(firstColon + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            return hostPart to port
+        }
     }
 
     private class ChunkedNotSupportedException : IllegalArgumentException("不支持 Transfer-Encoding: chunked，请提供 Content-Length")
@@ -188,9 +222,18 @@ internal class DebugApiSyncthingHandlers(
     fun handleExport(body: String): ApiResult {
         val json = if (body.isBlank()) JSONObject() else parseJsonBody(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
         val outputPath = json.optString("outputPath").trim().ifEmpty { SyncthingPaths.defaultExportPath() }
+        if (outputPath.startsWith("file://", ignoreCase = true)) {
+            return ApiResult.error(Status.BAD_REQUEST, "不允许使用 file:// 绝对路径，请使用 sdcard://、data:// 或 cache://")
+        }
+        val resolvedOutput =
+            try {
+                StoragePathResolver.resolveFile(context, outputPath, allowRawPath = false)
+            } catch (e: Exception) {
+                return ApiResult.error(Status.BAD_REQUEST, "非法导出路径: ${e.message}")
+            }
         val password = json.optString("password").takeIf { it.isNotEmpty() }
         val includeIndexDb = json.optBoolean("includeIndexDb", true)
-        return SyncthingBackupManager.exportBackup(context, outputPath, password, includeIndexDb).fold(
+        return SyncthingBackupManager.exportBackup(context, resolvedOutput.absolutePath, password, includeIndexDb).fold(
             onSuccess = { ApiResult.ok(it.toJsonObject()) },
             onFailure = { e -> ApiResult.error(Status.BAD_REQUEST, e.message ?: "导出失败") },
         )
@@ -200,10 +243,19 @@ internal class DebugApiSyncthingHandlers(
     fun handleImport(body: String): ApiResult {
         val json = if (body.isBlank()) JSONObject() else parseJsonBody(body) ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是合法 JSON")
         val sourcePath = json.optString("sourcePath").trim().ifEmpty { SyncthingPaths.defaultImportPath() }
+        if (sourcePath.startsWith("file://", ignoreCase = true)) {
+            return ApiResult.error(Status.BAD_REQUEST, "不允许使用 file:// 绝对路径，请使用 sdcard://、data:// 或 cache://")
+        }
+        val resolvedSource =
+            try {
+                StoragePathResolver.resolveFile(context, sourcePath, allowRawPath = false)
+            } catch (e: Exception) {
+                return ApiResult.error(Status.BAD_REQUEST, "非法导入路径: ${e.message}")
+            }
         val password = json.optString("password").takeIf { it.isNotEmpty() }
         val guiPort = json.optInt("guiPort", SyncthingPluginManager.activeGuiPort()).takeIf { it in 1024..65535 }
             ?: SyncthingPluginManager.activeGuiPort()
-        return SyncthingBackupManager.importBackup(context, sourcePath, password, guiPort).fold(
+        return SyncthingBackupManager.importBackup(context, resolvedSource.absolutePath, password, guiPort).fold(
             onSuccess = { ApiResult.ok(it.toJsonObject()) },
             onFailure = { e -> ApiResult.error(Status.BAD_REQUEST, e.message ?: "导入失败") },
         )
@@ -344,24 +396,6 @@ internal class DebugApiSyncthingHandlers(
                 "Syncthing Web GUI 不可达 (127.0.0.1:$guiPort): ${e.message}",
             )
         }
-    }
-
-    private fun isSameOriginRequest(headers: Map<String, String>): Boolean {
-        val host = headers["host"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
-        val origin = headers["origin"]?.trim()?.takeIf { it.isNotEmpty() }
-        val referer = headers["referer"]?.trim()?.takeIf { it.isNotEmpty() }
-        val source = origin ?: referer ?: return false
-        val parsed = runCatching { URI(source) }.getOrNull() ?: return false
-        val srcHost = parsed.host?.lowercase() ?: return false
-        val srcAuthority = if (parsed.port > 0) "$srcHost:${parsed.port}" else srcHost
-        val expectedAuthority =
-            if (host.contains(":")) {
-                host
-            } else {
-                val defaultPort = if (parsed.scheme.equals("https", ignoreCase = true)) 443 else 80
-                if (parsed.port == defaultPort) "$host:$defaultPort" else host
-            }
-        return srcAuthority == expectedAuthority || (parsed.port == -1 && srcHost == host)
     }
 
     private fun readBoundedBody(session: IHTTPSession): ByteArray {

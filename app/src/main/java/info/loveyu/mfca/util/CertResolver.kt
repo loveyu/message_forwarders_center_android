@@ -1,18 +1,21 @@
 package info.loveyu.mfca.util
 
 import android.content.Context
-import android.util.Base64
 import info.loveyu.mfca.config.models.TlsConfig
 import info.loveyu.mfca.util.http.HttpDownloader
 import java.io.File
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PrivateKey
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
+import javax.net.ssl.KeyManager
+import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -24,10 +27,10 @@ import javax.net.ssl.X509TrustManager
  * - file:///path/to/cert.pem     - 文件系统绝对路径
  * - sdcard://path/to/cert.pem    - 外部存储卡路径
  * - data://path/to/cert.pem      - 应用私有数据目录
- * - https://example.com/cert.pem - 网络下载（缓存到应用外部目录）
- * - http://example.com/cert.pem  - 网络下载（缓存到应用外部目录）
+ * - https://example.com/cert.pem - 网络下载（缓存到应用内部私有目录 `filesDir/certs`）
+ * - http://example.com/cert.pem  - 网络下载（仅允许公开证书，禁止下载私钥）
  *
- * 网络证书下载后存储在应用外部扩展目录，以 hash 值命名，仅下载一次
+ * 网络证书下载后存储在应用内部私有目录，以 hash 值命名，仅下载一次
  */
 object CertResolver {
 
@@ -44,9 +47,10 @@ object CertResolver {
      * 解析证书路径
      * @param certPath 证书路径，支持 file://, sdcard://, data://, https://, http://
      * @param context Android Context
+     * @param allowHttp 是否允许明文 http:// 下载（私钥场景为 false）
      * @return 本地文件路径
      */
-    fun resolveCertPath(certPath: String?, context: Context): String? {
+    fun resolveCertPath(certPath: String?, context: Context, allowHttp: Boolean = true): String? {
         if (certPath == null) return null
 
         return when {
@@ -66,8 +70,14 @@ object CertResolver {
                 val file = StoragePathResolver.resolveFile(context, certPath)
                 if (file.exists() && file.canRead()) file.absolutePath else null
             }
-            certPath.startsWith("https://") || certPath.startsWith("http://") -> {
-                // 网络下载（带缓存）
+            certPath.startsWith("https://", ignoreCase = true) -> {
+                downloadAndCacheCert(certPath, context)
+            }
+            certPath.startsWith("http://", ignoreCase = true) -> {
+                if (!allowHttp) {
+                    LogManager.logWarn(TAG, "安全限制：禁止通过明文 http:// 下载私钥，请使用 https:// 或本地路径")
+                    return null
+                }
                 downloadAndCacheCert(certPath, context)
             }
             else -> {
@@ -86,9 +96,9 @@ object CertResolver {
     fun resolveTlsConfig(tls: TlsConfig?, context: Context): TlsConfig? {
         if (tls == null) return null
 
-        val resolvedCa = resolveCertPath(tls.ca, context)
-        val resolvedCert = resolveCertPath(tls.cert, context)
-        val resolvedKey = resolveCertPath(tls.key, context)
+        val resolvedCa = resolveCertPath(tls.ca, context, allowHttp = true)
+        val resolvedCert = resolveCertPath(tls.cert, context, allowHttp = true)
+        val resolvedKey = resolveCertPath(tls.key, context, allowHttp = false)
 
         if (resolvedCa == null && resolvedCert == null && resolvedKey == null) {
             return null
@@ -175,11 +185,10 @@ object CertResolver {
     }
 
     /**
-     * 获取证书存储目录
+     * 获取内部私有证书存储目录（`filesDir/certs`），避免私钥落入外部共享存储。
      */
     private fun getCertDir(context: Context): File? {
-        val externalDir = context.getExternalFilesDir(null) ?: return null
-        val certDir = File(externalDir, CERT_DIR)
+        val certDir = File(context.filesDir, CERT_DIR)
         if (!certDir.exists()) {
             certDir.mkdirs()
         }
@@ -242,20 +251,71 @@ object CertResolver {
             resolvedTls?.ca?.let { caPath ->
                 val caFile = File(caPath)
                 if (caFile.exists()) {
-                    val caCert = caFile.inputStream().use { certFactory.generateCertificate(it) as X509Certificate }
-                    keyStore.setCertificateEntry("ca", caCert)
-                    caLoaded = true
-                    LogManager.logDebug(tag, "Loaded CA cert from: $caPath")
+                    val caCerts = caFile.inputStream().use { certFactory.generateCertificates(it) }
+                    var idx = 0
+                    caCerts.forEach { cert ->
+                        if (cert is X509Certificate) {
+                            keyStore.setCertificateEntry("ca_$idx", cert)
+                            idx++
+                        }
+                    }
+                    if (idx > 0) {
+                        caLoaded = true
+                        LogManager.logDebug(tag, "Loaded $idx CA cert(s) from: $caPath")
+                    }
                 } else {
                     LogManager.logWarn(tag, "CA cert file not found: $caPath")
                 }
             }
 
-            if (!caLoaded) {
+            // Load client certificate and key for mTLS
+            var keyManagers: Array<KeyManager>? = null
+            if (resolvedTls?.cert != null && resolvedTls.key != null) {
+                try {
+                    val certFile = File(resolvedTls.cert!!)
+                    val keyFile = File(resolvedTls.key!!)
+                    if (certFile.exists() && keyFile.exists()) {
+                        val certChain =
+                            certFile.inputStream().use { certFactory.generateCertificates(it) }
+                                .filterIsInstance<X509Certificate>()
+                                .toTypedArray()
+                        val leafCert = certChain.firstOrNull()
+                        if (leafCert == null) {
+                            LogManager.logWarn(tag, "No X.509 certificate found in: ${resolvedTls.cert}")
+                        } else {
+                            val privateKey = loadPrivateKeyFromPem(keyFile.readText(), leafCert.publicKey.algorithm)
+                            if (privateKey != null) {
+                                val clientKeyStore = KeyStore.getInstance(KeyStore.getDefaultType())
+                                clientKeyStore.load(null, null)
+                                clientKeyStore.setKeyEntry("client", privateKey, charArrayOf(), certChain)
+                                val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+                                kmf.init(clientKeyStore, charArrayOf())
+                                keyManagers = kmf.keyManagers
+                                LogManager.logDebug(tag, "Loaded client cert for mTLS from: ${resolvedTls.cert}")
+                            } else {
+                                LogManager.logWarn(tag, "Private key format not supported (requires PKCS#8 or PKCS#1 RSA PEM)")
+                            }
+                        }
+                    } else {
+                        if (!certFile.exists()) LogManager.logWarn(tag, "Client cert file not found: ${resolvedTls.cert}")
+                        if (!keyFile.exists()) LogManager.logWarn(tag, "Client key file not found: ${resolvedTls.key}")
+                    }
+                } catch (e: Exception) {
+                    LogManager.logError(tag, "Failed to load client cert/key for mTLS: ${e.message}")
+                }
+            }
+
+            if (!caLoaded && keyManagers == null) {
                 return null
             }
 
-            trustManagerFactory.init(keyStore)
+            if (caLoaded) {
+                trustManagerFactory.init(keyStore)
+            } else {
+                // 纯 mTLS（仅配置客户端证书与私钥、未配置自定义 CA）时回退系统默认信任库
+                val systemStore = runCatching { KeyStore.getInstance("AndroidCAStore").apply { load(null, null) } }.getOrNull()
+                trustManagerFactory.init(systemStore)
+            }
 
             val wrappedTms = trustManagerFactory.trustManagers.map { tm ->
                 if (tm is X509TrustManager) {
@@ -277,39 +337,6 @@ object CertResolver {
             val x509Tm = wrappedTms.firstOrNull { it is X509TrustManager } as? X509TrustManager
                 ?: return null
 
-            // Load client certificate and key for mTLS
-            var keyManagers: Array<javax.net.ssl.KeyManager>? = null
-            if (resolvedTls?.cert != null && resolvedTls.key != null) {
-                try {
-                    val certFile = File(resolvedTls.cert!!)
-                    val keyFile = File(resolvedTls.key!!)
-                    if (certFile.exists() && keyFile.exists()) {
-                        val clientCert = certFile.inputStream().use { certFactory.generateCertificate(it) as X509Certificate }
-                        val keyBytes = extractPemBody(keyFile.readText(), "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----")
-                            ?: extractPemBody(keyFile.readText(), "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----")
-                        if (keyBytes != null) {
-                            val keySpec = PKCS8EncodedKeySpec(keyBytes)
-                            val keyFactory = KeyFactory.getInstance(clientCert.publicKey.algorithm)
-                            val privateKey = keyFactory.generatePrivate(keySpec)
-                            val clientKeyStore = KeyStore.getInstance(KeyStore.getDefaultType())
-                            clientKeyStore.load(null, null)
-                            clientKeyStore.setKeyEntry("client", privateKey, charArrayOf(), arrayOf(clientCert))
-                            val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
-                            kmf.init(clientKeyStore, charArrayOf())
-                            keyManagers = kmf.keyManagers
-                            LogManager.logDebug(tag, "Loaded client cert for mTLS from: ${resolvedTls.cert}")
-                        } else {
-                            LogManager.logWarn(tag, "Private key format not supported (requires PKCS#8 or PKCS#1 RSA PEM)")
-                        }
-                    } else {
-                        if (!certFile.exists()) LogManager.logWarn(tag, "Client cert file not found: ${resolvedTls.cert}")
-                        if (!keyFile.exists()) LogManager.logWarn(tag, "Client key file not found: ${resolvedTls.key}")
-                    }
-                } catch (e: Exception) {
-                    LogManager.logError(tag, "Failed to load client cert/key for mTLS: ${e.message}")
-                }
-            }
-
             val sslContext = SSLContext.getInstance("TLSv1.2")
             sslContext.init(keyManagers, wrappedTms, null)
 
@@ -320,16 +347,68 @@ object CertResolver {
         }
     }
 
+    /** 解析 PKCS#8 或 PKCS#1 RSA PEM 私钥（PKCS#1 自动包装 PKCS#8 ASN.1 头）。 */
+    internal fun loadPrivateKeyFromPem(pemContent: String, keyAlgorithm: String): PrivateKey? {
+        extractPemBody(pemContent, "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----")?.let { pkcs8 ->
+            return KeyFactory.getInstance(keyAlgorithm).generatePrivate(PKCS8EncodedKeySpec(pkcs8))
+        }
+        extractPemBody(pemContent, "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----")?.let { pkcs1 ->
+            val pkcs8 = wrapPkcs1RsaToPkcs8(pkcs1)
+            return KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(pkcs8))
+        }
+        return null
+    }
+
+    private fun wrapPkcs1RsaToPkcs8(pkcs1: ByteArray): ByteArray {
+        val rsaAlgId =
+            byteArrayOf(
+                0x30, 0x0D,
+                0x06, 0x09, 0x2A, 0x86.toByte(), 0x48, 0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x01,
+                0x05, 0x00,
+            )
+        val version = byteArrayOf(0x02, 0x01, 0x00)
+        val octetHeader = encodeDerLength(0x04, pkcs1.size)
+        val innerSize = version.size + rsaAlgId.size + octetHeader.size + pkcs1.size
+        val seqHeader = encodeDerLength(0x30, innerSize)
+        return ByteArray(seqHeader.size + innerSize).apply {
+            var pos = 0
+            seqHeader.copyInto(this, pos)
+            pos += seqHeader.size
+            version.copyInto(this, pos)
+            pos += version.size
+            rsaAlgId.copyInto(this, pos)
+            pos += rsaAlgId.size
+            octetHeader.copyInto(this, pos)
+            pos += octetHeader.size
+            pkcs1.copyInto(this, pos)
+        }
+    }
+
+    private fun encodeDerLength(tag: Int, length: Int): ByteArray =
+        when {
+            length < 0x80 -> byteArrayOf(tag.toByte(), length.toByte())
+            length <= 0xFF -> byteArrayOf(tag.toByte(), 0x81.toByte(), length.toByte())
+            length <= 0xFFFF -> byteArrayOf(tag.toByte(), 0x82.toByte(), (length shr 8).toByte(), length.toByte())
+            else ->
+                byteArrayOf(
+                    tag.toByte(),
+                    0x83.toByte(),
+                    (length shr 16).toByte(),
+                    (length shr 8).toByte(),
+                    length.toByte(),
+                )
+        }
+
     /**
      * 从 PEM 文件内容提取 Base64 编码的证书/密钥数据块
      */
     private fun extractPemBody(pemContent: String, beginMarker: String, endMarker: String): ByteArray? {
         val start = pemContent.indexOf(beginMarker)
         val end = pemContent.indexOf(endMarker)
-        if (start == -1 || end == -1) return null
+        if (start == -1 || end == -1 || end <= start) return null
         val base64 = pemContent.substring(start + beginMarker.length, end)
             .replace("\\s".toRegex(), "")
-        return Base64.decode(base64, Base64.DEFAULT)
+        return Base64.getDecoder().decode(base64)
     }
 
     data class SslResult(

@@ -204,7 +204,7 @@ internal fun TerminalExtraKeysBar(
 ) {
     Surface(
         color = TerminalBarBg,
-        modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier =

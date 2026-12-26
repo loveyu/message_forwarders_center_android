@@ -158,12 +158,18 @@ class ExpressionEngineFormatTest : ExpressionEngineBaseTest() {
     @Test
     fun `formatTemplate - escaped double brace`() {
         val data = "test".toByteArray()
-        // {{ is escaped to {, then "literal}" is treated as a placeholder expression
-        // Actually {{literal}} → first {{ → {, then "literal}" → placeholder "literal}"
-        // Since there's no closing } for the literal, the behavior depends on the template parser.
-        // Let's test a simpler case: {{} -> {
-        val result = engine.evaluateFormatTemplate("{{", data, emptyMap())
-        assertEquals("{", String(result))
+        assertEquals("{", String(engine.evaluateFormatTemplate("{{", data, emptyMap())))
+        assertEquals("}", String(engine.evaluateFormatTemplate("}}", data, emptyMap())))
+        assertEquals("{literal}", String(engine.evaluateFormatTemplate("{{literal}}", data, emptyMap())))
+        assertEquals(
+            """{"k":"val"}""",
+            engine.evaluateFormatTemplateWithExtras(
+                template = """{{"k":"{args[0]}"}}""",
+                data = data,
+                headers = emptyMap(),
+                callArgs = listOf("val"),
+            ),
+        )
     }
 
     @Test
@@ -727,7 +733,8 @@ class ExpressionEngineFormatTest : ExpressionEngineBaseTest() {
         val template = """{{"payload":{jsonEncode(base64Encode(data))}}}"""
         val result = engine.evaluateFormatTemplate(template, data, emptyMap())
         val s = String(result)
-        // Should produce valid JSON: {"payload":"aGVsbG8gd29ybGQ="}
+        // Should produce exact valid JSON: {"payload":"aGVsbG8gd29ybGQ="}
+        assertEquals("""{"payload":"aGVsbG8gd29ybGQ="}""", s)
         val parsed = JSONObject(s)
         assertEquals("aGVsbG8gd29ybGQ=", parsed.getString("payload"))
     }
@@ -738,7 +745,8 @@ class ExpressionEngineFormatTest : ExpressionEngineBaseTest() {
         val template = """{{"message":{jsonEncode(data)}}}"""
         val result = engine.evaluateFormatTemplate(template, data, emptyMap())
         val s = String(result)
-        // Should produce valid JSON with escaped quotes
+        // Should produce exact valid JSON with escaped quotes and single closing brace
+        assertEquals("""{"message":"he said \"hello\""}""", s)
         val parsed = JSONObject(s)
         assertEquals("""he said "hello"""", parsed.getString("message"))
     }

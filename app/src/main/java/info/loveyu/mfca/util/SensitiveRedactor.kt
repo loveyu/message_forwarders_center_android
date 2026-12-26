@@ -11,27 +11,38 @@ object SensitiveRedactor {
     private const val REDACTED = "***"
 
     private val URL_USERINFO_REGEX =
-        Regex("""((?:https?|wss?|mqtts?|tcp|ssl|udp2raw|socks[45][ah]?)://)([^/\s]+)@""", RegexOption.IGNORE_CASE)
+        Regex("""((?:https?|wss?|mqtts?|tcp|ssl|udp2raw|socks[45][ah]?)://)([^/?#\s'",}\]>]+)@""", RegexOption.IGNORE_CASE)
 
     private val QUERY_SECRET_REGEX =
         Regex(
-            """([?&])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret|bearer[_-]?token|query[_-]?token[_-]?value|cookie[_-]?token[_-]?value)=([^&\s#'",}\])]+)""",
+            """([?&#])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret|bearer[_-]?token|query[_-]?token[_-]?value|cookie[_-]?token[_-]?value)=([^&\s#'",}\])]+)""",
             RegexOption.IGNORE_CASE,
         )
 
     private val CLI_SECRET_FLAG_REGEX =
-        Regex("""(^|\s)(-k|--key|-p|--password)(\s+|=)(\S+)""")
+        Regex("""(^|\s)(?:(-k|--key|-p|--password)(\s+|=)(\S+)|(-k)(\S+))""")
+
+    private const val YAML_SECRET_KEY_PATTERN =
+        "secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key|" +
+            "pre-shared-key|pre_shared_key|obfs-password|obfs_password|auth-str|auth_str|" +
+            "client-secret|client_secret|access-token|access_token|bearer-token|bearer_token|" +
+            "passphrase|authorization|cookie"
+
+    private val PEM_PRIVATE_KEY_REGEX =
+        Regex("""-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----""")
 
     private val YAML_SECRET_LINE_REGEX =
         Regex(
-            """^(\s*(?:-\s*)?(?:secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key)\s*:\s*)(.+)$""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+            """^(\s*)(-\s+)?(["']?(?:$YAML_SECRET_KEY_PATTERN)["']?\s*:\s*)(.*)$""",
+            RegexOption.IGNORE_CASE,
         )
 
-    // 匹配 Clash/mihomo 订阅高频使用的 YAML Flow-Style 单行节点密钥（如 `- { name: ..., password: "xxx", uuid: yyy }`）
+    private val YAML_BLOCK_SCALAR_VALUE_REGEX = Regex("""^[|>][+-]?\d*[+-]?$""")
+
+    // 匹配 Clash/mihomo 订阅高频使用的 YAML Flow-Style 单行节点密钥（支持转义引号与引号键名）
     private val YAML_FLOW_SECRET_REGEX =
         Regex(
-            """([{,]\s*(?:["']?)(?:secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key)(?:["']?)\s*:\s*)(?:"[^"]*"|'[^']*'|[^,}\r\n]+)""",
+            """([{,]\s*["']?(?:$YAML_SECRET_KEY_PATTERN)["']?\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,}\r\n]+)""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -139,19 +150,57 @@ object SensitiveRedactor {
         if (text.isBlank()) return text
         var result = redactUrl(text)
         result = CLI_SECRET_FLAG_REGEX.replace(result) { match ->
-            "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[3]}$REDACTED"
+            if (match.groupValues[5].isNotEmpty()) {
+                "${match.groupValues[1]}${match.groupValues[5]}$REDACTED"
+            } else {
+                "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[3]}$REDACTED"
+            }
         }
         return result
     }
 
-    /** 对诊断导出的 YAML 文本执行密钥行、Flow-Style 单行节点密钥与 URL 凭据脱敏。 */
+    /** 对诊断导出的 YAML 文本执行 PEM 私钥区块、多行块标量、密钥行、Flow-Style 单行节点密钥与 URL 凭据脱敏。 */
     fun redactYamlSecrets(yaml: String): String {
         if (yaml.isBlank()) return yaml
-        val urlRedacted = redactUrl(yaml)
-        val lineRedacted =
-            YAML_SECRET_LINE_REGEX.replace(urlRedacted) { match ->
-                "${match.groupValues[1]}\"$REDACTED\""
+        val pemRedacted = PEM_PRIVATE_KEY_REGEX.replace(yaml, REDACTED)
+        val urlRedacted = redactUrl(pemRedacted)
+        val lines = urlRedacted.split('\n')
+        val out = ArrayList<String>(lines.size)
+        var skipBlockIndent: Int? = null
+        for (rawLine in lines) {
+            val hasCr = rawLine.endsWith('\r')
+            val line = if (hasCr) rawLine.dropLast(1) else rawLine
+            val cr = if (hasCr) "\r" else ""
+            if (skipBlockIndent != null) {
+                if (line.isBlank()) {
+                    continue
+                }
+                val indent = line.indexOfFirst { it != ' ' && it != '\t' }.let { if (it < 0) line.length else it }
+                if (indent > skipBlockIndent) {
+                    continue
+                }
+                skipBlockIndent = null
             }
+            val match = YAML_SECRET_LINE_REGEX.matchEntire(line)
+            if (match != null) {
+                val leading = match.groupValues[1]
+                val listPrefix = match.groupValues[2]
+                val keyColon = match.groupValues[3]
+                val rawVal = match.groupValues[4]
+                val valNoComment = rawVal.substringBefore(" #").trim()
+                if (YAML_BLOCK_SCALAR_VALUE_REGEX.matches(valNoComment)) {
+                    skipBlockIndent = leading.length + listPrefix.length
+                    out.add("""$leading$listPrefix$keyColon"$REDACTED"$cr""")
+                    continue
+                }
+                if (rawVal.isNotBlank()) {
+                    out.add("""$leading$listPrefix$keyColon"$REDACTED"$cr""")
+                    continue
+                }
+            }
+            out.add(rawLine)
+        }
+        val lineRedacted = out.joinToString("\n")
         return YAML_FLOW_SECRET_REGEX.replace(lineRedacted) { match ->
             "${match.groupValues[1]}\"$REDACTED\""
         }

@@ -1,8 +1,10 @@
 package info.loveyu.mfca.link
 
 import android.content.Context
+import androidx.annotation.WorkerThread
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
+import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.CertResolver
 import info.loveyu.mfca.util.LogManager
 import okhttp3.Handshake
@@ -18,6 +20,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -49,8 +52,8 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var connected = false
     @Volatile private var connecting = false
-    private var messageListener: ((ByteArray) -> Unit)? = null
-    private var errorListener: ((Exception) -> Unit)? = null
+    private val messageListeners = ConcurrentHashMap<String, (ByteArray) -> Unit>()
+    @Volatile private var errorListener: ((Exception) -> Unit)? = null
     override var maxFailureCallback: (() -> Unit)? = null
     override var recoveredCallback: (() -> Unit)? = null
     private var lastHandshake: Handshake? = null
@@ -63,14 +66,15 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     private var maxReconnectDelay = 60L
 
     // Reconnection state (MQTT-consistent model)
-    private var consecutiveFailures = 0
-    private var hadMaxFailure = false
-    private var lastConnectAttempt = 0L
+    @Volatile private var consecutiveFailures = 0
+    @Volatile private var hadMaxFailure = false
+    @Volatile internal var lastConnectAttempt = 0L
     @Volatile private var peerCertificates: List<X509Certificate>? = null
 
     companion object {
         private const val MAX_CONSECUTIVE_FAILURES = 5
         private const val DEFAULT_RETRY_INTERVAL_MS = 10_000L // 10 seconds
+        private const val DEFAULT_LISTENER_KEY = "__default__"
 
         // 共享 OkHttpClient，复用连接池和线程池
         private val sharedClient by lazy {
@@ -97,25 +101,25 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         if (connected) return true
         if (connecting) return false
 
-        // Backoff: too many consecutive failures
-        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            LogManager.logWarn("WS", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
-            return false
-        }
-
-        // Backoff: exponential backoff based on consecutive failures
-        val now = System.currentTimeMillis()
-        val currentInterval = minOf(
-            retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
-            maxReconnectDelay * 1000
-        )
-        if (now - lastConnectAttempt < currentInterval) {
-            return false
-        }
-        lastConnectAttempt = now
-
         synchronized(connectionLock) {
             if (connected || connecting) return connected
+
+            // Backoff: too many consecutive failures
+            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                LogManager.logWarn("WS", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
+                return false
+            }
+
+            // Backoff: exponential backoff based on consecutive failures
+            val now = System.currentTimeMillis()
+            val currentInterval = minOf(
+                retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
+                maxReconnectDelay * 1000
+            )
+            if (now - lastConnectAttempt < currentInterval) {
+                return false
+            }
+            lastConnectAttempt = now
 
             // Cleanup previous WebSocket
             try {
@@ -197,13 +201,13 @@ class WebSocketLink(override val config: LinkConfig) : Link {
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (this@WebSocketLink.webSocket !== webSocket) return
-                        messageListener?.invoke(text.toByteArray())
+                        dispatchMessage(text.toByteArray())
                         LogManager.logDebug("WS", "Message received for $id: ${text.take(100)}")
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         if (this@WebSocketLink.webSocket !== webSocket) return
-                        messageListener?.invoke(bytes.toByteArray())
+                        dispatchMessage(bytes.toByteArray())
                         LogManager.logDebug("WS", "Message received for $id: ${bytes.size} bytes")
                     }
 
@@ -219,6 +223,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                             connecting = false
                         }
                         LinkManager.notifyLinkStateChanged(id, connected = false)
+                        ForwardService.triggerTick()
                         LogManager.logDebug("WS", "Closed for $id: $code $reason")
                     }
 
@@ -237,6 +242,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                             maxFailureCallback?.invoke()
                         }
                         LinkManager.notifyLinkStateChanged(id, connected = false)
+                        ForwardService.triggerTick()
                         errorListener?.invoke(t as? Exception ?: Exception(t.message))
                     }
                 })
@@ -317,7 +323,10 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     override fun shouldAutoReconnect(): Boolean = autoReconnect
 
     override fun resetFailureCount() {
-        consecutiveFailures = 0
+        synchronized(connectionLock) {
+            consecutiveFailures = 0
+            lastConnectAttempt = 0L
+        }
     }
 
     override fun send(data: ByteArray): Boolean {
@@ -347,13 +356,32 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     }
 
     override fun setOnMessageListener(listener: (ByteArray) -> Unit) {
-        messageListener = listener
+        messageListeners[DEFAULT_LISTENER_KEY] = listener
+    }
+
+    override fun addOnMessageListener(key: String, listener: (ByteArray) -> Unit) {
+        messageListeners[key] = listener
+    }
+
+    override fun removeOnMessageListener(key: String) {
+        messageListeners.remove(key)
+    }
+
+    private fun dispatchMessage(data: ByteArray) {
+        messageListeners.forEach { (key, listener) ->
+            try {
+                listener(data.copyOf())
+            } catch (e: Exception) {
+                LogManager.logWarn("WS", "Message listener [$key] failed for $id: ${e.message}")
+            }
+        }
     }
 
     override fun setOnErrorListener(listener: (Exception) -> Unit) {
         errorListener = listener
     }
 
+    @WorkerThread
     override fun getConnectionDetails(): Map<String, String> {
         val details = mutableMapOf<String, String>()
         val urlStr = config.dsn ?: return details

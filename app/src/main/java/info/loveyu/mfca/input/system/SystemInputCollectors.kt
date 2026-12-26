@@ -32,9 +32,13 @@ import info.loveyu.mfca.config.models.SystemWifiScanConfig
 import info.loveyu.mfca.util.LogManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -57,6 +61,11 @@ internal class SystemNetworkTowerCollector(
     private var cellCallback: TelephonyCallback? = null
     private var scheduler: ScheduledExecutorService? = null
     private var scanFuture: ScheduledFuture<*>? = null
+    private var eventExecutor: ExecutorService? = null
+    private val wifiNetworks = ConcurrentHashMap.newKeySet<Network>()
+
+    @Volatile
+    private var running: Boolean = false
 
     @Volatile
     private var currentBtName: String? = null
@@ -70,17 +79,30 @@ internal class SystemNetworkTowerCollector(
     private var lastTowerEmitAtMs: Long = 0L
 
     fun start() {
+        running = true
+        wifiNetworks.clear()
+        eventExecutor =
+            ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                LinkedBlockingQueue(64),
+                { r -> Thread(r, "sys-network-collector").apply { isDaemon = true } },
+                ThreadPoolExecutor.DiscardOldestPolicy(),
+            )
         if (networkConfig.wifi) registerWifiCallback()
         if (networkConfig.wifi || networkConfig.bluetooth) registerBroadcastReceiver()
         if (cellTowerConfig.enabled) registerCellInfoListener()
         if (wifiScanConfig.enabled) startWifiScanTimer()
 
         if (networkConfig.wifi || networkConfig.bluetooth) {
-            emitNetworkEvent(change = "init", status = 0)
+            postEventTask { emitNetworkEvent(change = "init", status = 0) }
         }
     }
 
     fun stop() {
+        running = false
         scanFuture?.cancel(true)
         scanFuture = null
         scheduler?.shutdownNow()
@@ -94,6 +116,7 @@ internal class SystemNetworkTowerCollector(
         }
         networkCallback = null
         connectivityManager = null
+        wifiNetworks.clear()
 
         stateReceiver?.let {
             try {
@@ -111,6 +134,22 @@ internal class SystemNetworkTowerCollector(
         }
         cellCallback = null
         telephonyManager = null
+
+        eventExecutor?.shutdownNow()
+        eventExecutor = null
+    }
+
+    private fun postEventTask(task: () -> Unit) {
+        val exec = eventExecutor ?: return
+        if (!running || exec.isShutdown) return
+        try {
+            exec.execute {
+                if (!running) return@execute
+                runCatching { task() }
+                    .onFailure { e -> LogManager.logWarn("SYS_INPUT", "Network collector task failed: ${e.message}") }
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // ── WiFi & Bluetooth ──
@@ -122,12 +161,15 @@ internal class SystemNetworkTowerCollector(
                 override fun onAvailable(network: Network) {
                     val caps = cm.getNetworkCapabilities(network)
                     if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-                        emitNetworkEvent(change = "wifi-connect", status = 1)
+                        wifiNetworks.add(network)
+                        postEventTask { emitNetworkEvent(change = "wifi-connect", status = 1) }
                     }
                 }
 
                 override fun onLost(network: Network) {
-                    emitNetworkEvent(change = "wifi-connect", status = 0)
+                    if (wifiNetworks.remove(network)) {
+                        postEventTask { emitNetworkEvent(change = "wifi-connect", status = 0) }
+                    }
                 }
             }
         try {
@@ -157,20 +199,20 @@ internal class SystemNetworkTowerCollector(
                         WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                             val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
                             if (state == WifiManager.WIFI_STATE_ENABLED) {
-                                emitNetworkEvent("wifi-enable", 1)
+                                postEventTask { emitNetworkEvent("wifi-enable", 1) }
                             } else if (state == WifiManager.WIFI_STATE_DISABLED) {
-                                emitNetworkEvent("wifi-enable", 0)
+                                postEventTask { emitNetworkEvent("wifi-enable", 0) }
                             }
                         }
                         BluetoothAdapter.ACTION_STATE_CHANGED -> {
                             val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                             if (state == BluetoothAdapter.STATE_ON) {
-                                emitNetworkEvent("bt-enable", 1)
+                                postEventTask { emitNetworkEvent("bt-enable", 1) }
                             } else if (state == BluetoothAdapter.STATE_OFF) {
                                 currentBtConnected = false
                                 currentBtName = null
                                 currentBtAddress = null
-                                emitNetworkEvent("bt-enable", 0)
+                                postEventTask { emitNetworkEvent("bt-enable", 0) }
                             }
                         }
                         BluetoothDevice.ACTION_ACL_CONNECTED -> {
@@ -183,13 +225,13 @@ internal class SystemNetworkTowerCollector(
                                 } else {
                                     null
                                 }
-                            emitNetworkEvent("bt-connect", 1)
+                            postEventTask { emitNetworkEvent("bt-connect", 1) }
                         }
                         BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                             currentBtConnected = false
                             currentBtAddress = null
                             currentBtName = null
-                            emitNetworkEvent("bt-connect", 0)
+                            postEventTask { emitNetworkEvent("bt-connect", 0) }
                         }
                     }
                 }
@@ -292,14 +334,16 @@ internal class SystemNetworkTowerCollector(
             return
         }
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        val cbExecutor = eventExecutor ?: return
         val cb =
             object : TelephonyCallback(), TelephonyCallback.CellInfoListener {
                 override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>) {
+                    if (!running) return
                     handleCellInfoUpdate(cellInfo)
                 }
             }
         try {
-            tm.registerTelephonyCallback(context.mainExecutor, cb)
+            tm.registerTelephonyCallback(cbExecutor, cb)
             telephonyManager = tm
             cellCallback = cb
         } catch (e: Exception) {

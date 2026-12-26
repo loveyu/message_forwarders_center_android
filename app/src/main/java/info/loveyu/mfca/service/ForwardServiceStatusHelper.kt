@@ -1,23 +1,21 @@
 package info.loveyu.mfca.service
 
-import info.loveyu.mfca.config.AppStatusConfig
 import info.loveyu.mfca.util.AppStatusManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.SensitiveRedactor
 
 internal fun ForwardService.saveStatus() {
     try {
-        val status = AppStatusConfig(
-            configUrl = ForwardService.currentConfigUrl,
-            isRunning = ForwardService.isRunning,
-            isReceivingEnabled = ForwardService.isReceivingEnabled,
-            isForwardingEnabled = ForwardService.isForwardingEnabled,
-            isWakeLockEnabled = ForwardService.isWakeLockEnabled,
-            isWifiLockEnabled = ForwardService.isWifiLockEnabled,
-            autoStart = preferences.autoStart,
-            appAutoStartOnBoot = preferences.autoStart,
-        )
-        AppStatusManager.saveStatus(this, status)
+        AppStatusManager.updateStatus(this) { current ->
+            current.copy(
+                configUrl = ForwardService.currentConfigUrl,
+                isRunning = ForwardService.isRunning,
+                isReceivingEnabled = ForwardService.isReceivingEnabled,
+                isForwardingEnabled = ForwardService.isForwardingEnabled,
+                isWakeLockEnabled = ForwardService.isWakeLockEnabled,
+                isWifiLockEnabled = ForwardService.isWifiLockEnabled,
+            )
+        }
     } catch (e: Exception) {
         LogManager.logWarn("APP_STATUS", "Failed to save status: ${e.message}")
     }

@@ -9,6 +9,7 @@ import info.loveyu.mfca.util.LogManager
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
+import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 
 class Udp2RawInput(
@@ -231,7 +232,7 @@ class Udp2RawInput(
             val uri = URI(dsn)
             require(uri.scheme == "udp2raw") { "DSN scheme must be 'udp2raw', got '${uri.scheme}'" }
 
-            val key = uri.rawUserInfo
+            val key = uri.rawUserInfo?.let { decodeDsnComponent(it) }
             val remoteHost = uri.host ?: error("missing remote host in DSN")
             val remotePort = if (uri.port > 0) uri.port else error("missing remote port in DSN")
 
@@ -313,9 +314,13 @@ class Udp2RawInput(
         if (rawQuery.isNullOrBlank()) return emptyMap()
         return rawQuery.split('&').mapNotNull { kv ->
             val eq = kv.indexOf('=')
-            if (eq < 0) null else kv.substring(0, eq) to kv.substring(eq + 1)
+            if (eq < 0) null
+            else decodeDsnComponent(kv.substring(0, eq)) to decodeDsnComponent(kv.substring(eq + 1))
         }.toMap()
     }
+
+    private fun decodeDsnComponent(raw: String): String =
+        URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
 
     private fun File.readTailOrEmpty(maxChars: Int = 1200): String {
         if (!exists()) return ""

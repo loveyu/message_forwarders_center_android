@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Button, Card, Empty, Space, Table, Tag, Typography, message } from "antd"
+import { App as AntdApp, Button, Card, Empty, Space, Table, Tag, Typography } from "antd"
 import { ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mProvidersData, M2mProxyInfo } from "@/core/api/m2mRuntimeTypes"
@@ -13,6 +13,7 @@ interface M2mProvidersTabProps {
 
 /** Provider 详情 Tab：支持展开查看节点状态、订阅流量、更新与健康检查。 */
 export function M2mProvidersTab({ data, loading, onRefresh }: M2mProvidersTabProps) {
+  const { message } = AntdApp.useApp()
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [testingNode, setTestingNode] = useState<string | null>(null)
 

@@ -1,6 +1,7 @@
 package info.loveyu.mfca.debug
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import fi.iki.elonen.NanoHTTPD
 import info.loveyu.mfca.util.LogManager
 import java.io.BufferedInputStream
@@ -15,7 +16,9 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.xml.parsers.DocumentBuilderFactory
 import org.json.JSONObject
+import org.w3c.dom.Element
 
 /**
  * 远程调试 API：应用私有数据（shared_prefs、databases、files）流式 ZIP 导出与恢复处理器。
@@ -33,6 +36,7 @@ internal class DebugApiBackupHandlers(
         private const val TAG = "DEBUG_API"
         private const val MAX_IMPORT_BYTES = 256L * 1024L * 1024L // 256 MB
         private const val MAX_EXTRACTED_BYTES = 512L * 1024L * 1024L // 512 MB
+        internal const val MAX_ZIP_ENTRIES = 10_000
         private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val MIME_JSON = "application/json; charset=utf-8"
         private const val MIME_ZIP = "application/zip"
@@ -63,6 +67,43 @@ internal class DebugApiBackupHandlers(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        /** 解析 Android SharedPreferences XML 文件（`<map>`），供恢复后同步刷新进程内内存缓存。 */
+        internal fun parseSharedPrefsXml(file: File): Map<String, Any?> {
+            val factory =
+                DocumentBuilderFactory.newInstance().apply {
+                    runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                    runCatching { isExpandEntityReferences = false }
+                }
+            val doc = FileInputStream(file).use { factory.newDocumentBuilder().parse(it) }
+            val result = linkedMapOf<String, Any?>()
+            val children = doc.documentElement?.childNodes ?: return result
+            for (i in 0 until children.length) {
+                val node = children.item(i) as? Element ?: continue
+                val key = node.getAttribute("name").takeIf { it.isNotEmpty() } ?: continue
+                when (node.tagName) {
+                    "string" -> result[key] = node.textContent ?: ""
+                    "int" -> node.getAttribute("value").toIntOrNull()?.let { result[key] = it }
+                    "long" -> node.getAttribute("value").toLongOrNull()?.let { result[key] = it }
+                    "float" -> node.getAttribute("value").toFloatOrNull()?.let { result[key] = it }
+                    "boolean" -> result[key] = node.getAttribute("value").equals("true", ignoreCase = true)
+                    "set" -> {
+                        val set = linkedSetOf<String>()
+                        val setNodes = node.childNodes
+                        for (j in 0 until setNodes.length) {
+                            val item = setNodes.item(j) as? Element ?: continue
+                            if (item.tagName == "string") {
+                                set.add(item.textContent ?: "")
+                            }
+                        }
+                        result[key] = set
+                    }
+                }
+            }
+            return result
         }
     }
 
@@ -135,6 +176,9 @@ internal class DebugApiBackupHandlers(
                 NanoHTTPD.Response.Status.INTERNAL_ERROR,
                 "导出备份失败: ${e.message}",
             )
+        } catch (t: Throwable) {
+            runCatching { tempZip.delete() }
+            throw t
         } finally {
             backupLock.unlock()
         }
@@ -202,6 +246,8 @@ internal class DebugApiBackupHandlers(
         var restoredBytes = 0L
         var hasDatabaseEntries = false
         var hasPluginEntries = false
+        var tracePaused = false
+        val restoredPrefsFiles = mutableListOf<File>()
 
         try {
             // 1. 流式写入临时 ZIP
@@ -224,11 +270,15 @@ internal class DebugApiBackupHandlers(
                 throw IOException("上传数据不完整: expected=$contentLength, received=$written")
             }
 
-            // 2. 预校验所有 ZIP 条目（防 Zip Slip，避免写一半失败）
+            // 2. 预校验所有 ZIP 条目（防 Zip Slip 与 0 字节条目炸弹，避免写一半失败）
             val validEntries = mutableListOf<String>()
+            var inspectedEntries = 0
             ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
+                    if (++inspectedEntries > MAX_ZIP_ENTRIES) {
+                        throw IllegalArgumentException("备份包条目数超过 $MAX_ZIP_ENTRIES 安全上限")
+                    }
                     if (!entry.isDirectory) {
                         resolveSafeRestoreTarget(dataDir, entry.name)
                             ?: throw IllegalArgumentException("备份包包含非法路径: ${entry.name}")
@@ -243,11 +293,13 @@ internal class DebugApiBackupHandlers(
                 throw IllegalArgumentException("备份包中没有可恢复的文件")
             }
 
-            // 3. 覆盖数据库或配置前先停止前台转发服务，避免活写 SQLite/SharedPreferences 引发损坏或反覆写
+            // 3. 覆盖数据库或配置前先停止前台转发服务，并关闭活跃 SQLiteOpenHelper 单例
             if (hasDatabaseEntries || validEntries.any { it.startsWith("shared_prefs/") }) {
                 runCatching { info.loveyu.mfca.service.ForwardService.serviceInstance?.stopAll(preserveM2mRuntime = false) }
             }
             if (hasDatabaseEntries) {
+                tracePaused = true
+                closeAppDatabasesForRestore()
                 val dbDir = File(dataDir, "databases")
                 if (dbDir.isDirectory) {
                     dbDir.listFiles()?.forEach { f ->
@@ -266,10 +318,14 @@ internal class DebugApiBackupHandlers(
             }
 
             // 4. 逐文件写同目录临时文件后原子 rename 覆盖
+            var extractedEntries = 0
             ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
                 val buffer = ByteArray(COPY_BUFFER_BYTES)
                 while (true) {
                     val entry = zis.nextEntry ?: break
+                    if (++extractedEntries > MAX_ZIP_ENTRIES) {
+                        throw IllegalArgumentException("备份包条目数超过 $MAX_ZIP_ENTRIES 安全上限")
+                    }
                     if (!entry.isDirectory) {
                         val target = resolveSafeRestoreTarget(dataDir, entry.name)!!
                         val parent = target.parentFile
@@ -292,35 +348,62 @@ internal class DebugApiBackupHandlers(
                                 }
                                 out.flush()
                             }
+                            val isSo = target.name.endsWith(".so", ignoreCase = true)
+                            if (isSo && !info.loveyu.mfca.plugin.PluginManager.isValidElfFile(staged)) {
+                                throw IllegalArgumentException("备份包中的共享库无效或架构不匹配: ${entry.name}")
+                            }
                             if (!staged.renameTo(target)) {
-                                if (target.name.endsWith(".so", ignoreCase = true)) {
+                                if (isSo) {
                                     throw IOException("无法原子替换共享库: ${target.name}")
                                 }
                                 staged.copyTo(target, overwrite = true)
                                 staged.delete()
                             }
+                            if (isSo) {
+                                runCatching { target.setWritable(false, false) }
+                            }
+                            if (entry.name.startsWith("shared_prefs/") && target.name.endsWith(".xml")) {
+                                restoredPrefsFiles.add(target)
+                            }
                             restoredCount++
-                        } catch (e: Exception) {
+                        } catch (t: Throwable) {
                             runCatching { staged.delete() }
-                            throw e
+                            throw t
                         }
                     }
                     zis.closeEntry()
                 }
             }
+
+            // 5. 同步刷新进程内 SharedPreferences 内存缓存，防止后续 prefs 写盘将旧内存反覆写回磁盘
+            restoredPrefsFiles.forEach { prefsFile ->
+                syncRestoredSharedPrefs(prefsFile)
+            }
         } catch (e: PayloadTooLargeException) {
             LogManager.logWarn(TAG, "恢复备份超出解压上限: ${e.message}")
-            return errorResponse(NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE, e.message ?: "解压超限")
+            return errorResponse(
+                NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE,
+                e.message ?: "解压超限",
+                closeConnection = true,
+            )
         } catch (e: IllegalArgumentException) {
             LogManager.logWarn(TAG, "恢复备份校验失败: ${e.message}")
-            return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST, e.message ?: "非法备份包")
+            return errorResponse(
+                NanoHTTPD.Response.Status.BAD_REQUEST,
+                e.message ?: "非法备份包",
+                closeConnection = true,
+            )
         } catch (e: Exception) {
             LogManager.logError(TAG, "恢复备份失败: ${e.message}")
             return errorResponse(
                 NanoHTTPD.Response.Status.INTERNAL_ERROR,
                 "恢复备份失败: ${e.message}",
+                closeConnection = true,
             )
         } finally {
+            if (tracePaused) {
+                RuleTraceRecorder.resumeAfterRestore()
+            }
             runCatching { tempZip.delete() }
             backupLock.unlock()
         }
@@ -341,15 +424,70 @@ internal class DebugApiBackupHandlers(
         return NanoHTTPD.newFixedLengthResponse(result.status, MIME_JSON, result.body.toString())
     }
 
+    private fun closeAppDatabasesForRestore() {
+        RuleTraceRecorder.pauseAndCloseDb()
+        runCatching { info.loveyu.mfca.notification.CapturedNotificationDbHelper.getInstance(context).close() }
+        runCatching { info.loveyu.mfca.notification.NotifyHistoryDbHelper.getInstance(context).close() }
+        runCatching { info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper.getInstance(context).close() }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun syncRestoredSharedPrefs(prefsFile: File) {
+        val prefsName = prefsFile.name.removeSuffix(".xml")
+        if (prefsName.isEmpty()) return
+        runCatching {
+            val entries = parseSharedPrefsXml(prefsFile)
+            val editor = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear()
+            entries.forEach { (k, v) ->
+                when (v) {
+                    is String -> editor.putString(k, v)
+                    is Int -> editor.putInt(k, v)
+                    is Long -> editor.putLong(k, v)
+                    is Float -> editor.putFloat(k, v)
+                    is Boolean -> editor.putBoolean(k, v)
+                    is Set<*> -> editor.putStringSet(k, (v as Set<String>).toSet())
+                }
+            }
+            editor.commit()
+        }.onFailure { e ->
+            LogManager.logWarn(TAG, "同步刷新 SharedPreferences($prefsName) 内存缓存失败: ${e.message}")
+        }
+    }
+
     private fun checkpointAppDatabases() {
-        listOf(
-            { info.loveyu.mfca.notification.CapturedNotificationDbHelper.getInstance(context).writableDatabase },
-            { info.loveyu.mfca.notification.NotifyHistoryDbHelper.getInstance(context).writableDatabase },
-            { info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper.getInstance(context).writableDatabase },
-        ).forEach { openDb ->
+        RuleTraceRecorder.drainPendingWrites()
+        val managedHelpers =
+            listOf(
+                info.loveyu.mfca.notification.CapturedNotificationDbHelper.DATABASE_NAME to
+                    { info.loveyu.mfca.notification.CapturedNotificationDbHelper.getInstance(context).writableDatabase },
+                info.loveyu.mfca.notification.NotifyHistoryDbHelper.DATABASE_NAME to
+                    { info.loveyu.mfca.notification.NotifyHistoryDbHelper.getInstance(context).writableDatabase },
+                info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper.DATABASE_NAME to
+                    { info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper.getInstance(context).writableDatabase },
+                RuleTraceDbHelper.DATABASE_NAME to { RuleTraceRecorder.getDb(context).writableDatabase },
+            )
+        val handledNames = hashSetOf<String>()
+        managedHelpers.forEach { (dbName, openDb) ->
+            handledNames += dbName
             runCatching {
                 openDb().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
             }
+        }
+        val dbDir = File(appDataDir(), "databases")
+        if (dbDir.isDirectory) {
+            dbDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".db") && it.name !in handledNames }
+                ?.forEach { dbFile ->
+                    runCatching {
+                        SQLiteDatabase.openDatabase(
+                            dbFile.absolutePath,
+                            null,
+                            SQLiteDatabase.OPEN_READWRITE,
+                        ).use { db ->
+                            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                        }
+                    }
+                }
         }
     }
 
@@ -370,13 +508,16 @@ internal class DebugApiBackupHandlers(
     private fun errorResponse(
         status: NanoHTTPD.Response.Status,
         message: String,
+        closeConnection: Boolean = false,
     ): NanoHTTPD.Response {
         val payload =
             JSONObject().apply {
                 put("ok", false)
                 put("error", message)
             }
-        return NanoHTTPD.newFixedLengthResponse(status, MIME_JSON, payload.toString())
+        return NanoHTTPD.newFixedLengthResponse(status, MIME_JSON, payload.toString()).apply {
+            if (closeConnection) addHeader("Connection", "close")
+        }
     }
 
     private class PayloadTooLargeException(message: String) : IOException(message)

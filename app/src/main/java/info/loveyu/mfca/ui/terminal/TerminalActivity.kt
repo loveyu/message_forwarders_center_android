@@ -1,6 +1,5 @@
 package info.loveyu.mfca.ui.terminal
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
 import android.widget.Toast
@@ -12,9 +11,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
@@ -37,6 +40,7 @@ import info.loveyu.mfca.shell.ShellExecResult
 import info.loveyu.mfca.shell.TerminalSessionInfo
 import info.loveyu.mfca.shell.TerminalSessionListener
 import info.loveyu.mfca.shell.TerminalSessionManager
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -256,7 +260,12 @@ private fun TerminalScreen(onBack: () -> Unit) {
             )
         },
     ) {
-        Column(modifier = Modifier.fillMaxSize().background(TerminalCanvasBg).imePadding()) {
+        Column(
+            modifier =
+                Modifier.fillMaxSize()
+                    .background(TerminalCanvasBg)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+        ) {
             TerminalCompactTopBar(
                 title = activeSession?.title ?: "终端",
                 sessionCount = sessions.size,
@@ -269,6 +278,7 @@ private fun TerminalScreen(onBack: () -> Unit) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
                     factory = { ctx -> controller.createWebView(ctx) },
+                    onRelease = { controller.destroy() },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -292,7 +302,14 @@ private fun TerminalScreen(onBack: () -> Unit) {
                 },
                 onPaste = {
                     val cm = context.getSystemService(ClipboardManager::class.java)
-                    val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                    val clip =
+                        runCatching {
+                            cm?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                        }.getOrNull()
                     if (!clip.isNullOrEmpty()) {
                         activeSessionId?.let { id ->
                             TerminalSessionManager.write(id, clip.toByteArray(Charsets.UTF_8))
@@ -311,9 +328,13 @@ private fun TerminalScreen(onBack: () -> Unit) {
             fontSizeSp = fontSizeSp,
             onCopyAll = {
                 if (text.isNotEmpty()) {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("FlowGate Terminal", text))
-                    Toast.makeText(context, "已复制全部 (${text.length} 字)", Toast.LENGTH_SHORT).show()
+                    copyTextSafely(
+                        context = context,
+                        label = "FlowGate Terminal",
+                        text = text,
+                        successMsg = "已复制全部 (${text.length} 字)",
+                        tailOnTruncate = true,
+                    )
                 }
                 selectOverlayText = null
             },

@@ -16,6 +16,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shell 命令内部输出目标：支持调用本地 `/system/bin/sh` 或外部 Termux / 专用包。
@@ -136,10 +137,15 @@ internal class ShellOutput(
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        val delivered = AtomicBoolean(false)
+        fun deliverOnce(ok: Boolean) {
+            if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
+        }
+
         val reason = unavailableReason()
         if (reason != null) {
             LogManager.logWarn(TAG, "[$name] 跳过执行: $reason")
-            callback?.invoke(false)
+            deliverOnce(false)
             return
         }
 
@@ -160,23 +166,33 @@ internal class ShellOutput(
 
         try {
             workerPool.execute {
-                val result = ShellCommandExecutor.execute(context, request)
-                if (result.ok) {
-                    LogManager.logDebug(
-                        TAG,
-                        "[$name] (${spec.runtime}) exit=0 duration=${result.durationMs}ms stdoutLen=${result.stdout.length}",
-                    )
-                } else {
-                    LogManager.logWarn(
-                        TAG,
-                        "[$name] (${spec.runtime}) 失败 exit=${result.exitCode} timedOut=${result.timedOut} err=${result.error ?: result.stderr.take(200)}",
-                    )
+                var ok = false
+                try {
+                    val result = ShellCommandExecutor.execute(context, request)
+                    ok = result.ok
+                    if (result.ok) {
+                        LogManager.logDebug(
+                            TAG,
+                            "[$name] (${spec.runtime}) exit=0 duration=${result.durationMs}ms stdoutLen=${result.stdout.length}",
+                        )
+                    } else {
+                        LogManager.logWarn(
+                            TAG,
+                            "[$name] (${spec.runtime}) 失败 exit=${result.exitCode} timedOut=${result.timedOut} err=${result.error ?: result.stderr.take(200)}",
+                        )
+                    }
+                } catch (e: Throwable) {
+                    LogManager.logWarn(TAG, "[$name] (${spec.runtime}) 执行异常: ${e.message}")
+                } finally {
+                    deliverOnce(ok)
                 }
-                callback?.invoke(result.ok)
             }
         } catch (_: RejectedExecutionException) {
             LogManager.logWarn(TAG, "[$name] 执行队列已满（>$MAX_QUEUED_TASKS），拒绝本次 Shell 输出以防内存堆积")
-            callback?.invoke(false)
+            deliverOnce(false)
+        } catch (e: Throwable) {
+            LogManager.logWarn(TAG, "[$name] 提交执行失败: ${e.message}")
+            deliverOnce(false)
         }
     }
 }

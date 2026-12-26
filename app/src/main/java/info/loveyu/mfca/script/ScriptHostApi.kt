@@ -8,6 +8,8 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.define
 import info.loveyu.mfca.ui.popup.PopupManager
 import info.loveyu.mfca.ui.popup.PopupRequest
+import info.loveyu.mfca.ui.popup.PopupResult
+import info.loveyu.mfca.ui.popup.PopupResultBus
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.WifiEventMonitor
 import org.json.JSONObject
@@ -26,8 +28,9 @@ internal class ScriptHostApi(
         quickJs: QuickJs,
         execCtx: ScriptExecutionContext,
         logs: MutableList<String>,
+        control: ScriptExecutionControl,
     ) {
-        installNativeBridge(quickJs, execCtx, logs)
+        installNativeBridge(quickJs, execCtx, logs, control)
         // 在 JS 侧挂出符合人体工学的 5 组同步 API 对象
         val bootstrapJs =
             """
@@ -78,6 +81,7 @@ internal class ScriptHostApi(
         quickJs: QuickJs,
         execCtx: ScriptExecutionContext,
         logs: MutableList<String>,
+        control: ScriptExecutionControl,
     ) {
         quickJs.define("__fgHost") {
             function("getCurrentWifi") {
@@ -97,7 +101,12 @@ internal class ScriptHostApi(
             }
             function("httpRequest") { args ->
                 val optsJson = args.firstOrNull()?.toString() ?: "{}"
-                ScriptHttpClient.request(optsJson, fallbackNetworkHandle = execCtx.networkHandle)
+                ScriptHttpClient.request(
+                    optionsJson = optsJson,
+                    fallbackNetworkHandle = execCtx.networkHandle,
+                    maxTimeoutMs = control.remainingMs(),
+                    onCallCreated = { call -> control.registerCancelHook { call.cancel() } },
+                )
             }
             function("storageGet") { args ->
                 val key = args.getOrNull(0)?.toString().orEmpty()
@@ -126,8 +135,32 @@ internal class ScriptHostApi(
                 if (!obj.has("networkHandle") && execCtx.networkHandle != null) {
                     obj.put("networkHandle", execCtx.networkHandle)
                 }
-                val req = PopupRequest.fromJsonObject(obj)
-                PopupManager.show(context, req).toJsonString()
+                var req = PopupRequest.fromJsonObject(obj)
+                if (req.waitForResult) {
+                    val remaining = control.remainingMs()
+                    if (control.isCancelled() || remaining <= 0L) {
+                        return@function PopupResult(
+                            requestId = req.requestId,
+                            dismissed = true,
+                            timedOut = true,
+                            shown = false,
+                        ).toJsonString()
+                    }
+                    req = req.copy(timeoutMs = req.timeoutMs.coerceAtMost(remaining).coerceAtLeast(1L))
+                    val unregister =
+                        control.registerCancelHook {
+                            PopupResultBus.complete(
+                                PopupResult(requestId = req.requestId, dismissed = true, timedOut = true),
+                            )
+                        }
+                    try {
+                        PopupManager.show(context, req).toJsonString()
+                    } finally {
+                        unregister()
+                    }
+                } else {
+                    PopupManager.show(context, req).toJsonString()
+                }
             }
             function("notify") { args ->
                 val opts = parseOptionsJson(args.firstOrNull())

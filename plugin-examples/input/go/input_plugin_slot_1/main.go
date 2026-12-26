@@ -14,6 +14,7 @@ import "C"
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"unsafe"
 )
 
@@ -87,7 +88,7 @@ func Java_info_loveyu_mfca_input_plugin_InputSlot1_nativeProcess(
 			"x-language": "go",
 		},
 		Logs: []LogEntry{
-			{Level: "info", Message: "Slot1: data modified, length " + itoa(len(decoded)) + "→" + itoa(len(modified))},
+			{Level: "info", Message: "Slot1: data modified, length " + strconv.Itoa(len(decoded)) + "→" + strconv.Itoa(len(modified))},
 			{Level: "debug", Message: "Source: " + input.Source},
 		},
 	}
@@ -112,12 +113,6 @@ func jsonString(env *C.JNIEnv, v interface{}) C.jstring {
 	cstr := C.CString(string(data))
 	defer C.free(unsafe.Pointer(cstr))
 	return C.NewStringUTF(env, cstr)
-}
-
-func itoa(n int) string {
-	return C.GoString(C.CString(
-		string(rune(n%10+'0')) + // simplified; use strconv in real code
-		""))
 }
 
 func main() {}

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
-import { Alert, Button, Card, Input, Segmented, Space, Table, Tag, Typography, message } from "antd"
+import { Alert, App as AntdApp, Button, Card, Input, Segmented, Space, Table, Tag, Typography } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mDnsAnswer, M2mDnsQueryData } from "@/core/api/m2mRuntimeTypes"
 
 /** DNS 主动查询、debug 日志快捷切换与 DNS 日志跳转 Tab。 */
 export function M2mDnsTab() {
+  const { message } = AntdApp.useApp()
   const navigate = useNavigate()
   const [domain, setDomain] = useState("example.com")
   const [recordType, setRecordType] = useState("A")

@@ -75,6 +75,39 @@ class ExpressionAndConfigHardeningTest : ExpressionEngineBaseTest() {
     }
 
     @Test
+    fun `HttpInputDsnParser preserves plus sign in BasicAuth credentials`() {
+        val parsed = HttpInputDsnParser.parse("http://user+1:p+ss+word@127.0.0.1:8080")
+        assertEquals("user+1", parsed.basicAuth?.username)
+        assertEquals("p+ss+word", parsed.basicAuth?.password)
+    }
+
+    @Test
+    fun `ConfigLoader validates map-based formatSteps in rule transform`() {
+        val cfg =
+            ConfigLoader.loadConfig(
+                """
+                outputs:
+                  http:
+                    - name: out1
+                      url: https://example.com/hook
+                rules:
+                  - name: r1
+                    from: in1
+                    pipeline:
+                      - transform:
+                          formatSteps:
+                            - ${'$'}data.tag: "v1"
+                            - ${'$'}header.X-Tag: "v1"
+                        to: out1
+                """.trimIndent(),
+            )
+        val steps = cfg.rules.single().pipeline.single().transform?.formatSteps
+        assertEquals(2, steps?.size)
+        assertEquals("\$data.tag", steps?.get(0)?.target)
+        assertEquals("\$header.X-Tag", steps?.get(1)?.target)
+    }
+
+    @Test
     fun `ConfigLoader supports scalar stringList, refreshInterval 0, and rejects invalid workers`() {
         assertEquals(30_000L, Duration("30").millis)
         assertEquals(0L, Duration("0").millis)

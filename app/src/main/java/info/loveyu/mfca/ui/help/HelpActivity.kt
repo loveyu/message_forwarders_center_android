@@ -1,9 +1,6 @@
 package info.loveyu.mfca.ui.help
 
-import android.content.ClipData
-import android.content.Context
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -38,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import info.loveyu.mfca.ui.webview.WebViewScreen
 import kotlinx.coroutines.Dispatchers
@@ -172,11 +170,11 @@ fun SampleDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText(sampleFile.name, sampleFile.content))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            copyTextSafely(context, sampleFile.name, sampleFile.content, successMsg = "已复制")
+                        },
+                    ) {
                         Text("\uD83D\uDCCB", fontSize = 18.sp)
                     }
                 }

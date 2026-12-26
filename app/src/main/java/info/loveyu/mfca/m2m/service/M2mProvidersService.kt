@@ -75,16 +75,19 @@ suspend fun updateAll(
     for (provider in targetProviders) {
         updateError[provider.name] = null
         workingNames.add(provider.name)
-        val result = withContext(Dispatchers.IO) {
-            M2mManager.updateProvider(provider.name, provider.type)
+        try {
+            val result = withContext(Dispatchers.IO) {
+                M2mManager.updateProvider(provider.name, provider.type)
+            }
+            result.onSuccess {
+                successCount++
+            }.onFailure { e ->
+                updateError[provider.name] = e.message
+                failCount++
+            }
+        } finally {
+            workingNames.remove(provider.name)
         }
-        result.onSuccess {
-            successCount++
-        }.onFailure { e ->
-            updateError[provider.name] = e.message
-            failCount++
-        }
-        workingNames.remove(provider.name)
     }
     refreshProviders(providers)
     val msg = if (failCount == 0) {

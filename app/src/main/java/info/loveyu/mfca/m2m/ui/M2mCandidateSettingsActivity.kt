@@ -1,11 +1,8 @@
 package info.loveyu.mfca.m2m.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,8 +54,11 @@ import info.loveyu.mfca.m2m.core.M2mStateStore
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuleMode
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import info.loveyu.mfca.util.network.NetworkChecker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class M2mCandidateSettingsActivity : ComponentActivity() {
 
@@ -237,8 +238,15 @@ private fun VpnCandidateSettingsScreen(
 private fun CandidateConfigPreviewCard(candidateState: M2mCandidateState) {
     val context = LocalContext.current
     val config = candidateState.config
-    val matchDetail = remember(config.whenCondition, config.deny) {
-        NetworkChecker.getMatchedConditions(context, config.whenCondition, config.deny)
+    val matchDetail by produceState(
+        initialValue = "正在检测当前网络条件…",
+        key1 = config.whenCondition,
+        key2 = config.deny,
+    ) {
+        value =
+            withContext(Dispatchers.IO) {
+                NetworkChecker.getMatchedConditions(context, config.whenCondition, config.deny)
+            }
     }
 
     ElevatedCard(shape = RoundedCornerShape(16.dp)) {
@@ -270,11 +278,12 @@ private fun CandidateConfigPreviewCard(candidateState: M2mCandidateState) {
                     }
                     TextButton(
                         onClick = {
-                            val cm =
-                                context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("configUrl", config.configUrl))
-                            Toast.makeText(context, "已复制配置地址", Toast.LENGTH_SHORT).show()
+                            copyTextSafely(
+                                context = context,
+                                label = "configUrl",
+                                text = config.configUrl,
+                                successMsg = "已复制配置地址",
+                            )
                         },
                     ) {
                         Text("复制 URL")

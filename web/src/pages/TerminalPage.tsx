@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Alert, App as AntdApp, Button, Empty, Space, Tabs, message } from "antd"
+import { Alert, App as AntdApp, Button, Empty, Space, Tabs } from "antd"
 import { PlusOutlined } from "@ant-design/icons"
+import { DebugApiError } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
 import type { TerminalEnvData, TerminalSessionInfo } from "@/core/api/terminalTypes"
+import { useAppStore } from "@/core/store/app"
 import { TerminalHeaderBar } from "./terminal/TerminalHeaderBar"
 import { TermuxExecDrawer } from "./terminal/TermuxExecDrawer"
 import { XtermViewport, type XtermViewportHandle } from "./terminal/XtermViewport"
 
 /** Web 控制台交互式终端页（与手机原生 TerminalActivity 共享后端 PTY 会话池）。 */
 export default function TerminalPage() {
-  const { modal } = AntdApp.useApp()
+  const { message, modal } = AntdApp.useApp()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [env, setEnv] = useState<TerminalEnvData | undefined>(undefined)
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>([])
   const [activeId, setActiveId] = useState<string>("")
@@ -18,6 +22,8 @@ export default function TerminalPage() {
   const [fontSize, setFontSize] = useState(14)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const viewportRef = useRef<XtermViewportHandle | null>(null)
+  const sessionsRef = useRef<TerminalSessionInfo[]>(sessions)
+  sessionsRef.current = sessions
   const initializedRef = useRef(false)
   const loadSeqRef = useRef(0)
 
@@ -32,14 +38,17 @@ export default function TerminalPage() {
       setSessions((prev) => [...prev, created])
       setActiveId(created.id)
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "创建终端会话失败")
+      if (!(err instanceof DebugApiError && err.status === 401)) {
+        message.error(err instanceof Error ? err.message : "创建终端会话失败")
+      }
     } finally {
       setCreating(false)
     }
-  }, [])
+  }, [message])
 
   const loadAll = useCallback(
     async (autoCreateIfEmpty: boolean) => {
+      if (!token || authRequired) return
       const seq = ++loadSeqRef.current
       setLoading(true)
       try {
@@ -62,34 +71,35 @@ export default function TerminalPage() {
           setActiveId("")
         }
       } catch (err) {
-        if (seq === loadSeqRef.current) {
+        if (seq === loadSeqRef.current && !(err instanceof DebugApiError && err.status === 401)) {
           message.error(err instanceof Error ? err.message : "加载终端状态失败")
         }
       } finally {
         if (seq === loadSeqRef.current) setLoading(false)
       }
     },
-    [createSession],
+    [token, authRequired, createSession, message],
   )
 
   useEffect(() => {
+    if (!token || authRequired) return
     if (initializedRef.current) return
     initializedRef.current = true
     void loadAll(true)
-  }, [loadAll])
+  }, [token, authRequired, loadAll])
 
   const handleCloseSession = async (targetKey: string) => {
     try {
       await debugApi.closeTerminalSession(targetKey)
-      let fallbackId = ""
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== targetKey)
-        fallbackId = next[next.length - 1]?.id ?? ""
-        return next
-      })
+      const next = sessionsRef.current.filter((s) => s.id !== targetKey)
+      const fallbackId = next[next.length - 1]?.id ?? ""
+      sessionsRef.current = next
+      setSessions(next)
       setActiveId((prev) => (prev === targetKey ? fallbackId : prev))
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "关闭会话失败")
+      if (!(err instanceof DebugApiError && err.status === 401)) {
+        message.error(err instanceof Error ? err.message : "关闭会话失败")
+      }
     }
   }
 

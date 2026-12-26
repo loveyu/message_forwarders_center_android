@@ -4,6 +4,7 @@ import android.util.Base64
 import info.loveyu.mfca.config.models.InputPluginConfig
 import info.loveyu.mfca.config.models.PluginMode
 import info.loveyu.mfca.input.InputMessage
+import info.loveyu.mfca.plugin.core.PluginAppliedResult
 import info.loveyu.mfca.plugin.core.PluginEngine
 import org.json.JSONObject
 
@@ -19,10 +20,9 @@ class InputPluginDispatcher(
         val slots = config.front.slots
         if (slots.isEmpty()) return message
 
-        val baseJson = buildFrontInput(message, null)
         val result = when (config.front.mode) {
-            PluginMode.PARALLEL -> engine.processParallel(baseJson, slots)
-            else -> engine.processSerial({ buildFrontInput(message, it) }, slots)
+            PluginMode.PARALLEL -> engine.processParallel(buildFrontInput(message, null), slots)
+            else -> engine.processSerial({ _, prev -> buildFrontInput(message, prev) }, slots)
         }
 
         if (result?.dropped == true) return null
@@ -41,11 +41,15 @@ class InputPluginDispatcher(
         val slots = config.rear.slots
         if (slots.isEmpty()) return null
 
-        val baseJson = buildRearInput(sourceName, uri, method, statusCode, responseBody, responseHeaders)
         val result = when (config.rear.mode) {
-            PluginMode.PARALLEL -> engine.processRearParallel(baseJson.toString(), slots)
+            PluginMode.PARALLEL -> engine.processRearParallel(
+                buildRearInput(sourceName, uri, method, statusCode, responseBody, responseHeaders, null),
+                slots,
+            )
             else -> engine.processRearSerial(
-                { buildRearInput(sourceName, uri, method, statusCode, responseBody, responseHeaders) },
+                { _, prev ->
+                    buildRearInput(sourceName, uri, method, statusCode, responseBody, responseHeaders, prev)
+                },
                 slots,
             )
         }
@@ -54,7 +58,8 @@ class InputPluginDispatcher(
             PluginAppliedHttpResult(
                 statusCode = result.statusCode ?: statusCode,
                 responseBody = result.responseBody ?: responseBody,
-                responseHeaders = result.responseHeaders ?: responseHeaders,
+                responseHeaders =
+                    if (result.responseHeaders != null) responseHeaders + result.responseHeaders else responseHeaders,
             )
         } else null
     }
@@ -65,14 +70,20 @@ class InputPluginDispatcher(
         val responseHeaders: Map<String, String>,
     )
 
-    private fun buildFrontInput(message: InputMessage, slot: Int?): String {
+    private fun buildFrontInput(
+        message: InputMessage,
+        prev: PluginAppliedResult?,
+    ): String {
+        val dataBase64 = prev?.dataBase64 ?: Base64.encodeToString(message.data, Base64.NO_WRAP)
+        val mergedHeaders = if (prev?.headers != null) message.headers + prev.headers else message.headers
+        val mergedMetadata = if (prev?.metadata != null) message.metadata + prev.metadata else message.metadata
         return JSONObject().apply {
             put("version", 1)
             put("type", "input_front")
             put("source", message.source)
-            put("dataBase64", Base64.encodeToString(message.data, Base64.NO_WRAP))
-            put("headers", JSONObject(message.headers))
-            put("metadata", JSONObject(message.metadata))
+            put("dataBase64", dataBase64)
+            put("headers", JSONObject(mergedHeaders))
+            put("metadata", JSONObject(mergedMetadata))
         }.toString()
     }
 
@@ -83,16 +94,19 @@ class InputPluginDispatcher(
         statusCode: Int,
         responseBody: String,
         responseHeaders: Map<String, String>,
+        prev: PluginAppliedResult?,
     ): String {
+        val mergedHeaders =
+            if (prev?.responseHeaders != null) responseHeaders + prev.responseHeaders else responseHeaders
         return JSONObject().apply {
             put("version", 1)
             put("type", "input_rear")
             put("source", sourceName)
             put("method", method)
             put("uri", uri)
-            put("statusCode", statusCode)
-            put("responseBody", responseBody)
-            put("responseHeaders", JSONObject(responseHeaders))
+            put("statusCode", prev?.statusCode ?: statusCode)
+            put("responseBody", prev?.responseBody ?: responseBody)
+            put("responseHeaders", JSONObject(mergedHeaders))
         }.toString()
     }
 

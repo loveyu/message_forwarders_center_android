@@ -69,6 +69,7 @@ class HttpInputTest {
             )
         val oversizedResp = HttpInput.handleRequest(oversizedSession, "/hook", "in1", parsed, null)
         assertEquals(fi.iki.elonen.NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE, oversizedResp.status)
+        assertEquals("close", oversizedResp.getHeader("Connection"))
 
         // 模拟每次只返回 3 字节的 TCP 分片输入流，确保循环读满完整请求体
         val fullPayload = "hello-fragmented-tcp-payload-1234567890".toByteArray(Charsets.UTF_8)
@@ -95,6 +96,21 @@ class HttpInputTest {
         val okResp = HttpInput.handleRequest(okSession, "/hook", "in1", parsed, { msg -> received = msg.data })
         assertEquals(fi.iki.elonen.NanoHTTPD.Response.Status.OK, okResp.status)
         assertEquals(String(fullPayload), String(received!!))
+    }
+
+    @Test
+    fun `handleRequest rejects premature EOF with 400 and Connection close`() {
+        val parsed = info.loveyu.mfca.config.models.HttpInputParsedConfig(listen = "127.0.0.1", port = 8080)
+        var delivered = false
+        val truncatedSession =
+            fakeSession(
+                headers = mapOf("content-length" to "32"),
+                stream = java.io.ByteArrayInputStream("short".toByteArray(Charsets.UTF_8)),
+            )
+        val resp = HttpInput.handleRequest(truncatedSession, "/hook", "in1", parsed, { delivered = true })
+        assertEquals(fi.iki.elonen.NanoHTTPD.Response.Status.BAD_REQUEST, resp.status)
+        assertEquals("close", resp.getHeader("Connection"))
+        assertFalse(delivered)
     }
 
     private fun fakeSession(

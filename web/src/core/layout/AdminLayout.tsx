@@ -34,6 +34,8 @@ const NAV_TITLES: Record<string, string> = {
   "/files": "文件管理",
   "/config": "配置与备份",
   "/rule-lab": "规则调试台",
+  "/tools": "实用工具",
+  "/terminal": "终端",
   "/screenshot": "实时截图",
   "/settings": "系统设置",
 }

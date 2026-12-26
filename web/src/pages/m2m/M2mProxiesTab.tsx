@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react"
-import { Button, Card, Empty, Space, Table, Tag, Typography, message } from "antd"
+import { App as AntdApp, Button, Card, Empty, Space, Table, Tag, Typography } from "antd"
 import { CheckOutlined, ThunderboltOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mProxiesData, M2mProxyInfo } from "@/core/api/m2mRuntimeTypes"
@@ -13,6 +13,7 @@ interface M2mProxiesTabProps {
 
 /** 策略组与代理节点状态 Tab。 */
 export function M2mProxiesTab({ data, loading, onRefresh }: M2mProxiesTabProps) {
+  const { message } = AntdApp.useApp()
   const [testingName, setTestingName] = useState<string | null>(null)
   const [switchingKey, setSwitchingKey] = useState<string | null>(null)
 

@@ -6,13 +6,16 @@ import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.input.InputSource
 import info.loveyu.mfca.input.InputType
 import info.loveyu.mfca.link.LinkManager
+import info.loveyu.mfca.link.MqttLink
+import info.loveyu.mfca.link.mqttTopicMatches
 import info.loveyu.mfca.util.LogManager
 
 /**
  * MQTT 消费者输入
  */
 class MqttInput(
-    private val config: LinkInputConfig
+    private val config: LinkInputConfig,
+    private val linkProvider: (String) -> MqttLink? = { LinkManager.getLink(it) as? MqttLink },
 ) : InputSource {
 
     override val inputName: String = config.name
@@ -20,11 +23,13 @@ class MqttInput(
 
     private val lifecycleLock = Any()
     @Volatile private var running = false
+    @Volatile private var lifecycleGen = 0L
+    private var registeredLink: MqttLink? = null
     private var messageListener: ((InputMessage) -> Unit)? = null
     @Volatile private var replaySupport: GotifyReplaySupport? = null
 
-    private val mqttLink: info.loveyu.mfca.link.MqttLink?
-        get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.MqttLink
+    private val mqttLink: MqttLink?
+        get() = linkProvider(config.linkId)
 
     // 获取要订阅的主题列表
     private fun getTopicsToSubscribe(): List<String> {
@@ -35,10 +40,11 @@ class MqttInput(
     }
 
     override fun start() {
-        val link: info.loveyu.mfca.link.MqttLink
+        val link: MqttLink
         val topicsToSubscribe: List<String>
         val qos: Int
         val replay: GotifyReplaySupport?
+        val myGen: Long
         synchronized(lifecycleLock) {
             if (running) return
             link = mqttLink ?: run {
@@ -51,50 +57,57 @@ class MqttInput(
                 return
             }
             qos = config.qos ?: 1
-            // 在注册回调前先完成 replaySupport 初始化并置 running=true，防止并发双建或丢首包/retained
+            // 在锁内按 inputName 注册多播监听并递增代次，杜绝 start() 锁外注册与并发 stop() 竞态
             replay = getReplaySupportLocked()
             running = true
-        }
+            myGen = ++lifecycleGen
+            registeredLink = link
+            link.addOnMqttMessageListener(inputName) { topic, msg ->
+                if (!running || lifecycleGen != myGen) return@addOnMqttMessageListener
+                if (topicsToSubscribe.none { pattern -> mqttTopicMatches(pattern, topic) }) {
+                    return@addOnMqttMessageListener
+                }
+                if (config.excludeTopics?.any { pattern -> mqttTopicMatches(pattern, topic) } == true) {
+                    LogManager.logDebug("MQTT", "Excluded topic: $topic for $inputName")
+                    return@addOnMqttMessageListener
+                }
 
-        link.setOnMqttMessageListener { topic, msg ->
-            if (!running) return@setOnMqttMessageListener
-            // Check exclude_topics filter
-            if (config.excludeTopics?.contains(topic) == true) {
-                LogManager.logDebug("MQTT", "Excluded topic: $topic for $inputName")
-                return@setOnMqttMessageListener
-            }
-
-            val headers = mapOf(
-                "mqtt_topic" to topic,
-                "mqtt_qos" to msg.qos.toString(),
-                "mqtt_retained" to msg.isRetained.toString()
-            )
-            if (replay != null) {
-                replay.handleRealtimeMessage(
-                    data = msg.payload.copyOf(),
-                    headers = headers
+                val headers = mapOf(
+                    "mqtt_topic" to topic,
+                    "mqtt_qos" to msg.qos.toString(),
+                    "mqtt_retained" to msg.isRetained.toString(),
                 )
-            } else {
-                val message = InputMessage(
-                    source = inputName,
-                    data = msg.payload.copyOf(),
-                    headers = headers
-                )
-                LogManager.logDebug("MQTT", "Message received on topic=$topic for $inputName (${msg.payload.size} bytes)")
-                if (messageListener != null) {
-                    messageListener!!.invoke(message)
+                if (replay != null) {
+                    replay.handleRealtimeMessage(
+                        data = msg.payload.copyOf(),
+                        headers = headers,
+                    )
                 } else {
-                    LogManager.logWarn("MQTT", "No message listener for $inputName, message dropped (topic=$topic)")
+                    val message = InputMessage(
+                        source = inputName,
+                        data = msg.payload.copyOf(),
+                        headers = headers,
+                    )
+                    LogManager.logDebug("MQTT", "Message received on topic=$topic for $inputName (${msg.payload.size} bytes)")
+                    val listener = messageListener
+                    if (listener != null) {
+                        listener.invoke(message)
+                    } else {
+                        LogManager.logWarn("MQTT", "No message listener for $inputName, message dropped (topic=$topic)")
+                    }
                 }
             }
         }
 
+        if (!running || lifecycleGen != myGen) return
         replay?.start()
 
+        if (!running || lifecycleGen != myGen) return
         if (!link.isConnected()) {
             link.connect()
         }
 
+        if (!running || lifecycleGen != myGen) return
         topicsToSubscribe.forEach { topic ->
             link.subscribe(topic, qos)
         }
@@ -104,6 +117,10 @@ class MqttInput(
     override fun stop() {
         synchronized(lifecycleLock) {
             running = false
+            lifecycleGen++
+            val linkToUnregister = registeredLink ?: mqttLink
+            registeredLink = null
+            linkToUnregister?.removeOnMqttMessageListener(inputName)
             replaySupport?.stop()
         }
         LogManager.logDebug("MQTT", "MQTT input stopped: $inputName")
@@ -120,8 +137,9 @@ class MqttInput(
         val context = LinkManager.getContext() ?: return null
         if (replaySupport == null) {
             replaySupport = GotifyReplaySupport(context, config) { message ->
-                if (messageListener != null) {
-                    messageListener!!.invoke(message)
+                val listener = messageListener
+                if (listener != null) {
+                    listener.invoke(message)
                 } else {
                     LogManager.logWarn("MQTT", "No message listener for $inputName, replayed message dropped")
                 }

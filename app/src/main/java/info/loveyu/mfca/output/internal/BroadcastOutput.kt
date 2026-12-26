@@ -142,7 +142,7 @@ class BroadcastOutput(
                 context.sendBroadcast(intent)
                 LogManager.logDebug(
                     "INTERNAL",
-                    "Explicit broadcast sent via $name: action=${spec.action}, pkg=${spec.packageName}, receiver=${spec.receiver}, extras=${spec.extras}",
+                    "Explicit broadcast sent via $name: action=${spec.action}, pkg=${spec.packageName}, receiver=${spec.receiver}, extraKeys=${spec.extras.keys}",
                 )
                 callback?.invoke(true)
                 return

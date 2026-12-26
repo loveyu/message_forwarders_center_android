@@ -114,27 +114,30 @@ suspend fun batchDownload(
         downloadError[type.key] = null
         downloadProgress[type.key] = 0f
         workingTypes.add(type)
-        val url = GeoFileManager.getEffectiveUrl(
-            type, GeoFileManager.resolveUrl(type, geoConfig), stateStore
-        )
-        val proxy = stateStore.getDownloadProxy()
-        val result =
-            GeoFileManager.downloadFile(context, type, url, proxy) { downloaded, total ->
-                if (total > 0) {
-                    val ratio = downloaded.toFloat() / total.toFloat()
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        downloadProgress[type.key] = ratio
+        try {
+            val url = GeoFileManager.getEffectiveUrl(
+                type, GeoFileManager.resolveUrl(type, geoConfig), stateStore
+            )
+            val proxy = stateStore.getDownloadProxy()
+            val result =
+                GeoFileManager.downloadFile(context, type, url, proxy) { downloaded, total ->
+                    if (total > 0) {
+                        val ratio = downloaded.toFloat() / total.toFloat()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            downloadProgress[type.key] = ratio
+                        }
                     }
                 }
+            result.onSuccess {
+                downloadProgress[type.key] = 1f
+                successCount++
+            }.onFailure { e ->
+                downloadError[type.key] = e.message
+                failCount++
             }
-        result.onSuccess {
-            downloadProgress[type.key] = 1f
-            successCount++
-        }.onFailure { e ->
-            downloadError[type.key] = e.message
-            failCount++
+        } finally {
+            workingTypes.remove(type)
         }
-        workingTypes.remove(type)
     }
     refreshStates(context, cacheStates)
     val msg =

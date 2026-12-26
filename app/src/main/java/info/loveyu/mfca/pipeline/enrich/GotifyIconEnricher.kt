@@ -32,6 +32,7 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
     private val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
 
     // 内存缓存: linkId -> (appid -> iconUrl)

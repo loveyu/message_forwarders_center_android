@@ -156,4 +156,19 @@ class HttpOutputTest {
         val formatted = HttpOutput.formatHttpError(500, longBody)
         assertEquals("HTTP 500: " + "x".repeat(200), formatted)
     }
+
+    @Test
+    fun `isRetryableException classifies deterministic errors and computeRetryDelayMs bounds backoff`() {
+        assertFalse(HttpOutput.isRetryableException(IllegalArgumentException("bad url")))
+        assertFalse(HttpOutput.isRetryableException(java.net.MalformedURLException("bad")))
+        assertFalse(HttpOutput.isRetryableException(javax.net.ssl.SSLPeerUnverifiedException("cert")))
+        assertTrue(HttpOutput.isRetryableException(java.net.SocketTimeoutException("timeout")))
+
+        assertEquals(1_000L, HttpOutput.computeRetryDelayMs(1_000L, 1))
+        assertEquals(2_000L, HttpOutput.computeRetryDelayMs(1_000L, 2))
+        assertEquals(4_000L, HttpOutput.computeRetryDelayMs(1_000L, 3))
+        assertEquals(8_000L, HttpOutput.computeRetryDelayMs(1_000L, 4))
+        assertEquals(8_000L, HttpOutput.computeRetryDelayMs(1_000L, 10))
+        assertEquals(30_000L, HttpOutput.computeRetryDelayMs(10_000L, 4))
+    }
 }

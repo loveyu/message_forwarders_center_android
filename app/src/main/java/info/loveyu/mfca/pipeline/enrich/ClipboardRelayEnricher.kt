@@ -39,6 +39,7 @@ class ClipboardRelayEnricher(
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
 
     override suspend fun enrich(json: JSONObject, parameter: String): JSONObject? {

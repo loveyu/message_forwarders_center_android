@@ -27,9 +27,24 @@ class M2mRecoveryTest {
         override fun getCacheDir(): File = rootCacheDir
     }
 
-    private fun fakeElfBytes(tag: String): ByteArray =
-        byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()) +
-            tag.toByteArray(Charsets.UTF_8)
+    private fun fakeElfBytes(tag: String): ByteArray {
+        // 标准 20 字节 ELF64 LE ET_DYN EM_AARCH64 (183 = 0x00B7) 头，匹配默认测试 ABI arm64-v8a
+        val header =
+            ByteArray(20).apply {
+                this[0] = 0x7F
+                this[1] = 'E'.code.toByte()
+                this[2] = 'L'.code.toByte()
+                this[3] = 'F'.code.toByte()
+                this[4] = 2 // ELFCLASS64
+                this[5] = 1 // ELFDATA2LSB
+                this[6] = 1 // EV_CURRENT
+                this[16] = 3 // ET_DYN
+                this[17] = 0
+                this[18] = 183.toByte() // EM_AARCH64
+                this[19] = 0
+            }
+        return header + tag.toByteArray(Charsets.UTF_8)
+    }
 
     @Test
     fun `config last-known-good snapshot supports one-shot rollback without loop`() {

@@ -2,6 +2,7 @@ package info.loveyu.mfca.debug
 
 import info.loveyu.mfca.util.network.CellTowerInfo
 import info.loveyu.mfca.util.network.NetworkChecker
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.BindException
 import org.junit.Assert.assertEquals
@@ -9,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class DebugApiCoreTest {
@@ -236,5 +238,58 @@ class DebugApiCoreTest {
         assertEquals(-95, json.getInt("dbm"))
         assertEquals("CMCC", json.getString("operatorName"))
         assertTrue(json.getBoolean("registered"))
+    }
+
+    @Test
+    fun `readRequestBody rejects premature EOF and chunked transfer encoding`() {
+        assertEquals(
+            "hello",
+            DebugApiServer.readRequestBody(
+                mapOf("content-length" to "5"),
+                ByteArrayInputStream("hello".toByteArray()),
+            ),
+        )
+        try {
+            DebugApiServer.readRequestBody(
+                mapOf("content-length" to "10"),
+                ByteArrayInputStream("short".toByteArray()),
+            )
+            fail("Expected IOException on premature EOF")
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains("未完整传输"))
+        }
+        try {
+            DebugApiServer.readRequestBody(
+                mapOf("transfer-encoding" to "chunked", "content-length" to "5"),
+                ByteArrayInputStream("hello".toByteArray()),
+            )
+            fail("Expected LengthRequiredException for chunked")
+        } catch (_: DebugApiServer.LengthRequiredException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun `Syncthing isSameOriginRequest handles IPv6 host literals with and without ports`() {
+        assertTrue(
+            DebugApiSyncthingHandlers.isSameOriginRequest(
+                mapOf("host" to "[::1]:18080", "origin" to "http://[::1]:18080"),
+            ),
+        )
+        assertTrue(
+            DebugApiSyncthingHandlers.isSameOriginRequest(
+                mapOf("host" to "[::1]", "origin" to "http://[::1]"),
+            ),
+        )
+        assertFalse(
+            DebugApiSyncthingHandlers.isSameOriginRequest(
+                mapOf("host" to "[::1]:18080", "origin" to "http://[::1]:9999"),
+            ),
+        )
+        assertFalse(
+            DebugApiSyncthingHandlers.isSameOriginRequest(
+                mapOf("host" to "127.0.0.1:18080", "origin" to "http://evil.example:18080"),
+            ),
+        )
     }
 }

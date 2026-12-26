@@ -1,9 +1,5 @@
 package info.loveyu.mfca.m2m.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.R
 import info.loveyu.mfca.m2m.models.LogLine
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.theme.LogDebugColor
 import info.loveyu.mfca.ui.theme.LogErrorColor
 import info.loveyu.mfca.ui.theme.LogInfoColor
@@ -64,11 +61,14 @@ fun LogLineItem(line: LogLine, index: Int, modifier: Modifier = Modifier) {
             modifier.fillMaxWidth().padding(vertical = 2.dp).pointerInput(index, line.text) {
                 detectTapGestures(
                     onLongPress = {
-                        val cm =
-                            context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         // 复制保留原始完整行，避免丢失源端口与完整时间戳
-                        cm.setPrimaryClip(ClipData.newPlainText("log_line", line.text))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        copyTextSafely(
+                            context = context,
+                            label = "log_line",
+                            text = line.text,
+                            successMsg = "已复制",
+                            tailOnTruncate = true,
+                        )
                     },
                 )
             },

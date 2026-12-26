@@ -7,6 +7,7 @@ use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct OutputInput {
     #[serde(rename = "type")]
     type_field: Option<String>,
@@ -18,6 +19,7 @@ struct OutputInput {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginOutput {
     action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,7 +66,13 @@ pub extern "system" fn Java_info_loveyu_mfca_output_plugin_OutputSlot0_nativePro
             .as_ref()
             .and_then(|b64| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).ok())
             .and_then(|b| String::from_utf8(b).ok())
-            .map(|s| if s.len() > 80 { format!("{}...", &s[..80]) } else { s })
+            .map(|s| {
+                if s.chars().count() > 100 {
+                    format!("{}...", s.chars().take(100).collect::<String>())
+                } else {
+                    s
+                }
+            })
             .unwrap_or_default();
 
         Ok(PluginOutput {

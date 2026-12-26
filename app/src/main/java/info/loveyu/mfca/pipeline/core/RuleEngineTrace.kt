@@ -265,43 +265,52 @@ private fun RuleEngine.traceRule(
 
         // 4. enrich 步骤
         if (!skipStep && transform?.enrich != null) {
-            try {
-                val enriched =
-                    runBlocking {
-                        applyEnrich(transform.enrich, currentData, currentJson, enrichers)
+            if (dryRun && !executeCalls) {
+                enrichTrace =
+                    JSONObject().apply {
+                        put("spec", transform.enrich)
+                        put("applied", false)
+                        put("skippedReason", "dry_run")
                     }
-                if (enriched != null) {
-                    currentData = enriched
-                    currentJson = parseJson(currentData)
-                    enrichTrace =
-                        JSONObject().apply {
-                            put("spec", transform.enrich)
-                            put("applied", true)
-                            put("outputPreview", previewBytes(currentData))
+            } else {
+                try {
+                    val enriched =
+                        runBlocking {
+                            applyEnrich(transform.enrich, currentData, currentJson, enrichers)
                         }
-                } else {
+                    if (enriched != null) {
+                        currentData = enriched
+                        currentJson = parseJson(currentData)
+                        enrichTrace =
+                            JSONObject().apply {
+                                put("spec", transform.enrich)
+                                put("applied", true)
+                                put("outputPreview", previewBytes(currentData))
+                            }
+                    } else {
+                        enrichTrace =
+                            JSONObject().apply {
+                                put("spec", transform.enrich)
+                                put("applied", false)
+                            }
+                    }
+                } catch (e: EnrichAbortException) {
                     enrichTrace =
                         JSONObject().apply {
                             put("spec", transform.enrich)
                             put("applied", false)
+                            put("blocked", true)
+                            put("error", e.message ?: e::class.java.simpleName)
+                        }
+                    skipStep = true
+                } catch (e: Exception) {
+                    enrichTrace =
+                        JSONObject().apply {
+                            put("spec", transform.enrich)
+                            put("applied", false)
+                            put("error", e.message ?: e::class.java.simpleName)
                         }
                 }
-            } catch (e: EnrichAbortException) {
-                enrichTrace =
-                    JSONObject().apply {
-                        put("spec", transform.enrich)
-                        put("applied", false)
-                        put("blocked", true)
-                        put("error", e.message ?: e::class.java.simpleName)
-                    }
-                skipStep = true
-            } catch (e: Exception) {
-                enrichTrace =
-                    JSONObject().apply {
-                        put("spec", transform.enrich)
-                        put("applied", false)
-                        put("error", e.message ?: e::class.java.simpleName)
-                    }
             }
         }
 

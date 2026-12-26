@@ -95,18 +95,38 @@ internal class ScriptRegistry(
         return cacheFile.length() to cacheFile.lastModified()
     }
 
-    /** 读取远端缓存脚本源码，不存在则返回 null。 */
+    /** 删除指定脚本的远端缓存及来源 URL 标记。 */
     @Synchronized
-    fun readRemoteCache(name: String): String? {
+    fun deleteRemoteCache(name: String) {
         val safeName = sanitizeName(name)
+        File(remoteDir, "$safeName.js").delete()
+        File(remoteDir, "$safeName.source_url").delete()
+    }
+
+    /** 读取远端缓存脚本源码；指定 [expectedSourceUrl] 时仅在来源 URL 匹配时返回。 */
+    @Synchronized
+    fun readRemoteCache(
+        name: String,
+        expectedSourceUrl: String? = null,
+    ): String? {
+        val safeName = sanitizeName(name)
+        if (expectedSourceUrl != null && !isRemoteCachedFor(safeName, expectedSourceUrl)) {
+            return null
+        }
         val cacheFile = File(remoteDir, "$safeName.js")
         return if (cacheFile.isFile && cacheFile.length() > 0L) cacheFile.readText() else null
     }
 
-    /** 获取单个远端缓存文件的元数据 (sizeBytes, lastModifiedMs)，仅查文件系统元数据。 */
+    /** 获取单个远端缓存文件的元数据 (sizeBytes, lastModifiedMs)；指定 [expectedSourceUrl] 时校验来源 URL。 */
     @Synchronized
-    fun getRemoteCacheMeta(name: String): Pair<Long, Long>? {
+    fun getRemoteCacheMeta(
+        name: String,
+        expectedSourceUrl: String? = null,
+    ): Pair<Long, Long>? {
         val safeName = sanitizeName(name)
+        if (expectedSourceUrl != null && !isRemoteCachedFor(safeName, expectedSourceUrl)) {
+            return null
+        }
         val cacheFile = File(remoteDir, "$safeName.js")
         return if (cacheFile.isFile && cacheFile.length() > 0L) {
             cacheFile.length() to cacheFile.lastModified()
@@ -115,11 +135,17 @@ internal class ScriptRegistry(
         }
     }
 
-    /** 批量列出所有远端缓存脚本元数据 (name -> (sizeBytes, lastModifiedMs))。 */
+    /** 批量列出所有远端缓存脚本元数据 (name -> (sizeBytes, lastModifiedMs))，可选按期望 URL 过滤。 */
     @Synchronized
-    fun listRemoteCacheMeta(): Map<String, Pair<Long, Long>> =
+    fun listRemoteCacheMeta(
+        expectedUrls: Map<String, String>? = null,
+    ): Map<String, Pair<Long, Long>> =
         remoteDir
             .listFiles { f -> f.isFile && f.extension == "js" && f.length() > 0L }
+            ?.filter { f ->
+                val expected = expectedUrls?.get(f.nameWithoutExtension)
+                expected == null || isRemoteCachedFor(f.nameWithoutExtension, expected)
+            }
             ?.associate { it.nameWithoutExtension to (it.length() to it.lastModified()) }
             ?: emptyMap()
 

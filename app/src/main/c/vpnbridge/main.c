@@ -70,7 +70,11 @@ receive_tun_fd (const char *socket_name, int *out_ctrl_fd)
     struct msghdr msg;
     struct iovec iov;
     char buf[1] = {0};
-    char cmsgbuf[CMSG_SPACE (sizeof (int))];
+    union {
+        char buf[CMSG_SPACE (sizeof (int))];
+        struct cmsghdr align;
+    } cmsgbuf;
+    memset (&cmsgbuf, 0, sizeof (cmsgbuf));
 
     size_t name_len = strlen (socket_name);
     if (name_len == 0 || name_len > sizeof (addr.sun_path) - 2) {
@@ -102,13 +106,34 @@ receive_tun_fd (const char *socket_name, int *out_ctrl_fd)
     iov.iov_len = 1;
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
-    msg.msg_control = cmsgbuf;
-    msg.msg_controllen = sizeof (cmsgbuf);
+    msg.msg_control = cmsgbuf.buf;
+    msg.msg_controllen = sizeof (cmsgbuf.buf);
 
-    ssize_t recv_len = recvmsg (fd, &msg, 0);
+    ssize_t recv_len;
+    do {
+        recv_len = recvmsg (fd, &msg, 0);
+    } while (recv_len < 0 && errno == EINTR);
     if (recv_len <= 0) {
         fprintf (stderr, "recvmsg: %s\n",
                  recv_len == 0 ? "peer closed connection" : strerror (errno));
+        close (fd);
+        return -1;
+    }
+
+    if (msg.msg_flags & MSG_CTRUNC) {
+        fprintf (stderr, "recvmsg: control message truncated\n");
+        for (struct cmsghdr *tc = CMSG_FIRSTHDR (&msg); tc != NULL;
+             tc = CMSG_NXTHDR (&msg, tc)) {
+            if (tc->cmsg_level == SOL_SOCKET && tc->cmsg_type == SCM_RIGHTS
+                && tc->cmsg_len >= CMSG_LEN (sizeof (int))) {
+                size_t count = (tc->cmsg_len - CMSG_LEN (0)) / sizeof (int);
+                for (size_t i = 0; i < count; i++) {
+                    int leaked_fd = -1;
+                    memcpy (&leaked_fd, CMSG_DATA (tc) + i * sizeof (int), sizeof (int));
+                    if (leaked_fd >= 0) close (leaked_fd);
+                }
+            }
+        }
         close (fd);
         return -1;
     }

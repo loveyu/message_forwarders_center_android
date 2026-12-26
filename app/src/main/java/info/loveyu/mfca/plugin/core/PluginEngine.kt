@@ -285,7 +285,7 @@ class PluginEngine(
     }
 
     fun processSerial(
-        inputJsonBuilder: (Int) -> String,
+        inputJsonBuilder: (Int, PluginAppliedResult?) -> String,
         slots: List<Int>,
     ): PluginAppliedResult? {
         var result: PluginAppliedResult? = null
@@ -296,7 +296,7 @@ class PluginEngine(
                 LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_FRONT not set")
                 continue
             }
-            val inputJson = inputJsonBuilder(slot)
+            val inputJson = inputJsonBuilder(slot, result)
             val output = processSlot(slot, inputJson) ?: continue
             collectLogs(slot, output)
             when (parseAction(output)) {
@@ -352,7 +352,7 @@ class PluginEngine(
     }
 
     fun processRearSerial(
-        inputJsonBuilder: (Int) -> String,
+        inputJsonBuilder: (Int, PluginAppliedResult?) -> String,
         slots: List<Int>,
     ): PluginAppliedResult? {
         var result: PluginAppliedResult? = null
@@ -363,7 +363,7 @@ class PluginEngine(
                 LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_REAR not set")
                 continue
             }
-            val inputJson = inputJsonBuilder(slot)
+            val inputJson = inputJsonBuilder(slot, result)
             val output = processSlot(slot, inputJson) ?: continue
             collectLogs(slot, output)
             when (parseAction(output)) {

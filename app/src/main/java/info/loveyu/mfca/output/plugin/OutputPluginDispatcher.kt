@@ -3,6 +3,7 @@ package info.loveyu.mfca.output.plugin
 import android.util.Base64
 import info.loveyu.mfca.config.models.OutputPluginConfig
 import info.loveyu.mfca.config.models.PluginMode
+import info.loveyu.mfca.plugin.core.PluginAppliedResult
 import info.loveyu.mfca.plugin.core.PluginEngine
 import org.json.JSONObject
 
@@ -25,11 +26,13 @@ class OutputPluginDispatcher(
         val slots = config.front.slots
         if (slots.isEmpty()) return data to headers
 
-        val baseJson = buildOutputInput(outputName, outputTypeName, data, headers, ruleName, source)
         val result = when (config.front.mode) {
-            PluginMode.PARALLEL -> engine.processParallel(baseJson, slots)
+            PluginMode.PARALLEL -> engine.processParallel(
+                buildOutputInput(outputName, outputTypeName, data, headers, ruleName, source, null),
+                slots,
+            )
             else -> engine.processSerial(
-                { buildOutputInput(outputName, outputTypeName, data, headers, ruleName, source) },
+                { _, prev -> buildOutputInput(outputName, outputTypeName, data, headers, ruleName, source, prev) },
                 slots,
             )
         }
@@ -56,19 +59,20 @@ class OutputPluginDispatcher(
         headers: Map<String, String>,
         ruleName: String,
         source: String,
+        prev: PluginAppliedResult?,
     ): String {
+        val dataBase64 = prev?.dataBase64 ?: Base64.encodeToString(data, Base64.NO_WRAP)
+        val mergedHeaders = if (prev?.headers != null) headers + prev.headers else headers
+        val baseMetadata = mapOf("rule" to ruleName, "source" to source, "outputName" to outputName)
+        val mergedMetadata = if (prev?.metadata != null) baseMetadata + prev.metadata else baseMetadata
         return JSONObject().apply {
             put("version", 1)
             put("type", "output")
             put("source", outputName)
             put("outputType", outputTypeName)
-            put("dataBase64", Base64.encodeToString(data, Base64.NO_WRAP))
-            put("headers", JSONObject(headers))
-            put("metadata", JSONObject().apply {
-                put("rule", ruleName)
-                put("source", source)
-                put("outputName", outputName)
-            })
+            put("dataBase64", dataBase64)
+            put("headers", JSONObject(mergedHeaders))
+            put("metadata", JSONObject(mergedMetadata))
         }.toString()
     }
 }

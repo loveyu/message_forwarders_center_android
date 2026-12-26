@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   Alert,
+  App as AntdApp,
   Button,
   Divider,
   Drawer,
@@ -12,7 +13,6 @@ import {
   Switch,
   Tag,
   Typography,
-  message,
 } from "antd"
 import { PlayCircleOutlined, SaveOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
@@ -44,6 +44,7 @@ interface TermuxConfigFormValues {
  * 2. 外部 Termux / 专用包插件参数配置（包名、Service、Action、权限与默认目录）。
  */
 export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExecDrawerProps) {
+  const { message } = AntdApp.useApp()
   const [runtime, setRuntime] = useState<ShellRuntimeType>("termux")
   const [command, setCommand] = useState("uname -a && id")
   const [stdinText, setStdinText] = useState("")
@@ -55,10 +56,16 @@ export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExe
   const [installingCli, setInstallingCli] = useState(false)
   const [saving, setSaving] = useState(false)
   const [form] = Form.useForm<TermuxConfigFormValues>()
+  const initializedForOpenRef = useRef(false)
 
-  // 仅在抽屉由关到开时初始化表单，避免编辑期间被后台 env 刷新静默覆写草稿
+  // 每次打开抽屉并在 env 就绪后初始化一次表单，避免编辑期间被后台 env 刷新静默覆写草稿
   useEffect(() => {
-    if (!open || !env) return
+    if (!open) {
+      initializedForOpenRef.current = false
+      return
+    }
+    if (!env || initializedForOpenRef.current) return
+    initializedForOpenRef.current = true
     form.setFieldsValue({
       defaultRuntime: env.termux.defaultRuntime,
       packageName: env.termux.packageName,
@@ -67,8 +74,7 @@ export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExe
       permission: env.termux.permission,
       workDir: env.termux.workDir,
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, form])
+  }, [open, env, form])
 
   const handleExec = async () => {
     const trimmed = command.trim()
@@ -116,13 +122,16 @@ export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExe
   }
 
   const handleSaveConfig = async () => {
-    const values = await form.validateFields()
     setSaving(true)
     try {
+      const values = await form.validateFields()
       const next = await debugApi.updateTerminalConfig(values)
       onEnvUpdated(next)
       message.success("已保存 Termux / 专用包配置")
     } catch (err) {
+      if (err && typeof err === "object" && "errorFields" in err) {
+        return
+      }
       message.error(err instanceof Error ? err.message : "保存配置失败")
     } finally {
       setSaving(false)

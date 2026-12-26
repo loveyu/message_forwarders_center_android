@@ -1,5 +1,7 @@
 package info.loveyu.mfca.plugin
 
+import java.io.File
+
 /**
  * Plugin core for m2m.
  *
@@ -13,6 +15,7 @@ class M2mPluginCore : PluginCore {
     @Volatile private var trafficStatsNativeSupported = true
 
     override fun load(soPath: String) {
+        runCatching { File(soPath).setWritable(false, false) }
         System.load(soPath)
         loaded = true
         everLoadedInProcess = true

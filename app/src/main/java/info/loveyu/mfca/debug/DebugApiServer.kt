@@ -7,6 +7,7 @@ import info.loveyu.mfca.util.http.BoundedNanoHttpdRunner
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.URLDecoder
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -165,6 +166,46 @@ internal class DebugApiServer(
                 result[key] = value
             }
             return result
+        }
+
+        internal fun readRequestBody(
+            headers: Map<String, String>,
+            input: InputStream,
+            maxBodyBytes: Int = MAX_BODY_BYTES,
+        ): String {
+            val rawLength = headers["content-length"]?.trim()
+            val transferEncoding = headers["transfer-encoding"]?.trim()
+            // 凡含 Transfer-Encoding: chunked（即便同时带 Content-Length）均明确拒绝，防 RFC 9112 帧错位
+            if (transferEncoding?.contains("chunked", ignoreCase = true) == true) {
+                throw LengthRequiredException("暂不支持 chunked 编码，请提供 Content-Length")
+            }
+            val contentLength =
+                if (rawLength == null) {
+                    0L
+                } else {
+                    rawLength.toLongOrNull()?.takeIf { it >= 0L }
+                        ?: throw IOException("无效的 Content-Length: $rawLength")
+                }
+            if (contentLength == 0L) return ""
+            if (contentLength > maxBodyBytes) {
+                throw PayloadTooLargeException("请求体超过限制 (${maxBodyBytes} bytes)")
+            }
+
+            val expected = contentLength.toInt()
+            val output = ByteArrayOutputStream(expected.coerceAtMost(65_536))
+            val buffer = ByteArray(8_192)
+            var remaining = expected
+
+            while (remaining > 0) {
+                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read == -1) break
+                output.write(buffer, 0, read)
+                remaining -= read
+            }
+            if (remaining > 0) {
+                throw IOException("请求体未完整传输")
+            }
+            return output.toString(Charsets.UTF_8.name())
         }
     }
 
@@ -542,7 +583,7 @@ internal class DebugApiServer(
                 Response.Status.METHOD_NOT_ALLOWED,
                 MIME_PLAINTEXT,
                 "Method Not Allowed",
-            )
+            ).apply { addHeader("Connection", "close") }
         }
         val assetPath =
             resolveWebAssetPath(uri)
@@ -609,39 +650,8 @@ internal class DebugApiServer(
         return response
     }
 
-    private fun readRequestBody(session: IHTTPSession): String {
-        val rawLength = session.headers["content-length"]?.trim()
-        val transferEncoding = session.headers["transfer-encoding"]?.trim()
-        // 凡含 Transfer-Encoding: chunked（即便同时带 Content-Length）均明确拒绝，防 RFC 9112 帧错位
-        if (transferEncoding?.contains("chunked", ignoreCase = true) == true) {
-            throw LengthRequiredException("暂不支持 chunked 编码，请提供 Content-Length")
-        }
-        val contentLength =
-            if (rawLength == null) {
-                0L
-            } else {
-                rawLength.toLongOrNull()?.takeIf { it >= 0L }
-                    ?: throw IOException("无效的 Content-Length: $rawLength")
-            }
-        if (contentLength == 0L) return ""
-        if (contentLength > MAX_BODY_BYTES) {
-            throw PayloadTooLargeException("请求体超过限制 (${MAX_BODY_BYTES} bytes)")
-        }
-
-        val expected = contentLength.toInt()
-        val output = ByteArrayOutputStream(expected.coerceAtMost(65_536))
-        val buffer = ByteArray(8_192)
-        var remaining = expected
-        val input = session.inputStream
-
-        while (remaining > 0) {
-            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-            if (read == -1) break
-            output.write(buffer, 0, read)
-            remaining -= read
-        }
-        return output.toString(Charsets.UTF_8.name())
-    }
+    private fun readRequestBody(session: IHTTPSession): String =
+        readRequestBody(session.headers, session.inputStream)
 
     private fun jsonResponse(status: Response.Status, body: JSONObject): Response {
         return newFixedLengthResponse(status, MIME_JSON, body.toString())
@@ -658,9 +668,9 @@ internal class DebugApiServer(
         }
     }
 
-    private class PayloadTooLargeException(message: String) : IOException(message)
+    internal class PayloadTooLargeException(message: String) : IOException(message)
 
-    private class LengthRequiredException(message: String) : IOException(message)
+    internal class LengthRequiredException(message: String) : IOException(message)
 }
 
 internal data class ApiResult(

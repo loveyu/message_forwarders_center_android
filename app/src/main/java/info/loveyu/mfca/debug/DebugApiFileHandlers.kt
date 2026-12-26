@@ -30,6 +30,29 @@ internal class DebugApiFileHandlers(
         private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val MIME_JSON = "application/json; charset=utf-8"
 
+        // data 根下高敏凭据文件黑名单，禁止通过远程调试文件接口浏览、下载、上传或删除
+        private val RESTRICTED_DATA_PATHS =
+            setOf(
+                "plugins/syncthing/.api_key",
+                "plugins/syncthing/home/key.pem",
+                "plugins/syncthing/home/cert.pem",
+            )
+
+        internal fun isRestrictedFile(rootKey: String, relativePath: String): Boolean {
+            if (rootKey != "data") return false
+            val normalized = relativePath.trim().trim('/').replace('\\', '/').lowercase()
+            return normalized in RESTRICTED_DATA_PATHS
+        }
+
+        internal fun isRestrictedTarget(rootKey: String, rootDir: File, targetCanon: File): Boolean {
+            if (rootKey != "data") return false
+            val rootCanon = runCatching { rootDir.canonicalFile }.getOrNull() ?: return true
+            val rootPrefix = rootCanon.path.trimEnd(File.separatorChar) + File.separator
+            if (!targetCanon.path.startsWith(rootPrefix)) return false
+            val rel = targetCanon.path.removePrefix(rootPrefix).replace(File.separatorChar, '/')
+            return isRestrictedFile(rootKey, rel)
+        }
+
         /**
          * 校验相对路径并解析为根目录下的规范文件对象，阻止 `..` 路径穿越或软链逃逸。
          * [allowRoot] 为 true 且 [relativePath] 为空时返回根目录本身。
@@ -121,10 +144,13 @@ internal class DebugApiFileHandlers(
 
         val items = JSONArray()
         children.forEach { file ->
+            val canonPath = runCatching { file.canonicalFile.path }.getOrNull() ?: return@forEach
+            if (!canonPath.startsWith(rootPrefix)) return@forEach
             val relPath =
-                file.canonicalFile.path
+                canonPath
                     .removePrefix(rootPrefix)
                     .replace(File.separatorChar, '/')
+            if (isRestrictedFile(root.key, relPath)) return@forEach
             items.put(
                 JSONObject().apply {
                     put("name", file.name)
@@ -173,6 +199,9 @@ internal class DebugApiFileHandlers(
         val file =
             resolveSafePath(root.dir, rawPath, allowRoot = false)
                 ?: return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "非法路径")
+        if (isRestrictedTarget(root.key, root.dir, file)) {
+            return errorResponse(NanoHTTPD.Response.Status.FORBIDDEN, "禁止访问敏感凭据文件")
+        }
         if (!file.exists() || !file.isFile) {
             return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND, "文件不存在")
         }
@@ -208,13 +237,32 @@ internal class DebugApiFileHandlers(
     ): NanoHTTPD.Response {
         val root =
             resolveRoot(query["root"])
-                ?: return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "不支持的 root 参数")
+                ?: return errorResponse(
+                    NanoHTTPD.Response.Status.BAD_REQUEST,
+                    "不支持的 root 参数",
+                    closeConnection = true,
+                )
         val rawPath = query["path"].orEmpty()
         val target =
             resolveSafePath(root.dir, rawPath, allowRoot = false)
-                ?: return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "非法路径")
+                ?: return errorResponse(
+                    NanoHTTPD.Response.Status.BAD_REQUEST,
+                    "非法路径",
+                    closeConnection = true,
+                )
+        if (isRestrictedTarget(root.key, root.dir, target)) {
+            return errorResponse(
+                NanoHTTPD.Response.Status.FORBIDDEN,
+                "禁止覆写敏感凭据文件",
+                closeConnection = true,
+            )
+        }
         if (target.exists() && target.isDirectory) {
-            return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "目标路径是目录")
+            return errorResponse(
+                NanoHTTPD.Response.Status.BAD_REQUEST,
+                "目标路径是目录",
+                closeConnection = true,
+            )
         }
 
         val rawLength = session.headers["content-length"]?.trim()
@@ -223,7 +271,8 @@ internal class DebugApiFileHandlers(
             return errorResponse(
                 NanoHTTPD.Response.Status.LENGTH_REQUIRED,
                 "暂不支持 chunked 编码，请提供 Content-Length",
-            ).apply { addHeader("Connection", "close") }
+                closeConnection = true,
+            )
         }
         val contentLength =
             if (rawLength == null) {
@@ -233,13 +282,15 @@ internal class DebugApiFileHandlers(
                     ?: return errorResponse(
                         NanoHTTPD.Response.Status.BAD_REQUEST,
                         "无效的 Content-Length: $rawLength",
-                    ).apply { addHeader("Connection", "close") }
+                        closeConnection = true,
+                    )
             }
         if (contentLength > MAX_UPLOAD_BYTES) {
             return errorResponse(
                 NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE,
                 "文件大小超过上限 (${MAX_UPLOAD_BYTES / (1024 * 1024)} MB)",
-            ).apply { addHeader("Connection", "close") }
+                closeConnection = true,
+            )
         }
 
         val parent = target.parentFile
@@ -247,6 +298,7 @@ internal class DebugApiFileHandlers(
             return errorResponse(
                 NanoHTTPD.Response.Status.INTERNAL_ERROR,
                 "创建目标目录失败: ${parent.absolutePath}",
+                closeConnection = true,
             )
         }
 
@@ -270,19 +322,23 @@ internal class DebugApiFileHandlers(
             if (written != contentLength) {
                 throw IOException("上传数据不完整: expected=$contentLength, received=$written")
             }
-            if (target.name.endsWith(".so", ignoreCase = true)) {
+            val isSo = target.name.endsWith(".so", ignoreCase = true)
+            if (isSo) {
                 if (!info.loveyu.mfca.plugin.PluginManager.isValidElfFile(staged)) {
-                    throw IllegalArgumentException("上传的 .so 文件无效（非 ELF 格式）: ${target.name}")
+                    throw IllegalArgumentException("上传的 .so 文件无效（非 ELF 格式或架构不匹配）: ${target.name}")
                 }
                 // 替换 .so 前自动备份旧版为 .so.bak，确保新核心不兼容时可立即回滚
                 info.loveyu.mfca.plugin.PluginManager.backupExistingSharedLibrary(target)
             }
             if (!staged.renameTo(target)) {
-                if (target.name.endsWith(".so", ignoreCase = true)) {
+                if (isSo) {
                     throw IOException("无法原子替换共享库: ${target.name}")
                 }
                 staged.copyTo(target, overwrite = true)
                 staged.delete()
+            }
+            if (isSo) {
+                runCatching { target.setWritable(false, false) }
             }
         } catch (e: IllegalArgumentException) {
             runCatching { staged.delete() }
@@ -290,6 +346,7 @@ internal class DebugApiFileHandlers(
             return errorResponse(
                 NanoHTTPD.Response.Status.BAD_REQUEST,
                 e.message ?: "上传文件校验失败",
+                closeConnection = true,
             )
         } catch (e: Exception) {
             runCatching { staged.delete() }
@@ -297,7 +354,11 @@ internal class DebugApiFileHandlers(
             return errorResponse(
                 NanoHTTPD.Response.Status.INTERNAL_ERROR,
                 "文件上传失败: ${e.message}",
+                closeConnection = true,
             )
+        } catch (t: Throwable) {
+            runCatching { staged.delete() }
+            throw t
         }
 
         LogManager.logInfo(TAG, "文件上传成功 ${root.key}:$rawPath (${written} bytes)")
@@ -327,6 +388,9 @@ internal class DebugApiFileHandlers(
         val target =
             resolveSafePath(root.dir, rawPath, allowRoot = false)
                 ?: return ApiResult.error(NanoHTTPD.Response.Status.BAD_REQUEST, "非法路径或禁止删除根目录")
+        if (isRestrictedTarget(root.key, root.dir, target)) {
+            return ApiResult.error(NanoHTTPD.Response.Status.FORBIDDEN, "禁止删除敏感凭据文件")
+        }
         if (!target.exists()) {
             return ApiResult.error(NanoHTTPD.Response.Status.NOT_FOUND, "文件或目录不存在")
         }
@@ -350,12 +414,15 @@ internal class DebugApiFileHandlers(
     private fun errorResponse(
         status: NanoHTTPD.Response.Status,
         message: String,
+        closeConnection: Boolean = false,
     ): NanoHTTPD.Response {
         val payload =
             JSONObject().apply {
                 put("ok", false)
                 put("error", message)
             }
-        return NanoHTTPD.newFixedLengthResponse(status, MIME_JSON, payload.toString())
+        return NanoHTTPD.newFixedLengthResponse(status, MIME_JSON, payload.toString()).apply {
+            if (closeConnection) addHeader("Connection", "close")
+        }
     }
 }

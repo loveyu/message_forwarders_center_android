@@ -148,10 +148,13 @@ export function AppCheckTab() {
     }
   }
 
+  const initialCheckedRef = useRef(false)
   useEffect(() => {
+    if (!token || authRequired || initialCheckedRef.current) return
+    initialCheckedRef.current = true
     runMutation.mutate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [token, authRequired])
 
   const openEditor = (target: AppCheckTarget | null) => {
     if (target) {

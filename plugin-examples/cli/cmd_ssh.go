@@ -420,6 +420,17 @@ func runScp(inv *Invocation) int {
 	}
 	defer sc.Close()
 
+	scpDone := make(chan struct{})
+	defer close(scpDone)
+	go func() {
+		select {
+		case <-inv.Ctx.Done():
+			_ = sc.Close()
+			_ = sshClient.Close()
+		case <-scpDone:
+		}
+	}()
+
 	if upload {
 		lf, err := os.Open(localPath)
 		if err != nil {
@@ -514,14 +525,31 @@ func runSftp(inv *Invocation) int {
 	}
 	defer sc.Close()
 
+	sftpDone := make(chan struct{})
+	defer close(sftpDone)
+	go func() {
+		select {
+		case <-inv.Ctx.Done():
+			_ = sc.Close()
+			_ = sshClient.Close()
+		case <-sftpDone:
+		}
+	}()
+
 	remoteCwd, err := sc.Getwd()
 	if err != nil {
 		remoteCwd = "/"
 	}
 	reader := bufio.NewScanner(inv.Stdin)
 	for {
+		if inv.Ctx.Err() != nil {
+			return 130
+		}
 		_, _ = fmt.Fprint(inv.Stdout, "sftp> ")
 		if !reader.Scan() {
+			if inv.Ctx.Err() != nil {
+				return 130
+			}
 			break
 		}
 		fields := strings.Fields(strings.TrimSpace(reader.Text()))

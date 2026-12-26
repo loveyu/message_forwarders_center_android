@@ -36,6 +36,7 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
 
     private val memoryCache = ConcurrentHashMap<String, String>()

@@ -1,7 +1,9 @@
 package info.loveyu.mfca.ui.popup
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -9,6 +11,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
 
 /**
  * 本地 HTML 模式注入的受限 JS 桥接对象（仅暴露 `resolve` 与 `close`）。
@@ -58,6 +62,7 @@ internal fun PopupWebView(
     html: String?,
     url: String?,
     onWebViewReady: (WebView) -> Unit,
+    onWebViewRelease: (WebView) -> Unit = {},
     onUrlChanged: (String) -> Unit,
     onResolve: (String?) -> Unit,
     onClose: () -> Unit,
@@ -85,10 +90,15 @@ internal fun PopupWebView(
                         loadWithOverviewMode = true
                         builtInZoomControls = true
                         displayZoomControls = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        mixedContentMode =
+                            if (mode == PopupMode.URL) {
+                                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            } else {
+                                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            }
                     }
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    CookieManager.getInstance().setAcceptCookie(mode == PopupMode.URL)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
 
                     if (mode == PopupMode.HTML) {
                         addJavascriptInterface(
@@ -123,7 +133,40 @@ internal fun PopupWebView(
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?,
-                            ): Boolean = false
+                            ): Boolean {
+                                val uri = request?.url ?: return true
+                                val scheme = uri.scheme?.lowercase()
+                                return when (mode) {
+                                    PopupMode.HTML -> {
+                                        if (uri.toString() == "about:blank") return false
+                                        if (scheme == "http" || scheme == "https") {
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, uri).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        true
+                                    }
+                                    PopupMode.URL -> scheme != "http" && scheme != "https"
+                                    PopupMode.CARD -> true
+                                }
+                            }
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): WebResourceResponse? {
+                                if (mode != PopupMode.HTML) return null
+                                val uri = request?.url ?: return forbiddenResponse()
+                                val scheme = uri.scheme?.lowercase()
+                                if (uri.toString() == "about:blank" || scheme == "data") {
+                                    return null
+                                }
+                                return forbiddenResponse()
+                            }
                         }
 
                     webChromeClient =
@@ -149,8 +192,12 @@ internal fun PopupWebView(
                             )
                         }
                         PopupMode.URL -> {
-                            if (!url.isNullOrBlank()) {
-                                loadUrl(url)
+                            val target = url?.trim().orEmpty()
+                            val targetScheme = Uri.parse(target).scheme?.lowercase()
+                            if (targetScheme == "http" || targetScheme == "https") {
+                                loadUrl(target)
+                            } else {
+                                isLoading = false
                             }
                         }
                         PopupMode.CARD -> Unit
@@ -158,10 +205,12 @@ internal fun PopupWebView(
                 }
             },
             onRelease = { webView ->
+                onWebViewRelease(webView)
                 webView.stopLoading()
                 if (mode == PopupMode.HTML) {
                     webView.removeJavascriptInterface("FlowGate")
                 }
+                (webView.parent as? ViewGroup)?.removeView(webView)
                 webView.destroy()
             },
         )
@@ -177,3 +226,13 @@ internal fun PopupWebView(
         }
     }
 }
+
+private fun forbiddenResponse(): WebResourceResponse =
+    WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Forbidden",
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0)),
+    )

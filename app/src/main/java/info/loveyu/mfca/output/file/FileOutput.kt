@@ -81,7 +81,7 @@ class FileOutput(
             val eof = options["eof"] as? String
             val append = options["append"] as? Boolean ?: false
             val overwrite = options["overwrite"] as? Boolean ?: false
-            val bufferSizeOpt = options["buffer"] as? Int
+            val bufferSizeOpt = (options["buffer"] as? Number)?.toInt()
             val maxIdleMs = parseDuration(options["bufferMaxIdle"] ?: "5m")
 
             val dataToWrite = if (eof != null) {
@@ -110,9 +110,9 @@ class FileOutput(
                 return
             }
 
-            // 缓冲写入路径：append + 已配置 bufferSize
+            // 缓冲写入路径：append + 正数 bufferSize（buffer <= 0 走无缓冲写入）
             val effectiveBufferSize = when {
-                bufferSizeOpt != null -> bufferSizeOpt
+                bufferSizeOpt != null -> bufferSizeOpt.takeIf { it > 0 }
                 append -> 8192 // append 模式默认 8KB 缓冲
                 else -> null
             }
@@ -245,6 +245,8 @@ class FileOutput(
         private val outputName: String,
     ) {
         private var outputStream: java.io.BufferedOutputStream? = null
+        private var openedDev: Long = -1L
+        private var openedIno: Long = -1L
         var lastAccessMs: Long = System.currentTimeMillis()
         var isDirty: Boolean = false
         private var closed: Boolean = false
@@ -254,10 +256,25 @@ class FileOutput(
         fun writeIfOpen(data: ByteArray): Boolean {
             synchronized(lock) {
                 if (closed) return false
+                // 校验目标路径未被删除或轮转替换（inode 变化时关闭旧流重建）
+                if (outputStream != null && openedIno != -1L) {
+                    val currentStat = runCatching { android.system.Os.stat(resolvedPath) }.getOrNull()
+                    if (currentStat == null || currentStat.st_dev != openedDev || currentStat.st_ino != openedIno) {
+                        runCatching { outputStream?.close() }
+                        outputStream = null
+                        openedDev = -1L
+                        openedIno = -1L
+                        isDirty = false
+                    }
+                }
                 val os = outputStream ?: run {
                     val f = File(resolvedPath)
                     f.parentFile?.mkdirs()
-                    java.io.BufferedOutputStream(FileOutputStream(f, true), bufferSize).also {
+                    val fos = FileOutputStream(f, true)
+                    val st = runCatching { android.system.Os.fstat(fos.fd) }.getOrNull()
+                    openedDev = st?.st_dev ?: -1L
+                    openedIno = st?.st_ino ?: -1L
+                    java.io.BufferedOutputStream(fos, bufferSize).also {
                         outputStream = it
                     }
                 }
@@ -289,6 +306,8 @@ class FileOutput(
                 closed = true
                 runCatching { outputStream?.close() }
                 outputStream = null
+                openedDev = -1L
+                openedIno = -1L
                 return true
             }
         }
@@ -303,6 +322,8 @@ class FileOutput(
                     LogManager.logDebug("FILE", "Error closing stream via $outputName: $resolvedPath - ${e.message}")
                 }
                 outputStream = null
+                openedDev = -1L
+                openedIno = -1L
             }
         }
     }

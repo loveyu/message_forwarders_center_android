@@ -9,7 +9,11 @@ import info.loveyu.mfca.queue.QueueItem
 import info.loveyu.mfca.syncthing.SyncthingPluginManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /**
@@ -43,10 +47,17 @@ internal class SyncthingOutput(
 
     companion object {
         private const val TAG = "SYNCTHING_OUT"
+        private const val MAX_QUEUED_TASKS = 64
 
-        // 单线程顺序执行规则动作，配合 SyncthingPluginManager 内部锁与防抖调度器消除并发乱序与频繁重启
+        // 单线程有界队列顺序执行规则动作，配合 SyncthingPluginManager 内部锁与防抖调度器消除并发乱序与队列堆积
         private val worker =
-            Executors.newSingleThreadExecutor { r ->
+            ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                ArrayBlockingQueue(MAX_QUEUED_TASKS),
+            ) { r ->
                 Thread(r, "fg-syncthing-output").apply { isDaemon = true }
             }
 
@@ -105,66 +116,86 @@ internal class SyncthingOutput(
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        val delivered = AtomicBoolean(false)
+        fun deliverOnce(ok: Boolean) {
+            if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
+        }
+
         val reason = unavailableReason()
         if (reason != null) {
             LogManager.logWarn(TAG, "[$name] 跳过执行: $reason")
-            callback?.invoke(false)
+            deliverOnce(false)
             return
         }
         val spec = parseOptions(config.options)
         val action = resolveAction(spec, item.data)
         if (action == null) {
             LogManager.logWarn(TAG, "[$name] 未指定有效的 Syncthing 动作（options.action 或消息体）")
-            callback?.invoke(false)
+            deliverOnce(false)
             return
         }
 
         val appCtx = context.applicationContext
-        worker.execute {
-            val result =
-                when (action) {
-                    Action.PROXY_ENABLE ->
-                        SyncthingPluginManager.setProxyEnabled(
-                            context = appCtx,
-                            enabled = true,
-                            debounced = spec.debounceMs > 0L,
-                            debounceMs = spec.debounceMs,
+        try {
+            worker.execute {
+                var ok = false
+                try {
+                    val result =
+                        when (action) {
+                            Action.PROXY_ENABLE ->
+                                SyncthingPluginManager.setProxyEnabled(
+                                    context = appCtx,
+                                    enabled = true,
+                                    debounced = spec.debounceMs > 0L,
+                                    debounceMs = spec.debounceMs,
+                                )
+                            Action.PROXY_DISABLE ->
+                                SyncthingPluginManager.setProxyEnabled(
+                                    context = appCtx,
+                                    enabled = false,
+                                    debounced = spec.debounceMs > 0L,
+                                    debounceMs = spec.debounceMs,
+                                )
+                            Action.PROXY_TOGGLE ->
+                                SyncthingPluginManager.toggleProxyEnabled(
+                                    context = appCtx,
+                                    debounced = spec.debounceMs > 0L,
+                                    debounceMs = spec.debounceMs,
+                                )
+                            Action.START -> SyncthingPluginManager.start(appCtx, updateModeToManual = true)
+                            Action.STOP -> SyncthingPluginManager.stopAndWait(appCtx, updateModeToManual = true)
+                            Action.RESTART -> SyncthingPluginManager.restart(appCtx)
+                        }
+                    ok = result.isSuccess
+                    result.onSuccess { status ->
+                        val isDebouncedProxyAction =
+                            spec.debounceMs > 0L &&
+                                action in setOf(Action.PROXY_ENABLE, Action.PROXY_DISABLE, Action.PROXY_TOGGLE)
+                        val proxyDesc =
+                            if (isDebouncedProxyAction) {
+                                "target=${status.configuredProxy.ifEmpty { "direct" }} (防抖 ${spec.debounceMs}ms 后生效)"
+                            } else {
+                                "effectiveProxy=${status.effectiveProxy.ifEmpty { "direct" }}"
+                            }
+                        LogManager.logInfo(
+                            TAG,
+                            "[$name] 规则动作 $action 已执行 (proxyEnabled=${status.proxyEnabled}, $proxyDesc)",
                         )
-                    Action.PROXY_DISABLE ->
-                        SyncthingPluginManager.setProxyEnabled(
-                            context = appCtx,
-                            enabled = false,
-                            debounced = spec.debounceMs > 0L,
-                            debounceMs = spec.debounceMs,
-                        )
-                    Action.PROXY_TOGGLE ->
-                        SyncthingPluginManager.toggleProxyEnabled(
-                            context = appCtx,
-                            debounced = spec.debounceMs > 0L,
-                            debounceMs = spec.debounceMs,
-                        )
-                    Action.START -> SyncthingPluginManager.start(appCtx, updateModeToManual = true)
-                    Action.STOP -> SyncthingPluginManager.stopAndWait(appCtx, updateModeToManual = true)
-                    Action.RESTART -> SyncthingPluginManager.restart(appCtx)
-                }
-            result.onSuccess { status ->
-                val isDebouncedProxyAction =
-                    spec.debounceMs > 0L &&
-                        action in setOf(Action.PROXY_ENABLE, Action.PROXY_DISABLE, Action.PROXY_TOGGLE)
-                val proxyDesc =
-                    if (isDebouncedProxyAction) {
-                        "target=${status.configuredProxy.ifEmpty { "direct" }} (防抖 ${spec.debounceMs}ms 后生效)"
-                    } else {
-                        "effectiveProxy=${status.effectiveProxy.ifEmpty { "direct" }}"
+                    }.onFailure { e ->
+                        LogManager.logWarn(TAG, "[$name] 规则动作 $action 失败: ${e.message}")
                     }
-                LogManager.logInfo(
-                    TAG,
-                    "[$name] 规则动作 $action 已执行 (proxyEnabled=${status.proxyEnabled}, $proxyDesc)",
-                )
-            }.onFailure { e ->
-                LogManager.logWarn(TAG, "[$name] 规则动作 $action 失败: ${e.message}")
+                } catch (e: Throwable) {
+                    LogManager.logWarn(TAG, "[$name] 规则动作 $action 执行异常: ${e.message}")
+                } finally {
+                    deliverOnce(ok)
+                }
             }
-            callback?.invoke(result.isSuccess)
+        } catch (_: RejectedExecutionException) {
+            LogManager.logWarn(TAG, "[$name] 执行队列已满（>$MAX_QUEUED_TASKS），拒绝本次 Syncthing 动作")
+            deliverOnce(false)
+        } catch (e: Throwable) {
+            LogManager.logWarn(TAG, "[$name] 提交 Syncthing 动作失败: ${e.message}")
+            deliverOnce(false)
         }
     }
 }

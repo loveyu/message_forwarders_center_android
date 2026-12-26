@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.expression
 
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.SensitiveRedactor
 import org.json.JSONObject
 
 internal fun ExpressionEngine.compileFilter(expression: String): CompiledFilter {
@@ -79,7 +80,10 @@ internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, data: By
     val json = try { JSONObject(dataStr) } catch (_: Exception) { null }
     val resolved = resolveFilterTemplate(expression, dataStr, json, headers ?: emptyMap())
     if (LogManager.isDebugEnabled()) {
-        LogManager.logDebug("EXPR", "TwoPhaseFilter: original=${truncateForLog(expression)}, resolved=${truncateForLog(resolved)}")
+        LogManager.logDebug(
+            "EXPR",
+            "TwoPhaseFilter: original=${truncateForLog(SensitiveRedactor.redactText(expression))}, resolved=${redactTwoPhaseResolvedForLog(expression, resolved)}",
+        )
     }
     // 动态展开结果随消息内容变化，不写入 compiledFilters 缓存，避免长期运行 OOM 与滞留消息原文
     return executeFilterUncached(resolved, json, data, headers)
@@ -94,9 +98,28 @@ internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, preParse
     val json = preParsedJson ?: try { JSONObject(dataStr) } catch (_: Exception) { null }
     val resolved = resolveFilterTemplate(expression, dataStr, json, headers ?: emptyMap())
     if (LogManager.isDebugEnabled()) {
-        LogManager.logDebug("EXPR", "TwoPhaseFilter: original=${truncateForLog(expression)}, resolved=${truncateForLog(resolved)}")
+        LogManager.logDebug(
+            "EXPR",
+            "TwoPhaseFilter: original=${truncateForLog(SensitiveRedactor.redactText(expression))}, resolved=${redactTwoPhaseResolvedForLog(expression, resolved)}",
+        )
     }
     return executeFilterUncached(resolved, json, data, headers)
+}
+
+private val HEADER_REF_IN_TEMPLATE_REGEX = Regex("""\{\s*(headers|\$?headers\.([A-Za-z0-9_-]+))\s*\}""")
+
+private fun redactTwoPhaseResolvedForLog(
+    expression: String,
+    resolved: String,
+): String {
+    val referencesSensitiveHeader =
+        HEADER_REF_IN_TEMPLATE_REGEX.findAll(expression).any { m ->
+            val whole = m.groupValues[1]
+            val key = m.groupValues[2]
+            whole == "headers" || SensitiveRedactor.isSensitiveHeader(key)
+        }
+    if (referencesSensitiveHeader) return "***"
+    return truncateForLog(SensitiveRedactor.redactText(resolved))
 }
 
 private val REGEX_QUANTIFIER_REGEX = Regex("""^\d+(?:,\d*)?$""")
@@ -222,7 +245,7 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
             val extracted = resolvePathValue(path, json, headers)
             val result = extracted != null && extracted != JSONObject.NULL
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Filter PATH [${filter.path}] -> extracted=${truncateForLog(extracted)}, result=$result")
+                LogManager.logDebug("EXPR", "Filter PATH [${filter.path}] -> extracted=${redactExpressionValueForLog(path, extracted, headers)}, result=$result")
             }
             result
         }
@@ -241,7 +264,11 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
                     else -> false
                 }
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Filter CMP [${filter.path}] ${filter.operator} [${filter.value}] -> left=${truncateForLog(extracted)}, result=$result")
+                val safeRight = if (isSensitiveHeaderExpr(path)) "***" else truncateForLog(SensitiveRedactor.redactText(value))
+                LogManager.logDebug(
+                    "EXPR",
+                    "Filter CMP [${filter.path}] ${filter.operator} [$safeRight] -> left=${redactExpressionValueForLog(path, extracted, headers)}, result=$result",
+                )
             }
             result
         }

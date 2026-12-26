@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import info.loveyu.mfca.config.models.BackoffConfig
+import info.loveyu.mfca.config.models.BackoffType
 import org.json.JSONObject
 
 /** [SqliteQueue] 的 SQLite 表结构管理与行编解码辅助。 */
@@ -117,6 +119,38 @@ internal object SqliteQueueCodec {
             buildMap { obj.keys().forEach { key -> put(key, obj.getString(key)) } }
         } catch (_: Exception) {
             emptyMap()
+        }
+    }
+
+    /** 计算单条记录序列化后的总字节数，用于校验 Android 2MB CursorWindow 安全上限。 */
+    fun computeSerializedItemBytes(
+        data: ByteArray,
+        serializedMetadata: String,
+        serializedHeaders: String,
+        tag: String,
+    ): Long =
+        data.size.toLong() +
+            serializedMetadata.toByteArray(Charsets.UTF_8).size +
+            serializedHeaders.toByteArray(Charsets.UTF_8).size +
+            tag.toByteArray(Charsets.UTF_8).size
+
+    /** 计算 SQLite 队列退避延迟（防 64 位乘法溢出）。 */
+    fun calculateBackoffMs(backoff: BackoffConfig?, fallbackIntervalMs: Long, retryCount: Int): Long {
+        if (backoff == null) return fallbackIntervalMs.coerceAtLeast(100L)
+        val initialMs = backoff.initial.millis.coerceAtLeast(100L)
+        val maxMs = backoff.max.millis.coerceAtLeast(initialMs)
+        return when (backoff.type) {
+            BackoffType.exponential -> {
+                val shift = retryCount.coerceIn(0, 30)
+                val multiplier = 1L shl shift
+                val delay = if (initialMs > Long.MAX_VALUE / multiplier) maxMs else initialMs * multiplier
+                minOf(delay, maxMs)
+            }
+            BackoffType.linear -> {
+                val factor = (retryCount + 1).coerceAtLeast(1).toLong()
+                val delay = if (initialMs > Long.MAX_VALUE / factor) maxMs else initialMs * factor
+                minOf(delay, maxMs)
+            }
         }
     }
 }

@@ -4,10 +4,56 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.define
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 单次脚本执行的截止时间与主动取消控制器。
+ *
+ * 用于在脚本超时时主动打断阻塞在宿主原生回调中的在途 HTTP Call 或弹窗等待。
+ */
+class ScriptExecutionControl(
+    val deadlineMs: Long,
+) {
+    private val cancelled = AtomicBoolean(false)
+    private val timedOut = AtomicBoolean(false)
+    private val cancelHooks = CopyOnWriteArrayList<() -> Unit>()
+
+    fun remainingMs(): Long = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    fun isCancelled(): Boolean = cancelled.get()
+
+    fun isTimedOut(): Boolean = timedOut.get()
+
+    /** 注册取消钩子并返回注销句柄；若当前已取消则立即执行钩子。 */
+    fun registerCancelHook(hook: () -> Unit): () -> Unit {
+        if (cancelled.get()) {
+            runCatching { hook() }
+            return {}
+        }
+        cancelHooks.add(hook)
+        if (cancelled.get()) {
+            cancelHooks.remove(hook)
+            runCatching { hook() }
+            return {}
+        }
+        return { cancelHooks.remove(hook) }
+    }
+
+    internal fun cancel(dueToTimeout: Boolean = false) {
+        if (dueToTimeout) timedOut.set(true)
+        if (cancelled.compareAndSet(false, true)) {
+            val snapshot = cancelHooks.toList()
+            cancelHooks.clear()
+            snapshot.forEach { runCatching { it() } }
+        }
+    }
+}
 
 /**
  * QuickJS 独立脚本执行引擎。
@@ -16,7 +62,7 @@ import java.util.Collections
  * 通过独立超时控制与异常捕获避免脚本阻塞或拖垮宿主服务。
  */
 class ScriptEngine(
-    private val hostInstaller: (suspend (QuickJs, ScriptExecutionContext, MutableList<String>) -> Unit)? = null,
+    private val hostInstaller: (suspend (QuickJs, ScriptExecutionContext, MutableList<String>, ScriptExecutionControl) -> Unit)? = null,
 ) {
     /**
      * 同步执行一段 JavaScript 脚本。
@@ -30,16 +76,22 @@ class ScriptEngine(
     ): ScriptResult {
         val startMs = System.currentTimeMillis()
         val capturedLogs = BoundedScriptLogList()
+        val control = ScriptExecutionControl(deadlineMs = startMs + context.timeoutMs)
 
         return try {
             val output =
                 runBlocking(Dispatchers.IO) {
                     val quickJs = QuickJs.create(Dispatchers.IO)
+                    val watchdog =
+                        launch(Dispatchers.Default) {
+                            delay(context.timeoutMs)
+                            control.cancel(dueToTimeout = true)
+                        }
                     try {
                         // 超时硬中断：防止死循环无法响应协程取消
                         quickJs.evaluationTimeoutMillis = context.timeoutMs
                         installBaseConsole(quickJs, capturedLogs)
-                        hostInstaller?.invoke(quickJs, context, capturedLogs)
+                        hostInstaller?.invoke(quickJs, context, capturedLogs, control)
 
                         // 注入标准化 event 与 config 对象
                         val eventExpr =
@@ -59,9 +111,20 @@ class ScriptEngine(
                             formatOutput(raw)
                         }
                     } finally {
+                        watchdog.cancel()
+                        control.cancel()
                         quickJs.close()
                     }
                 }
+
+            if (control.isTimedOut()) {
+                return ScriptResult(
+                    ok = false,
+                    logs = capturedLogs.toList(),
+                    error = "脚本执行超时（>${context.timeoutMs}ms）",
+                    durationMs = System.currentTimeMillis() - startMs,
+                )
+            }
 
             ScriptResult(
                 ok = true,
@@ -70,6 +133,7 @@ class ScriptEngine(
                 durationMs = System.currentTimeMillis() - startMs,
             )
         } catch (e: TimeoutCancellationException) {
+            control.cancel(dueToTimeout = true)
             ScriptResult(
                 ok = false,
                 logs = capturedLogs.toList(),
@@ -77,11 +141,15 @@ class ScriptEngine(
                 durationMs = System.currentTimeMillis() - startMs,
             )
         } catch (e: Exception) {
+            control.cancel()
             val elapsedMs = System.currentTimeMillis() - startMs
             val rawMsg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
             val msg =
-                if (elapsedMs >= context.timeoutMs &&
-                    (rawMsg.contains("stack overflow", ignoreCase = true) || rawMsg.contains("interrupt", ignoreCase = true))
+                if (control.isTimedOut() ||
+                    (
+                        elapsedMs >= context.timeoutMs &&
+                            (rawMsg.contains("stack overflow", ignoreCase = true) || rawMsg.contains("interrupt", ignoreCase = true))
+                    )
                 ) {
                     "脚本执行超时（>${context.timeoutMs}ms，原始中断：$rawMsg）"
                 } else {

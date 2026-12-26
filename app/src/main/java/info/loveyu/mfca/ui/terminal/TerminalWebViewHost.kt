@@ -1,8 +1,6 @@
 package info.loveyu.mfca.ui.terminal
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -19,6 +17,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import info.loveyu.mfca.debug.DebugApiServer
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.util.LogManager
 import java.io.ByteArrayInputStream
 
@@ -128,11 +127,13 @@ internal class TerminalWebViewController(
 
     fun destroy() {
         pageReady = false
-        val view = webView
+        val view = webView ?: return
         webView = null
-        view?.apply {
+        view.apply {
+            stopLoading()
             removeJavascriptInterface("FlowGateTerminalBridge")
             loadUrl("about:blank")
+            (parent as? ViewGroup)?.removeView(this)
             destroy()
         }
     }
@@ -181,10 +182,14 @@ internal class TerminalWebViewController(
                     Toast.makeText(ctx, "终端暂无可复制内容", Toast.LENGTH_SHORT).show()
                     return@post
                 }
-                val cm = ctx.getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("FlowGate Terminal", text))
                 val label = if (source == "selection") "已复制选中内容" else "无选区，已复制当前屏"
-                Toast.makeText(ctx, "$label (${text.length} 字)", Toast.LENGTH_SHORT).show()
+                copyTextSafely(
+                    context = ctx,
+                    label = "FlowGate Terminal",
+                    text = text,
+                    successMsg = "$label (${text.length} 字)",
+                    tailOnTruncate = true,
+                )
             }
         }
 
@@ -215,9 +220,19 @@ internal class TerminalWebViewController(
             view: WebView?,
             request: WebResourceRequest?,
         ): WebResourceResponse? {
-            val uri: Uri = request?.url ?: return null
-            if (!ASSET_HOST.equals(uri.host, ignoreCase = true)) {
+            val uri: Uri = request?.url ?: return forbiddenResponse()
+            val urlStr = uri.toString()
+            if (urlStr == "about:blank" || "data".equals(uri.scheme, ignoreCase = true)) {
                 return null
+            }
+            if (!"https".equals(uri.scheme, ignoreCase = true) ||
+                !ASSET_HOST.equals(uri.host, ignoreCase = true)
+            ) {
+                LogManager.logWarn(
+                    "TERMINAL_WEB",
+                    "拦截终端 WebView 外域子资源请求: ${uri.scheme}://${uri.host}",
+                )
+                return forbiddenResponse()
             }
             val rawPath = uri.path ?: "/terminal-embed.html"
             val assetPath = DebugApiServer.resolveWebAssetPath(rawPath) ?: return notFoundResponse()
@@ -263,6 +278,17 @@ internal class TerminalWebViewController(
                 "Not Found",
                 emptyMap(),
                 ByteArrayInputStream("Asset not found".toByteArray()),
+            )
+        }
+
+        private fun forbiddenResponse(): WebResourceResponse {
+            return WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                403,
+                "Forbidden",
+                emptyMap(),
+                ByteArrayInputStream(ByteArray(0)),
             )
         }
     }

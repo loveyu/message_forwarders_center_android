@@ -2,7 +2,9 @@ import { useCallback, useEffect, useImperativeHandle, useRef, forwardRef } from 
 import { FitAddon } from "@xterm/addon-fit"
 import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
+import { DebugApiError } from "@/core/api/client"
 import { debugApi } from "@/core/api/endpoints"
+import { useAppStore } from "@/core/store/app"
 import { copyTerminalText, extractTerminalVisibleText } from "./clipboard"
 
 export interface XtermViewportHandle {
@@ -46,6 +48,8 @@ function encodeBase64(text: string): string {
  */
 export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>(
   function XtermViewport({ sessionId, fontSize, onSessionExit, onCopySuccess, onError }, ref) {
+    const token = useAppStore((s) => s.token)
+    const authRequired = useAppStore((s) => s.authRequired)
     const containerRef = useRef<HTMLDivElement | null>(null)
     const termRef = useRef<Terminal | null>(null)
     const fitRef = useRef<FitAddon | null>(null)
@@ -83,7 +87,12 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
           })
         }
       } catch (err) {
-        onErrorRef.current?.(err instanceof Error ? err.message : "发送终端输入失败")
+        if (
+          !(err instanceof DebugApiError && err.status === 401) &&
+          !useAppStore.getState().authRequired
+        ) {
+          onErrorRef.current?.(err instanceof Error ? err.message : "发送终端输入失败")
+        }
       } finally {
         flushingRef.current = false
         if (inputBufferRef.current.length > 0) {
@@ -265,11 +274,11 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
       }
     }, [fontSize, sessionId])
 
-    // 切换 sessionId 时重置画布并启动长轮询输出流
+    // 切换 sessionId 或鉴权恢复时重置画布并启动长轮询输出流
     useEffect(() => {
       const term = termRef.current
       const fit = fitRef.current
-      if (!term || !sessionId) return
+      if (!term || !sessionId || !token || authRequired) return
 
       term.reset()
       inputBufferRef.current = ""
@@ -288,6 +297,7 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
 
       const pollLoop = async () => {
         while (!controller.signal.aborted) {
+          if (useAppStore.getState().authRequired) break
           try {
             const chunk = await debugApi.readTerminalOutput(
               {
@@ -312,9 +322,20 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
             }
           } catch (err) {
             if (controller.signal.aborted) break
+            // 鉴权失效时立即退出轮询，避免 401 无限刷屏 Toast
+            if (
+              (err instanceof DebugApiError && err.status === 401) ||
+              useAppStore.getState().authRequired
+            ) {
+              break
+            }
             const msg = err instanceof Error ? err.message : String(err)
             // 会话被关闭或不存在时停止轮询
-            if (msg.includes("不存在") || msg.includes("404")) {
+            if (
+              (err instanceof DebugApiError && err.status === 404) ||
+              msg.includes("不存在") ||
+              msg.includes("404")
+            ) {
               onExitRef.current?.(sessionId, null)
               break
             }
@@ -328,7 +349,7 @@ export const XtermViewport = forwardRef<XtermViewportHandle, XtermViewportProps>
       return () => {
         controller.abort()
       }
-    }, [sessionId])
+    }, [sessionId, token, authRequired])
 
     return (
       <div

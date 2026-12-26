@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -252,18 +253,15 @@ Java_info_loveyu_mfca_shell_PtyNative_nativeKillProcessGroup(
     return res == 0 ? 0 : -errno;
 }
 
-JNIEXPORT jint JNICALL
-Java_info_loveyu_mfca_shell_PtyNative_nativeRead(
+static jint read_fd_into_jbytearray(
     JNIEnv *env,
-    jclass clazz,
     jint fd,
     jbyteArray buffer,
     jint maxLen
 ) {
-    (void)clazz;
-    if (fd < 0 || buffer == NULL || maxLen <= 0) return -EINVAL;
     jsize bufLen = (*env)->GetArrayLength(env, buffer);
     if (maxLen > bufLen) maxLen = bufLen;
+    if (maxLen <= 0) return -EINVAL;
 
     uint8_t stackBuf[4096];
     uint8_t *dst = stackBuf;
@@ -295,6 +293,101 @@ Java_info_loveyu_mfca_shell_PtyNative_nativeRead(
 }
 
 JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeCreateWakePipe(
+    JNIEnv *env,
+    jclass clazz,
+    jintArray jfdsOut
+) {
+    (void)clazz;
+    if (jfdsOut == NULL || (*env)->GetArrayLength(env, jfdsOut) < 2) {
+        return -EINVAL;
+    }
+    int fds[2] = {-1, -1};
+    if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+        return -errno;
+    }
+    jint out[2] = {(jint)fds[0], (jint)fds[1]};
+    (*env)->SetIntArrayRegion(env, jfdsOut, 0, 2, out);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeWakePipe(
+    JNIEnv *env,
+    jclass clazz,
+    jint writeFd
+) {
+    (void)env;
+    (void)clazz;
+    if (writeFd < 0) return -EBADF;
+    uint8_t b = 1;
+    ssize_t n;
+    do {
+        n = write(writeFd, &b, 1);
+    } while (n < 0 && errno == EINTR);
+    if (n == 1) return 0;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return n < 0 ? -errno : -EIO;
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeRead(
+    JNIEnv *env,
+    jclass clazz,
+    jint fd,
+    jbyteArray buffer,
+    jint maxLen
+) {
+    (void)clazz;
+    if (fd < 0 || buffer == NULL || maxLen <= 0) return -EINVAL;
+    return read_fd_into_jbytearray(env, fd, buffer, maxLen);
+}
+
+JNIEXPORT jint JNICALL
+Java_info_loveyu_mfca_shell_PtyNative_nativeReadWithWake(
+    JNIEnv *env,
+    jclass clazz,
+    jint masterFd,
+    jint wakeFd,
+    jbyteArray buffer,
+    jint maxLen
+) {
+    (void)clazz;
+    if (masterFd < 0 || buffer == NULL || maxLen <= 0) return -EINVAL;
+
+    if (wakeFd >= 0) {
+        struct pollfd pfds[2];
+        pfds[0].fd = masterFd;
+        pfds[0].events = POLLIN;
+        pfds[1].fd = wakeFd;
+        pfds[1].events = POLLIN;
+
+        for (;;) {
+            pfds[0].revents = 0;
+            pfds[1].revents = 0;
+            int pr = poll(pfds, 2, -1);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return -errno;
+            }
+            if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
+                uint8_t drain[32];
+                while (read(wakeFd, drain, sizeof(drain)) > 0) {}
+                return 0;
+            }
+            if (pfds[0].revents & POLLNVAL) {
+                return -EBADF;
+            }
+            if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+                break;
+            }
+        }
+    }
+
+    return read_fd_into_jbytearray(env, masterFd, buffer, maxLen);
+}
+
+JNIEXPORT jint JNICALL
 Java_info_loveyu_mfca_shell_PtyNative_nativeWrite(
     JNIEnv *env,
     jclass clazz,
@@ -307,7 +400,7 @@ Java_info_loveyu_mfca_shell_PtyNative_nativeWrite(
     if (fd < 0 || data == NULL || offset < 0 || length < 0) return -EINVAL;
     if (length == 0) return 0;
     jsize arrLen = (*env)->GetArrayLength(env, data);
-    if (offset + length > arrLen) return -EINVAL;
+    if (offset > arrLen || length > arrLen - offset) return -EINVAL;
 
     jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
     if (bytes == NULL) return -ENOMEM;

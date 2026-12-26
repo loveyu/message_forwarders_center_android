@@ -21,7 +21,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,9 +69,14 @@ internal class AppMonitorInput(
                     Thread(r, "app-monitor-$inputName").apply { isDaemon = true }
                 }
             val popExec =
-                Executors.newCachedThreadPool { r ->
-                    Thread(r, "app-monitor-popup-$inputName").apply { isDaemon = true }
-                }
+                ThreadPoolExecutor(
+                    1,
+                    4,
+                    60L,
+                    TimeUnit.SECONDS,
+                    LinkedBlockingQueue(16),
+                    { r -> Thread(r, "app-monitor-popup-$inputName").apply { isDaemon = true } },
+                )
             scheduler = sched
             popupExecutor = popExec
             AppMonitorRegistry.register(this)
@@ -263,27 +270,32 @@ internal class AppMonitorInput(
             AppMonitorPolicy.nextState(prev, result, decidedPopup, nowMs, nextAlertSig)
         }
 
-        if (!running) return result
+        // 通知发送/撤回与 running 校验统一纳入 lifecycleLock，杜绝与 stop() 竞态残留幽灵告警
+        val shouldContinue =
+            synchronized(lifecycleLock) {
+                if (!running) return@synchronized false
+                val notifKey = monitorNotifKey(target.id)
+                if (shouldPostStatusNotif) {
+                    AppCheckNotificationHelper.showAlert(
+                        context = context,
+                        notifKey = notifKey,
+                        result = result,
+                        isLocalTarget = false,
+                        monitorInputName = inputName,
+                    )
+                } else if (shouldRecoverStatusNotif) {
+                    AppCheckNotificationHelper.showRecoveredOrCancel(
+                        context = context,
+                        notifKey = notifKey,
+                        targetName = target.name,
+                        summary = result.summary,
+                        notifyOnRecover = target.popup?.notifyOnRecover == true,
+                    )
+                }
+                true
+            }
+        if (!shouldContinue) return result
         AppMonitorRegistry.notifyStateChanged()
-
-        val notifKey = monitorNotifKey(target.id)
-        if (shouldPostStatusNotif) {
-            AppCheckNotificationHelper.showAlert(
-                context = context,
-                notifKey = notifKey,
-                result = result,
-                isLocalTarget = false,
-                monitorInputName = inputName,
-            )
-        } else if (shouldRecoverStatusNotif) {
-            AppCheckNotificationHelper.showRecoveredOrCancel(
-                context = context,
-                notifKey = notifKey,
-                targetName = target.name,
-                summary = result.summary,
-                notifyOnRecover = target.popup?.notifyOnRecover == true,
-            )
-        }
 
         val kind = decidedPopup
         if (kind != null && target.popup != null) {

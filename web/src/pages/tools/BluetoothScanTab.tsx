@@ -23,6 +23,7 @@ import type {
   BluetoothScanMode,
 } from "@/core/api/toolsTypes"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
+import { useAppStore } from "@/core/store/app"
 import { BluetoothDeviceList } from "./BluetoothDeviceList"
 
 const MODE_OPTIONS: { label: string; value: BluetoothScanMode }[] = [
@@ -38,6 +39,8 @@ interface BluetoothScanTabProps {
 export function BluetoothScanTab({ active }: BluetoothScanTabProps) {
   const { message } = AntdApp.useApp()
   const isMobile = useIsMobile()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [mode, setMode] = useState<BluetoothScanMode>("all")
   const [durationSec, setDurationSec] = useState<number>(8)
   const [hideUnnamed, setHideUnnamed] = useState<boolean>(true)
@@ -47,8 +50,10 @@ export function BluetoothScanTab({ active }: BluetoothScanTabProps) {
   const statusQuery = useQuery({
     queryKey: ["tools", "bluetooth"],
     queryFn: ({ signal }) => debugApi.getBluetoothStatus({ signal }),
-    enabled: active,
-    refetchInterval: (q) => (active && q.state.data?.scanning ? 1200 : false),
+    enabled: active && Boolean(token) && !authRequired,
+    retry: false,
+    refetchInterval: (q) =>
+      active && Boolean(token) && !authRequired && q.state.data?.scanning ? 1200 : false,
   })
 
   useEffect(() => {

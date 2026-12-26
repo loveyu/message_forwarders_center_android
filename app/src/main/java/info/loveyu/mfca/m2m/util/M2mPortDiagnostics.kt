@@ -1,7 +1,9 @@
 package info.loveyu.mfca.m2m.util
 
+import info.loveyu.mfca.m2m.service.MfcaM2mService
 import java.io.File
 import java.io.IOException
+import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -82,6 +84,40 @@ internal object M2mPortDiagnostics {
             if (candidate !in excludePorts) return candidate
         }
         return fallbackPort
+    }
+
+    /**
+     * 为 mihomo `dns.listen` 分配可用的本地端口：优先复用默认 [preferredPort]（1053），
+     * 仅当默认端口在 TCP 或 UDP 上冲突时，在安全非临时区间内探测替代端口。
+     */
+    fun allocateDnsListenPort(
+        preferredPort: Int = MfcaM2mService.M2M_DNS_PORT,
+        excludePorts: Set<Int> = emptySet(),
+        ephemeralRange: IntRange = readEphemeralPortRange(),
+        bindProbe: (Int) -> Boolean = ::isTcpAndUdpPortBindable,
+    ): Int {
+        if (preferredPort !in excludePorts && bindProbe(preferredPort)) {
+            return preferredPort
+        }
+        return allocateInternalVpnPort(
+            excludePorts = excludePorts + preferredPort,
+            ephemeralRange = ephemeralRange,
+            bindProbe = bindProbe,
+        )
+    }
+
+    /** 探测本机端口当前在 TCP 与 UDP 上是否均未占用。 */
+    fun isTcpAndUdpPortBindable(port: Int): Boolean {
+        if (!isPortBindable(port)) return false
+        return try {
+            DatagramSocket(null).use { ds ->
+                ds.reuseAddress = false
+                ds.bind(InetSocketAddress("127.0.0.1", port))
+            }
+            true
+        } catch (_: IOException) {
+            false
+        }
     }
 
     /** 读取系统临时端口区间，无法读取时回退为标准 Linux 默认区间 32768..60999。 */

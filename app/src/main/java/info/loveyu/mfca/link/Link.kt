@@ -33,6 +33,11 @@ interface Link {
     fun send(text: String): Boolean
 
     fun setOnMessageListener(listener: (ByteArray) -> Unit)
+    fun addOnMessageListener(key: String, listener: (ByteArray) -> Unit) {
+        setOnMessageListener(listener)
+    }
+
+    fun removeOnMessageListener(key: String) {}
     fun setOnErrorListener(listener: (Exception) -> Unit)
 
     /**

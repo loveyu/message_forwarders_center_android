@@ -104,4 +104,32 @@ class RuleEngineTraceTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun `traceMessage skips enrich in dryRun when executeCalls is false`() {
+        val yaml =
+            """
+            version: "1.0"
+            rules:
+              - name: r_enrich
+                from: test_in
+                pipeline:
+                  - transform:
+                      enrich: "gotifyIcon:test_link"
+                    to:
+                      - out_a
+            """.trimIndent()
+
+        val engine = RuleEngine(ConfigLoader.loadConfig(yaml))
+        try {
+            val msg = InputMessage(source = "test_in", data = """{"appid":5,"message":"hi"}""".toByteArray())
+            val trace = engine.traceMessage(msg, dryRun = true, executeCalls = false)
+            val step = trace.matchedRules.single().steps.single()
+            assertFalse(step.skipped)
+            assertFalse(step.enrich!!.getBoolean("applied"))
+            assertEquals("dry_run", step.enrich!!.getString("skippedReason"))
+        } finally {
+            engine.shutdown()
+        }
+    }
 }

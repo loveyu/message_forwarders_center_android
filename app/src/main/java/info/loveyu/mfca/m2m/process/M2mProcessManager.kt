@@ -10,11 +10,11 @@ import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.plugin.M2mPluginCore
 import info.loveyu.mfca.util.LogManager
 import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
+import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicLong
 
 object M2mProcessManager {
+    internal const val MAX_CORE_LOG_BYTES = 10L * 1024L * 1024L
     data class RunningCore(
         val candidateName: String,
         val core: M2mPluginCore,
@@ -95,8 +95,14 @@ object M2mProcessManager {
                     val logDir = File(context.cacheDir, "vpn/${sanitize(artifacts.candidate.name)}").apply {
                         mkdirs()
                     }
-                    val stdoutLog = File(logDir, "m2m.stdout.log").apply { writeText("") }
-                    val stderrLog = File(logDir, "m2m.stderr.log").apply { writeText("") }
+                    val stdoutLog = File(logDir, "m2m.stdout.log").also {
+                        truncateLogIfOversized(it)
+                        it.writeText("")
+                    }
+                    val stderrLog = File(logDir, "m2m.stderr.log").also {
+                        truncateLogIfOversized(it)
+                        it.writeText("")
+                    }
                     lastLogFiles = Pair(stdoutLog, stderrLog)
                     LogManager.logInfo(
                         "VPN",
@@ -162,8 +168,14 @@ object M2mProcessManager {
                         }
 
                     Thread {
+                        var tickCount = 0
                         while (!running.stopping && core.isRunning()) {
                             Thread.sleep(1000)
+                            tickCount++
+                            // 周期检查原生日志体积，避免长时间运行后 stdout.log 无限膨胀
+                            if (tickCount % 30 == 0) {
+                                truncateLogIfOversized(stdoutLog)
+                            }
                         }
                         if (!running.stopping) {
                             val tail = readFailureOutput(stdoutLog, stderrLog)
@@ -426,69 +438,16 @@ object M2mProcessManager {
         return logText.lineSequence().any { it.contains(marker, ignoreCase = true) }
     }
 
-    private fun copyGeoFiles(context: Context, workDir: File) {
-        val geoDir = File(context.filesDir, "vpn/geo")
-        if (!geoDir.isDirectory) return
-        val cachedFiles = geoDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".hash") } ?: return
-        val processed = mutableSetOf<String>()
-        for (source in cachedFiles) {
-            val target = File(workDir, source.name)
-            // Use pre-computed hash from download time; auto-generate if missing (backward compat)
-            var sourceHash = GeoFileManager.readSavedHash(source)
-            if (sourceHash == null) {
-                sourceHash = source.md5()
-                val hashFile = File(geoDir, "${source.name}.hash")
-                runCatching { hashFile.writeText(sourceHash) }
-            }
-            val storedHash = target.readSavedHash()
-            if (sourceHash == storedHash && target.exists() && target.length() == source.length()) {
-                LogManager.logDebug("VPN", "Skipping ${source.name}, hash unchanged")
-            } else {
-                runCatching {
-                    // 先写入同目录临时文件再原子替换，避免中途异常留下截断的 geo 数据文件
-                    atomicCopyFile(source, target)
-                    val sourceHashFile = File(geoDir, "${source.name}.hash")
-                    if (sourceHashFile.exists()) {
-                        atomicCopyFile(sourceHashFile, File(workDir, "${source.name}.hash"))
-                    }
-                    LogManager.logDebug("VPN", "Copied geo file ${source.name} to working directory")
-                }
-            }
-            processed.add(source.name)
-        }
-        workDir.listFiles()?.forEach { file ->
-            if (file.isFile && file.name !in processed && !file.name.endsWith(".hash")) {
-                runCatching { file.delete(); File(workDir, "${file.name}.hash").delete() }
-            }
-        }
+    internal fun copyGeoFiles(context: Context, workDir: File) {
+        GeoFileManager.syncGeoFilesToWorkDir(context, workDir)
     }
 
-    private fun atomicCopyFile(source: File, target: File) {
-        val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.absolutePath}")
-        val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
-        try {
-            source.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
-            if (!tmp.renameTo(target)) throw IOException("Failed to rename ${tmp.name} to ${target.name}")
-        } finally {
-            if (tmp.exists()) runCatching { tmp.delete() }
-        }
-    }
-
-    private fun File.md5(): String {
-        val md = MessageDigest.getInstance("MD5")
-        inputStream().use { input ->
-            val buffer = ByteArray(8192)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                md.update(buffer, 0, read)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
-
-    private fun File.readSavedHash(): String? {
-        val hashFile = File(parentFile, "${name}.hash")
-        return if (hashFile.exists()) hashFile.readText().trim() else null
+    /** 若原生核心日志文件超过上限，原地截断清空（保留 inode 兼容活跃 O_APPEND 句柄）。 */
+    internal fun truncateLogIfOversized(logFile: File, maxBytes: Long = MAX_CORE_LOG_BYTES): Boolean {
+        if (!logFile.exists() || logFile.length() <= maxBytes) return false
+        return runCatching {
+            RandomAccessFile(logFile, "rw").use { it.setLength(0L) }
+            true
+        }.getOrDefault(false)
     }
 }

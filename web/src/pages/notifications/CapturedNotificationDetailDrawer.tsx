@@ -17,6 +17,7 @@ import {
   FilterOutlined,
 } from "@ant-design/icons"
 import { CodeBlock } from "@/components/CodeBlock"
+import { CopyableText } from "@/components/CopyableText"
 import { ResizableDrawer } from "@/components/ResizableDrawer"
 import type { CapturedNotificationItem } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
@@ -75,9 +76,12 @@ export function CapturedNotificationDetailDrawer({
                 {statusMeta.label}
               </Tag>
             </div>
-            <Typography.Text copyable type="secondary" className="mono text-xs font-normal">
-              {record.packageName}
-            </Typography.Text>
+            <CopyableText
+              text={record.packageName}
+              type="secondary"
+              className="mono text-xs font-normal"
+              label="应用包名"
+            />
           </div>
         ) : (
           "捕获通知详情"
@@ -193,18 +197,14 @@ export function CapturedNotificationDetailDrawer({
                 </Space>
               </Descriptions.Item>
               <Descriptions.Item label="应用包名">
-                <Typography.Text copyable className="mono text-xs">
-                  {record.packageName}
-                </Typography.Text>
+                <CopyableText text={record.packageName} className="mono text-xs" label="应用包名" />
               </Descriptions.Item>
               <Descriptions.Item label="处理状态">
                 <Tag color={statusMeta.tagColor}>{statusMeta.label}</Tag>
                 <span className="mono text-xs opacity-65">({record.status})</span>
               </Descriptions.Item>
               <Descriptions.Item label="UniqueId">
-                <Typography.Text copyable className="mono text-xs">
-                  {record.uniqueId}
-                </Typography.Text>
+                <CopyableText text={record.uniqueId} className="mono text-xs" label="UniqueId" />
               </Descriptions.Item>
               <Descriptions.Item label="记录 ID / NotifyId">
                 <span className="mono text-xs">
@@ -213,9 +213,7 @@ export function CapturedNotificationDetailDrawer({
               </Descriptions.Item>
               {record.iconMd5 && (
                 <Descriptions.Item label="图标 MD5">
-                  <Typography.Text copyable className="mono text-xs">
-                    {record.iconMd5}
-                  </Typography.Text>
+                  <CopyableText text={record.iconMd5} className="mono text-xs" label="图标 MD5" />
                 </Descriptions.Item>
               )}
             </Descriptions>

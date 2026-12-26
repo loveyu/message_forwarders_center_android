@@ -1,7 +1,5 @@
 package info.loveyu.mfca.ui.settings
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -13,6 +11,7 @@ import androidx.compose.runtime.LaunchedEffect
 import info.loveyu.mfca.R
 import info.loveyu.mfca.debug.DebugApiManager
 import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.cache.IconCacheManager
 import info.loveyu.mfca.util.config.ConfigBackupManager
@@ -38,9 +37,12 @@ internal fun openExternalDataDir(context: Context) {
         Toast.makeText(context, "数据目录: ${dataDir.absolutePath}", Toast.LENGTH_LONG).show()
     } catch (e: Exception) {
         LogManager.logError("UI", "打开数据目录失败: ${e.message}")
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("数据目录", dataDir.absolutePath))
-        Toast.makeText(context, "已复制路径: ${dataDir.absolutePath}", Toast.LENGTH_LONG).show()
+        copyTextSafely(
+            context = context,
+            label = "数据目录",
+            text = dataDir.absolutePath,
+            successMsg = "已复制路径: ${dataDir.absolutePath}",
+        )
     }
 }
 

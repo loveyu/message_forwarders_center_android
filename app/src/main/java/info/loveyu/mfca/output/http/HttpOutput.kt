@@ -13,8 +13,11 @@ import info.loveyu.mfca.queue.QueueManager
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import org.json.JSONObject
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -25,8 +28,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.net.MalformedURLException
 import java.util.concurrent.TimeUnit
-import java.util.zip.InflaterInputStream
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
  * HTTP 输出（OkHttp 连接池复用）
@@ -57,9 +61,19 @@ class HttpOutput(
     companion object {
         private const val ERROR_BODY_PREVIEW_LIMIT = 200
         private const val MAX_LOG_PEEK_BYTES = 4096L
+        private const val MAX_RETRY_BACKOFF_MS = 30_000L
+
+        @Volatile private var baseClientInitialized = false
 
         private val sharedBaseClient: OkHttpClient by lazy {
+            baseClientInitialized = true
             OkHttpClient.Builder().build()
+        }
+
+        /** 切网/断网时驱逐共享连接池中的陈旧空闲 TCP 连接，避免复网后首包复用失效连接卡死超时。 */
+        fun evictIdleConnections() {
+            if (!baseClientInitialized) return
+            runCatching { sharedBaseClient.connectionPool.evictAll() }
         }
 
         /**
@@ -68,6 +82,25 @@ class HttpOutput(
          */
         internal fun isRetryableHttpStatus(code: Int): Boolean {
             return code == 408 || code == 429 || code >= 500
+        }
+
+        /** 区分确定性不可重试异常（非法 URL/参数、TLS 证书主机名校验失败）与瞬时网络异常。 */
+        internal fun isRetryableException(e: Throwable): Boolean =
+            when (e) {
+                is IllegalArgumentException,
+                is MalformedURLException,
+                is SSLPeerUnverifiedException,
+                -> false
+                else -> true
+            }
+
+        /** 计算轻度指数退避间隔（最多放大 8 倍，上限 30s）。 */
+        internal fun computeRetryDelayMs(baseIntervalMs: Long, attempt: Int): Long {
+            val safeBase = baseIntervalMs.coerceAtLeast(100L)
+            val shift = (attempt - 1).coerceIn(0, 3)
+            val mult = 1L shl shift
+            val delay = if (safeBase > MAX_RETRY_BACKOFF_MS / mult) MAX_RETRY_BACKOFF_MS else safeBase * mult
+            return minOf(delay, MAX_RETRY_BACKOFF_MS)
         }
 
         internal fun formatHttpError(code: Int, rawBody: String?): String {
@@ -85,7 +118,7 @@ class HttpOutput(
         sendWithResult(item) { result -> callback?.invoke(result is OutputResult.Success) }
     }
 
-    internal fun sendWithResult(item: QueueItem, callback: ((OutputResult) -> Unit)?) {
+    internal fun sendWithResult(item: QueueItem, callback: ((OutputResult) -> Unit)?): Job {
         val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
         fun deliverOnce(result: OutputResult) {
             if (delivered.compareAndSet(false, true)) {
@@ -121,20 +154,25 @@ class HttpOutput(
                             lastFailure = OutputResult.Failure("output unavailable")
                             LogManager.logWarn("HTTP", "HTTP output $name failed: output unavailable")
                         }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
+                    } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        lastFailure = OutputResult.Failure(e.message ?: "Unknown error", e)
+                        lastFailure = OutputResult.Failure(e.message ?: "Unknown error", e, retryable = isRetryableException(e))
                         LogManager.logError("HTTP", "HTTP output $name error: ${e.message}")
+                        if (!lastFailure.retryable) {
+                            deliverOnce(lastFailure)
+                            return@launch
+                        }
                     }
 
                     attempt++
                     if (attempt < maxAttempts) {
-                        val interval = config.retry?.interval?.millis ?: 1000
+                        val baseInterval = config.retry?.interval?.millis ?: 1000L
+                        val retryDelayMs = computeRetryDelayMs(baseInterval, attempt)
                         if (LogManager.isDebugEnabled()) {
-                            LogManager.logDebug("HTTP", "[$name] Retry $attempt/$maxAttempts after ${interval}ms")
+                            LogManager.logDebug("HTTP", "[$name] Retry $attempt/$maxAttempts after ${retryDelayMs}ms")
                         }
-                        delay(interval)
+                        delay(retryDelayMs)
                     }
                 }
 
@@ -152,6 +190,7 @@ class HttpOutput(
                 )
             }
         }
+        return job
     }
 
     private fun handleOnFailureQueue(item: QueueItem) {
@@ -182,7 +221,7 @@ class HttpOutput(
     }
 
 
-    private fun doSend(item: QueueItem): OutputResult {
+    private suspend fun doSend(item: QueueItem): OutputResult {
         return try {
             val prepared = prepareRequest(item)
             val body =
@@ -201,42 +240,56 @@ class HttpOutput(
                 .method(prepared.method, body)
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                val responseCode = response.code
-                if (responseCode !in 200..299) {
-                    val errBody =
-                        runCatching {
+            val call = client.newCall(request)
+            val cancelHandle =
+                coroutineContext[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) call.cancel()
+                }
+            try {
+                call.execute().use { response ->
+                    val responseCode = response.code
+                    if (responseCode !in 200..299) {
+                        val errBody =
+                            runCatching {
+                                response.body?.byteStream()?.use { stream ->
+                                    info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 8 * 1024)
+                                        .first
+                                        .toString(Charsets.UTF_8)
+                                }
+                            }.getOrNull()
+                        return OutputResult.Failure(
+                            error = formatHttpError(responseCode, errBody),
+                            retryable = isRetryableHttpStatus(responseCode),
+                        )
+                    }
+                    val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
+                    if (successExpr != null) {
+                        val (respBytes, truncated) =
                             response.body?.byteStream()?.use { stream ->
-                                info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 8 * 1024)
-                                    .first
-                                    .toString(Charsets.UTF_8)
-                            }
-                        }.getOrNull()
-                    return OutputResult.Failure(
-                        error = formatHttpError(responseCode, errBody),
-                        retryable = isRetryableHttpStatus(responseCode),
-                    )
-                }
-                val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
-                if (successExpr != null) {
-                    val (respBytes, truncated) =
-                        response.body?.byteStream()?.use { stream ->
-                            info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 4 * 1024 * 1024)
-                        } ?: (ByteArray(0) to false)
-                    if (truncated) {
-                        return OutputResult.Failure("HTTP $responseCode response body exceeded 4MB limit")
+                                info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 4 * 1024 * 1024)
+                            } ?: (ByteArray(0) to false)
+                        if (truncated) {
+                            return OutputResult.Failure("HTTP $responseCode response body exceeded 4MB limit")
+                        }
+                        val respHeaders =
+                            response.headers.names().associateWith { h -> response.headers[h] ?: "" }
+                        if (!verifyResponseSuccess(successExpr, respBytes, respHeaders)) {
+                            val preview = String(respBytes, Charsets.UTF_8).take(200)
+                            return OutputResult.Failure("HTTP $responseCode response check failed: $preview")
+                        }
                     }
-                    val respHeaders =
-                        response.headers.names().associateWith { h -> response.headers[h] ?: "" }
-                    if (!verifyResponseSuccess(successExpr, respBytes, respHeaders)) {
-                        val preview = String(respBytes, Charsets.UTF_8).take(200)
-                        return OutputResult.Failure("HTTP $responseCode response check failed: $preview")
-                    }
+                    OutputResult.Success(responseCode)
                 }
-                OutputResult.Success(responseCode)
+            } finally {
+                cancelHandle?.dispose()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            OutputResult.Failure(e.message ?: "Unknown error", e)
+            if (coroutineContext[Job]?.isCancelled == true) {
+                throw CancellationException("HTTP output cancelled", e)
+            }
+            OutputResult.Failure(e.message ?: "Unknown error", e, retryable = isRetryableException(e))
         }
     }
 
@@ -319,21 +372,6 @@ class HttpOutput(
     }
 
     private fun allowsRequestBody(method: String): Boolean = method != "GET" && method != "HEAD"
-
-    private fun normalizeHeaders(headers: Map<String, String>): LinkedHashMap<String, String> {
-        val normalized = linkedMapOf<String, String>()
-        val originalKeys = mutableMapOf<String, String>()
-        headers.forEach { (key, value) ->
-            val normalizedKey = key.lowercase()
-            val originalKey = originalKeys.remove(normalizedKey)
-            if (originalKey != null) {
-                normalized.remove(originalKey)
-            }
-            originalKeys[normalizedKey] = key
-            normalized[key] = value
-        }
-        return normalized
-    }
 
     private fun removeHeaderIgnoreCase(headers: MutableMap<String, String>, name: String): String? {
         val matchedKey = headers.keys.firstOrNull { it.equals(name, ignoreCase = true) } ?: return null

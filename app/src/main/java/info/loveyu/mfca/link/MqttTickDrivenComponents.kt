@@ -1,6 +1,10 @@
 package info.loveyu.mfca.link
 
 import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import org.eclipse.paho.client.mqttv3.IMqttActionListener
+import org.eclipse.paho.client.mqttv3.IMqttToken
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
 import org.eclipse.paho.client.mqttv3.MqttPingSender
 import org.eclipse.paho.client.mqttv3.internal.ClientComms
@@ -38,9 +42,9 @@ internal class TickDrivenMqttAsyncClient(
     private val tickPingSender: TickDrivenMqttPingSender,
     private val timer: ElapsedRealtimeHighResolutionTimer = ElapsedRealtimeHighResolutionTimer(),
 ) : MqttAsyncClient(serverUri, clientId, persistence, tickPingSender, null, timer) {
-    fun onTick(nowMs: Long = timer.currentTimeMillis()) {
-        tickPingSender.onTick(nowMs)
-    }
+    fun onTick(nowMs: Long = timer.currentTimeMillis()): Boolean = tickPingSender.onTick(nowMs)
+
+    fun hasPendingPing(): Boolean = tickPingSender.hasPendingPing()
 
     fun getDelayUntilNextCheck(nowMs: Long = timer.currentTimeMillis()): Long? =
         tickPingSender.getDelayUntilNextCheck(nowMs)
@@ -50,21 +54,27 @@ internal class TickDrivenMqttAsyncClient(
         tickPingSender.forceCheckSoon()
     }
 
-    fun triggerImmediateProbe() {
+    fun triggerImmediateProbe(): Boolean {
         tickPingSender.forceCheckSoon()
-        onTick(timer.currentTimeMillis())
+        return onTick(timer.currentTimeMillis())
     }
 }
 
 /** Tick-driven MQTT ping sender that replaces the default scheduler thread */
 internal class TickDrivenMqttPingSender(
     private val clockMs: () -> Long = { defaultElapsedRealtimeNanos() / 1_000_000L },
+    private val checkActivityAction: (ClientComms?, IMqttActionListener) -> IMqttToken? = { c, cb ->
+        c?.checkForActivity(cb)
+    },
+    private val onPingIdle: (() -> Unit)? = null,
 ) : MqttPingSender {
     private var comms: ClientComms? = null
 
     @Volatile private var started = false
 
     @Volatile private var nextCheckAtMs: Long? = null
+
+    private val pendingPingCount = AtomicInteger(0)
 
     override fun init(comms: ClientComms) {
         this.comms = comms
@@ -78,6 +88,9 @@ internal class TickDrivenMqttPingSender(
     override fun stop() {
         started = false
         nextCheckAtMs = null
+        if (pendingPingCount.getAndSet(0) > 0) {
+            onPingIdle?.invoke()
+        }
     }
 
     override fun schedule(delayInMilliseconds: Long) {
@@ -90,10 +103,59 @@ internal class TickDrivenMqttPingSender(
         nextCheckAtMs = clockMs()
     }
 
-    fun onTick(nowMs: Long = clockMs()) {
-        val dueAt = nextCheckAtMs ?: return
-        if (!started || nowMs < dueAt) return
-        comms?.checkForActivity()
+    fun hasPendingPing(): Boolean = pendingPingCount.get() > 0
+
+    /**
+     * 执行一次保活检查。
+     *
+     * 返回 true 表示本次已发出在途 PINGREQ，调用方可据此保持唤醒锁直到收到 PINGRESP 或达到超时宽限。
+     */
+    fun onTick(nowMs: Long = clockMs()): Boolean {
+        val dueAt = nextCheckAtMs ?: return false
+        if (!started || nowMs < dueAt) return false
+
+        val tracked = AtomicBoolean(true)
+        pendingPingCount.incrementAndGet()
+        val listener =
+            object : IMqttActionListener {
+                override fun onSuccess(asyncActionToken: IMqttToken?) = onPingCompleted()
+
+                override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) = onPingCompleted()
+
+                private fun onPingCompleted() {
+                    if (tracked.compareAndSet(true, false)) {
+                        if (pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) {
+                            onPingIdle?.invoke()
+                        }
+                    }
+                }
+            }
+
+        val token =
+            try {
+                checkActivityAction(comms, listener)
+            } catch (t: Throwable) {
+                if (nextCheckAtMs == dueAt) {
+                    nextCheckAtMs = null
+                }
+                if (tracked.compareAndSet(true, false)) {
+                    pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                }
+                throw t
+            }
+
+        // 若 Paho 未重新调用 schedule()（例如 quiescing 返回 null），清空过期 dueAt 防止 0ms 空转
+        if (nextCheckAtMs == dueAt) {
+            nextCheckAtMs = null
+        }
+
+        if (token == null) {
+            if (tracked.compareAndSet(true, false)) {
+                pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+            }
+            return false
+        }
+        return true
     }
 
     fun getDelayUntilNextCheck(nowMs: Long = clockMs()): Long? {

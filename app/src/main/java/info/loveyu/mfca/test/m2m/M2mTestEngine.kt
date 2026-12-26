@@ -7,11 +7,16 @@ import info.loveyu.mfca.util.http.HttpDownloader
 import info.loveyu.mfca.util.StoragePathResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
+
+private const val MAX_M2M_RESPONSE_PREVIEW_BYTES = 64 * 1024L
+private const val MAX_M2M_LOG_READ_BYTES = 64 * 1024
 
 enum class M2mStepStatus { IDLE, RUNNING, SUCCESS, FAILED }
 
@@ -108,15 +113,15 @@ suspend fun runM2mTest(
                     addLog("启动参数: ${args.joinToString(" ")}")
                     val ret = it.start(args, logFile.absolutePath)
                     if (ret != 0) {
-                        val log = if (logFile.exists()) logFile.readText() else ""
+                        val log = readM2mLogTail(logFile)
                         error("启动失败 (code $ret): ${log.take(500).ifBlank { "无日志输出" }}")
                     }
                 }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            addLog("启动代理失败: ${e.message}")
+        } catch (t: Throwable) {
+            addLog("启动代理失败: ${t.message ?: t::class.java.simpleName}")
             withContext(Dispatchers.IO) { dumpM2mLogFile(logFile, addLog) }
             setStep(3, M2mStepStatus.FAILED)
             return
@@ -131,7 +136,7 @@ suspend fun runM2mTest(
                 while (System.currentTimeMillis() < deadline) {
                     val c = core
                     if (c != null && !c.isRunning()) {
-                        val log = if (logFile.exists()) logFile.readText() else ""
+                        val log = readM2mLogTail(logFile)
                         error(
                             "代理进程意外退出: ${log.takeLast(500).ifBlank { "无日志输出" }}"
                         )
@@ -140,7 +145,7 @@ suspend fun runM2mTest(
                         addLog("代理端口 $mixedPort 已就绪")
                         return@withContext
                     }
-                    Thread.sleep(300)
+                    delay(300)
                 }
                 error("等待代理就绪超时 (15s)")
             }
@@ -171,7 +176,12 @@ suspend fun runM2mTest(
                     )
                 try {
                     val code = response.code
-                    val body = response.body?.string() ?: ""
+                    val body =
+                        if (response.body != null) {
+                            response.peekBody(MAX_M2M_RESPONSE_PREVIEW_BYTES).string()
+                        } else {
+                            ""
+                        }
                     val bodyPreview = body.take(200)
                     addLog(
                         "响应状态: $code, Content-Type: ${response.header("Content-Type") ?: "未知"}"
@@ -212,20 +222,20 @@ suspend fun runM2mTest(
                     c.stop()
                     val deadline = System.currentTimeMillis() + 2_000
                     while (c.isRunning() && System.currentTimeMillis() < deadline) {
-                        Thread.sleep(100)
+                        delay(100)
                     }
                     addLog("代理已停止")
                 }
             }
-        } catch (e: Exception) {
-            addLog("停止代理异常: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            addLog("停止代理异常: ${t.message ?: t::class.java.simpleName}")
         }
         setStep(6, M2mStepStatus.SUCCESS)
     } finally {
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-            try {
-                core?.stop()
-            } catch (_: Exception) {}
+            runCatching { core?.stop() }
         }
     }
 }
@@ -289,10 +299,23 @@ fun canConnect(port: Int): Boolean {
     }
 }
 
+private fun readM2mLogTail(logFile: File, maxBytes: Int = MAX_M2M_LOG_READ_BYTES): String {
+    if (!logFile.exists()) return ""
+    return RandomAccessFile(logFile, "r").use { raf ->
+        val len = raf.length()
+        if (len <= 0L) return@use ""
+        val readLen = minOf(len, maxBytes.toLong()).toInt()
+        raf.seek(len - readLen)
+        val buf = ByteArray(readLen)
+        raf.readFully(buf)
+        String(buf, Charsets.UTF_8)
+    }
+}
+
 fun dumpM2mLogFile(logFile: File, addLog: (String) -> Unit) {
     if (!logFile.exists()) return
     try {
-        val content = logFile.readText()
+        val content = readM2mLogTail(logFile)
         if (content.isBlank()) {
             addLog("日志文件为空")
         } else {

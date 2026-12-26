@@ -2,6 +2,8 @@ package info.loveyu.mfca.util
 
 import android.content.Context
 import android.util.Log
+import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
+import info.loveyu.mfca.m2m.process.M2mProcessManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -327,7 +329,7 @@ object LogManager {
                     val line = entry.formatted
                     writer.write(line)
                     writer.write("\n")
-                    currentLogFileBytes += line.length + 1
+                    currentLogFileBytes += line.toByteArray(Charsets.UTF_8).size + 1
                 }
             }
             writer.flush()
@@ -371,7 +373,7 @@ object LogManager {
                 val writer = logFileWriter ?: return
                 writer.write(line)
                 writer.write("\n")
-                currentLogFileBytes += line.length + 1
+                currentLogFileBytes += line.toByteArray(Charsets.UTF_8).size + 1
                 if (currentLogFileBytes >= MAX_LOG_FILE_BYTES) {
                     rotateLogFileLocked()
                 }
@@ -388,15 +390,19 @@ object LogManager {
             logFileWriter?.close()
             logFileStream?.close()
         } catch (_: Exception) {
+        } finally {
+            logFileWriter = null
+            logFileStream = null
+            currentLogFileBytes = 0L
         }
         val logDir = File(ctx.cacheDir, "logs").apply { mkdirs() }
         val timestamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS", Locale.getDefault())
             .withZone(ZoneId.systemDefault()).format(Instant.now())
         val nextFile = File(logDir, "log_$timestamp.txt")
+        val stream = FileOutputStream(nextFile, true)
         logFile = nextFile
-        logFileStream = FileOutputStream(nextFile, true)
-        logFileWriter = BufferedWriter(OutputStreamWriter(logFileStream, Charsets.UTF_8), 8192)
-        currentLogFileBytes = 0L
+        logFileStream = stream
+        logFileWriter = BufferedWriter(OutputStreamWriter(stream, Charsets.UTF_8), 8192)
         pruneOldLogFiles(logDir)
     }
 
@@ -420,8 +426,14 @@ object LogManager {
         }
     }
 
+    private fun drainFileLogQueueIfNeeded() {
+        if (Thread.currentThread().name == "mfca-log-writer") return
+        runCatching { fileLogExecutor.submit {}.get(1_000L, TimeUnit.MILLISECONDS) }
+    }
+
     /** 同步刷出日志文件缓冲（供调试 API 读取/列举日志文件前确保最新内容已落盘）。 */
     fun flushNow() {
+        drainFileLogQueueIfNeeded()
         try {
             synchronized(fileLock) {
                 logFileWriter?.flush()
@@ -432,6 +444,7 @@ object LogManager {
     }
 
     fun flushAndSync() {
+        drainFileLogQueueIfNeeded()
         try {
             synchronized(fileLock) {
                 logFileWriter?.flush()
@@ -525,13 +538,20 @@ object LogManager {
     fun clearActiveLogFile(): Boolean =
         synchronized(fileLock) {
             val target = logFile ?: return false
-            return try {
+            try {
                 logFileWriter?.close()
                 logFileStream?.close()
-                FileOutputStream(target, false).close()
-                logFileStream = FileOutputStream(target, true)
-                logFileWriter = BufferedWriter(OutputStreamWriter(logFileStream, Charsets.UTF_8), 8192)
+            } catch (_: Exception) {
+            } finally {
+                logFileWriter = null
+                logFileStream = null
                 currentLogFileBytes = 0L
+            }
+            return try {
+                FileOutputStream(target, false).close()
+                val stream = FileOutputStream(target, true)
+                logFileStream = stream
+                logFileWriter = BufferedWriter(OutputStreamWriter(stream, Charsets.UTF_8), 8192)
                 true
             } catch (e: Exception) {
                 Log.e("LogManager", "Failed to clear active log file", e)
@@ -554,10 +574,23 @@ object LogManager {
 
     fun clearAllLogs(ctx: Context) {
         clearLogs()
+        val activeNativePaths = hashSetOf<String>()
+        if (M2mProcessManager.isRunning()) {
+            M2mProcessManager.getLastLogFiles()?.let { (out, err) ->
+                runCatching { activeNativePaths += out.canonicalPath }
+                runCatching { activeNativePaths += err.canonicalPath }
+            }
+        }
+        if (M2mBridgeProcessManager.isRunning()) {
+            M2mBridgeProcessManager.getLastLogFiles()?.let { (out, err) ->
+                runCatching { activeNativePaths += out.canonicalPath }
+                runCatching { activeNativePaths += err.canonicalPath }
+            }
+        }
         synchronized(fileLock) {
             stopFileLoggingLocked()
             deleteRecursive(File(ctx.cacheDir, "logs"))
-            deleteRecursive(File(ctx.cacheDir, "vpn"))
+            deleteRecursive(File(ctx.cacheDir, "vpn"), truncateOnlyPaths = activeNativePaths)
             val extDir = ctx.getExternalFilesDir(null)
             if (extDir != null) {
                 deleteRecursive(File(extDir, "logs"))
@@ -566,11 +599,25 @@ object LogManager {
         }
     }
 
-    private fun deleteRecursive(dir: File) {
+    private fun deleteRecursive(dir: File, truncateOnlyPaths: Set<String> = emptySet()) {
         if (!dir.exists()) return
+        var keptActive = false
         dir.listFiles()?.forEach { file ->
-            if (file.isDirectory) deleteRecursive(file) else file.delete()
+            if (file.isDirectory) {
+                deleteRecursive(file, truncateOnlyPaths)
+                if (file.exists()) keptActive = true
+            } else {
+                val canon = runCatching { file.canonicalPath }.getOrNull()
+                if (canon != null && canon in truncateOnlyPaths) {
+                    runCatching { FileOutputStream(file, false).close() }
+                    keptActive = true
+                } else {
+                    file.delete()
+                }
+            }
         }
-        dir.delete()
+        if (!keptActive) {
+            dir.delete()
+        }
     }
 }

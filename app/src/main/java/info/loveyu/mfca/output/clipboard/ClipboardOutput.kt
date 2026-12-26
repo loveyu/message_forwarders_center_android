@@ -93,6 +93,7 @@ class ClipboardOutput(
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        var reservedEntry: Pair<String, Long>? = null
         try {
             val text = item.text
             val now = System.currentTimeMillis()
@@ -101,13 +102,23 @@ class ClipboardOutput(
                 LogManager.logDebug("CLIPBOARD", "send() - name=$name, itemId=${item.id}, dataLen=${item.data.size}")
             }
 
-            // 检查去重：内容相同且距离上次写入不足30秒则跳过
-            val lastWriteEntry = lastWrite[name]
-            if (lastWriteEntry != null && lastWriteEntry.first == text && now - lastWriteEntry.second < DEDUP_INTERVAL_MS) {
+            // 原子检查并占位去重：内容相同且距离上次写入不足 30 秒则跳过（熄屏缓冲同样更新去重态）
+            var duplicated = false
+            val entry = text to now
+            lastWrite.compute(name) { _, prev ->
+                if (prev != null && prev.first == text && now - prev.second < DEDUP_INTERVAL_MS) {
+                    duplicated = true
+                    prev
+                } else {
+                    entry
+                }
+            }
+            if (duplicated) {
                 LogManager.logWarn("INTERNAL", "Clipboard skipped (duplicated): $name")
                 callback?.invoke(true)
                 return
             }
+            reservedEntry = entry
 
             // 记录日志（SHA1格式，最多3条）
             val contentHash = sha1(text)
@@ -129,6 +140,7 @@ class ClipboardOutput(
             writeToClipboard(text, contentHash)
             callback?.invoke(true)
         } catch (e: Exception) {
+            reservedEntry?.let { lastWrite.remove(name, it) }
             LogManager.logError("INTERNAL", "Clipboard write failed: $name - ${e.message}")
             callback?.invoke(false)
         }
@@ -162,26 +174,30 @@ class ClipboardOutput(
      * 亮屏时刷入缓冲区中最新的一条消息
      */
     fun flushDeferred() {
-        val itemsToFlush: List<QueueItem>
-        synchronized(bufferLock) {
-            if (deferredItems.isEmpty()) return
+        try {
+            val itemsToFlush: List<QueueItem>
+            synchronized(bufferLock) {
+                if (deferredItems.isEmpty()) return
 
-            // 再次淘汰过期项
-            val cutoff = System.currentTimeMillis() - deferTtlMs
-            deferredItems.removeAll { it.enqueuedAt < cutoff }
+                // 再次淘汰过期项
+                val cutoff = System.currentTimeMillis() - deferTtlMs
+                deferredItems.removeAll { it.enqueuedAt < cutoff }
 
-            if (deferredItems.isEmpty()) return
+                if (deferredItems.isEmpty()) return
 
-            itemsToFlush = deferredItems.toList()
-            deferredItems.clear()
+                itemsToFlush = deferredItems.toList()
+                deferredItems.clear()
+            }
+
+            // 只写入最新一条（剪贴板是单槽目标）
+            val latestItem = itemsToFlush.last()
+            val text = latestItem.text
+            val contentHash = sha1(text)
+            writeToClipboard(text, contentHash)
+            LogManager.logDebug("INTERNAL", "Clipboard flushed deferred: $name (${itemsToFlush.size} buffered, wrote latest)")
+        } catch (e: Exception) {
+            LogManager.logError("INTERNAL", "Clipboard flushDeferred failed: $name - ${e.message}")
         }
-
-        // 只写入最新一条（剪贴板是单槽目标）
-        val latestItem = itemsToFlush.last()
-        val text = latestItem.text
-        val contentHash = sha1(text)
-        writeToClipboard(text, contentHash)
-        LogManager.logDebug("INTERNAL", "Clipboard flushed deferred: $name (${itemsToFlush.size} buffered, wrote latest)")
     }
 
     /**

@@ -1,6 +1,7 @@
 package info.loveyu.mfca.plugin.core
 
 import info.loveyu.mfca.plugin.PluginCore
+import java.io.File
 
 abstract class PluginBase(
     override val name: String,
@@ -9,6 +10,7 @@ abstract class PluginBase(
     @Volatile protected var loaded = false
 
     override fun load(soPath: String) {
+        runCatching { File(soPath).setWritable(false, false) }
         System.load(soPath)
         loaded = true
     }

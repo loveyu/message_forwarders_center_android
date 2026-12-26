@@ -124,8 +124,7 @@ internal class DebugApiSettingsHandlers(
                 } else {
                     ForwardService.isReceivingEnabled = target
                     preferences.receivingEnabled = target
-                    val currentStatus = AppStatusManager.loadStatus(context)
-                    AppStatusManager.saveStatus(context, currentStatus.copy(isReceivingEnabled = target))
+                    AppStatusManager.updateStatus(context) { it.copy(isReceivingEnabled = target) }
                 }
             }
             updated.add("receivingEnabled")
@@ -140,8 +139,7 @@ internal class DebugApiSettingsHandlers(
                 } else {
                     ForwardService.isForwardingEnabled = target
                     preferences.forwardingEnabled = target
-                    val currentStatus = AppStatusManager.loadStatus(context)
-                    AppStatusManager.saveStatus(context, currentStatus.copy(isForwardingEnabled = target))
+                    AppStatusManager.updateStatus(context) { it.copy(isForwardingEnabled = target) }
                 }
             }
             updated.add("forwardingEnabled")
@@ -155,8 +153,7 @@ internal class DebugApiSettingsHandlers(
                     service.setWakeLockEnabled(target)
                 } else {
                     ForwardService.isWakeLockEnabled = target
-                    val currentStatus = AppStatusManager.loadStatus(context)
-                    AppStatusManager.saveStatus(context, currentStatus.copy(isWakeLockEnabled = target))
+                    AppStatusManager.updateStatus(context) { it.copy(isWakeLockEnabled = target) }
                 }
             }
             updated.add("wakeLockEnabled")
@@ -170,8 +167,7 @@ internal class DebugApiSettingsHandlers(
                     service.setWifiLockEnabled(target)
                 } else {
                     ForwardService.isWifiLockEnabled = target
-                    val currentStatus = AppStatusManager.loadStatus(context)
-                    AppStatusManager.saveStatus(context, currentStatus.copy(isWifiLockEnabled = target))
+                    AppStatusManager.updateStatus(context) { it.copy(isWifiLockEnabled = target) }
                 }
             }
             updated.add("wifiLockEnabled")

@@ -40,6 +40,7 @@ import okhttp3.Request
 object HttpDownloader {
 
     private const val DEFAULT_STRING_MAX_BYTES = 10L * 1024L * 1024L // 10MB
+    private const val DEFAULT_BYTES_MAX_BYTES = 10L * 1024L * 1024L // 10MB
 
     data class Config(
         val connectTimeoutMs: Long = 15_000L,
@@ -126,7 +127,12 @@ object HttpDownloader {
     // ── Public API: download to ByteArray ──────────────────────────
 
     fun downloadBytes(url: String, config: Config = Config(), maxSize: Long = -1L): ByteArray {
-        val effectiveMax = if (maxSize > 0L) maxSize else config.maxSizeBytes
+        val effectiveMax =
+            when {
+                maxSize > 0L -> maxSize
+                config.maxSizeBytes > 0L -> config.maxSizeBytes
+                else -> DEFAULT_BYTES_MAX_BYTES
+            }
         return executeWithRetry(config) { client ->
             executeDownloadBytesOnce(client, url, config, effectiveMax)
         }
@@ -340,9 +346,9 @@ object HttpDownloader {
                 tmpFile.delete()
             }
             return destFile
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             runCatching { tmpFile.delete() }
-            throw e
+            throw t
         } finally {
             unregisterCall(config.tag, call)
         }

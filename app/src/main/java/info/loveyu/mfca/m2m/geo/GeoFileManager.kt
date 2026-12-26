@@ -5,11 +5,17 @@ import info.loveyu.mfca.config.models.GeoConfig
 import info.loveyu.mfca.m2m.core.M2mStateStore
 import info.loveyu.mfca.util.http.HttpDownloader
 import info.loveyu.mfca.util.LogManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 enum class GeoFileType(
     val key: String,
@@ -74,7 +80,7 @@ object GeoFileManager {
         return GeoFileType.all.associateWith { deleteCache(context, it) }
     }
 
-    private val typeLocks = java.util.concurrent.ConcurrentHashMap<GeoFileType, java.util.concurrent.locks.ReentrantLock>()
+    private val typeLocks = ConcurrentHashMap<GeoFileType, Mutex>()
 
     suspend fun downloadFile(
         context: Context,
@@ -83,20 +89,26 @@ object GeoFileManager {
         downloadProxy: String? = null,
         onProgress: ((Long, Long) -> Unit)? = null,
     ): Result<GeoCacheState> = withContext(Dispatchers.IO) {
-        val typeLock = typeLocks.computeIfAbsent(type) { java.util.concurrent.locks.ReentrantLock() }
-        typeLock.lock()
-        try {
+        val typeMutex = typeLocks.computeIfAbsent(type) { Mutex() }
+        typeMutex.withLock {
             val destFile = getGeoFile(context, type)
             val tmpFile = File(destFile.parentFile, "${type.fileName}.${System.nanoTime()}.tmp")
             destFile.parentFile?.mkdirs()
+            val downloadTag = "${TAG}_${type.key}"
+            val cancelHandle =
+                currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) {
+                        HttpDownloader.cancel(downloadTag)
+                    }
+                }
 
-            runCatching {
+            try {
                 if (url.isBlank()) throw IOException("URL is empty")
 
                 when {
                     url.startsWith("http://") || url.startsWith("https://") -> {
                         val config = HttpDownloader.Config(
-                            tag = TAG,
+                            tag = downloadTag,
                             proxyAddress = downloadProxy,
                             connectTimeoutMs = 30_000L,
                             readTimeoutMs = 120_000L,
@@ -109,7 +121,7 @@ object GeoFileManager {
                             }
                         }
                         // Download to unique temp file first, then atomically rename
-                        HttpDownloader.downloadToFile(url, tmpFile, config, callback)
+                        HttpDownloader.downloadToFileSuspend(url, tmpFile, config, callback)
                         if (!tmpFile.renameTo(destFile)) {
                             tmpFile.copyTo(destFile, overwrite = true)
                             tmpFile.delete()
@@ -157,12 +169,62 @@ object GeoFileManager {
                 onProgress?.invoke(destFile.length(), destFile.length())
                 // Compute and cache MD5 hash for fast startup comparison
                 computeAndSaveHash(destFile)
-                getCacheState(context, type)
-            }.onFailure {
+                Result.success(getCacheState(context, type))
+            } catch (ce: CancellationException) {
                 runCatching { tmpFile.delete() }
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
+                Result.failure(t)
+            } finally {
+                cancelHandle?.dispose()
             }
-        } finally {
-            typeLock.unlock()
+        }
+    }
+
+    /**
+     * 将缓存目录中的已知 Geo 数据文件同步至 mihomo 工作目录，并仅清理已删除的已知 Geo 残留，
+     * 严禁删除 `cache.db` 等 mihomo 运行态持久化文件。
+     */
+    internal fun syncGeoFilesToWorkDir(context: Context, workDir: File) {
+        val geoDir = File(context.filesDir, GEO_DIR)
+        val knownGeoNames = GeoFileType.all.map { it.fileName }.toSet()
+        val processed = mutableSetOf<String>()
+        if (geoDir.isDirectory) {
+            val cachedFiles = geoDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".hash") }.orEmpty()
+            for (source in cachedFiles) {
+                val target = File(workDir, source.name)
+                var sourceHash = readSavedHash(source)
+                if (sourceHash == null) {
+                    sourceHash = computeMd5(source)
+                    runCatching { File(geoDir, "${source.name}.hash").writeText(sourceHash) }
+                }
+                val storedHash = readSavedHash(target)
+                if (sourceHash == storedHash && target.exists() && target.length() == source.length()) {
+                    LogManager.logDebug("VPN", "Skipping ${source.name}, hash unchanged")
+                } else {
+                    runCatching {
+                        val tmp = File(workDir, ".${target.name}.${System.nanoTime()}.tmp")
+                        copyAtomically(source, target, tmp)
+                        val sourceHashFile = File(geoDir, "${source.name}.hash")
+                        if (sourceHashFile.exists()) {
+                            val hashTmp = File(workDir, ".${source.name}.hash.${System.nanoTime()}.tmp")
+                            copyAtomically(sourceHashFile, File(workDir, "${source.name}.hash"), hashTmp)
+                        }
+                        LogManager.logDebug("VPN", "Copied geo file ${source.name} to working directory")
+                    }
+                }
+                processed.add(source.name)
+            }
+        }
+        // 仅按 GeoFileType 白名单清理已移除的旧 geo 文件，保留 cache.db 等非 geo 运行态文件
+        workDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name in knownGeoNames && file.name !in processed) {
+                runCatching {
+                    file.delete()
+                    File(workDir, "${file.name}.hash").delete()
+                }
+            }
         }
     }
 
@@ -195,26 +257,34 @@ object GeoFileManager {
     }
 
     private fun copyAtomically(srcFile: File, destFile: File, tmpFile: File) {
-        srcFile.copyTo(tmpFile, overwrite = true)
-        if (!tmpFile.renameTo(destFile)) {
-            tmpFile.copyTo(destFile, overwrite = true)
-            tmpFile.delete()
+        try {
+            srcFile.copyTo(tmpFile, overwrite = true)
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } finally {
+            if (tmpFile.exists()) runCatching { tmpFile.delete() }
         }
+    }
+
+    private fun computeMd5(file: File): String {
+        val md = MessageDigest.getInstance("MD5")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                md.update(buffer, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun computeAndSaveHash(file: File) {
         runCatching {
-            val md = MessageDigest.getInstance("MD5")
             val hashFile = File(file.parentFile, "${file.name}.hash")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    md.update(buffer, 0, read)
-                }
-            }
-            hashFile.writeText(md.digest().joinToString("") { "%02x".format(it) })
+            hashFile.writeText(computeMd5(file))
         }
     }
 }

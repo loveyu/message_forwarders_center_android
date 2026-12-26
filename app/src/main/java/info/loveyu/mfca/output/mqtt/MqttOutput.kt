@@ -66,6 +66,7 @@ class MqttOutput(
                             return@launch
                         }
                         SendResult.SKIP -> {
+                            handleOnFailureQueue(item)
                             deliverOnce(false)
                             return@launch
                         }
@@ -91,6 +92,11 @@ class MqttOutput(
     }
 
     private suspend fun doSend(item: QueueItem): SendResult {
+        if (!NetworkChecker.shouldEnable(context, config.whenCondition, config.deny)) {
+            LogManager.logDebug("MQTT", "[$name] Skipping: output network conditions not met")
+            return SendResult.SKIP
+        }
+
         val link = mqttLink
         if (link == null) {
             LogManager.logError("MQTT", "[$name] Link not found: ${config.linkId}")

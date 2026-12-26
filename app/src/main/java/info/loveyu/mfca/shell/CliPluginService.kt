@@ -120,6 +120,13 @@ internal class CliPluginService : Service() {
                 return
             }
             stopPluginLocked()
+            if (startSeq.get() != expectedSeq) {
+                Log.i(
+                    TAG,
+                    ":cli 停机后检测到新启动请求，取消退出进程 (expectedSeq=$expectedSeq, currentSeq=${startSeq.get()})",
+                )
+                return
+            }
             stopSelf()
             Log.i(TAG, ":cli 退出独立进程释放内存 (pid=${Process.myPid()})")
             Process.killProcess(Process.myPid())

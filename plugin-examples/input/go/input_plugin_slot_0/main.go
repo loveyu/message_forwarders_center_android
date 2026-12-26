@@ -12,7 +12,7 @@ import "C"
 import (
 	"encoding/base64"
 	"encoding/json"
-	"strings"
+	"strconv"
 	"unsafe"
 )
 
@@ -146,7 +146,7 @@ func Java_info_loveyu_mfca_input_plugin_InputSlot1_nativeProcess(
 		DataBase64: encoded,
 		Logs: []LogEntry{
 			{Level: "info", Message: "Slot1: prepended prefix to data"},
-			{Level: "debug", Message: "Slot1: original length=" + itoa(len(decoded)) + " new length=" + itoa(len(modified))},
+			{Level: "debug", Message: "Slot1: original length=" + strconv.Itoa(len(decoded)) + " new length=" + strconv.Itoa(len(modified))},
 		},
 	}
 	return jsonString(env, output)
@@ -185,11 +185,6 @@ func errorResult(env *C.JNIEnv, msg string) C.jstring {
 		},
 	}
 	return jsonString(env, output)
-}
-
-func itoa(n int) string {
-	return strings.TrimSpace(strings.Replace(strings.Replace(
-		C.GoString(C.CString(string(rune(n+'0')))), "\x00", "", -1), "\x00", "", -1))
 }
 
 func main() {}

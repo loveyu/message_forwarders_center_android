@@ -110,11 +110,7 @@ class SharedHttpInput(
         if (LogManager.isDebugEnabled()) {
             LogManager.logDebug("HTTP", "No virtual input matched in $inputName: $uri from ${session.remoteIpAddress}")
         }
-        return newFixedLengthResponse(
-            Response.Status.NOT_FOUND,
-            MIME_PLAINTEXT,
-            "Not Found"
-        )
+        return HttpInput.closeResponse(Response.Status.NOT_FOUND, "Not Found")
     }
 
     companion object {

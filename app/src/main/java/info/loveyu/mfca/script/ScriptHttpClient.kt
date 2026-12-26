@@ -2,11 +2,13 @@ package info.loveyu.mfca.script
 
 import android.annotation.SuppressLint
 import info.loveyu.mfca.util.network.WifiEventMonitor
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.Proxy
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -30,6 +32,8 @@ internal object ScriptHttpClient {
     fun request(
         optionsJson: String,
         fallbackNetworkHandle: Long? = null,
+        maxTimeoutMs: Long? = null,
+        onCallCreated: ((Call) -> (() -> Unit))? = null,
     ): String =
         try {
             val opts = JSONObject(optionsJson)
@@ -37,7 +41,16 @@ internal object ScriptHttpClient {
             val method = opts.optString("method", "GET").uppercase()
             val body = if (opts.has("body") && !opts.isNull("body")) opts.optString("body") else null
             val contentType = opts.optString("contentType", "application/json; charset=utf-8")
-            val timeoutMs = opts.optLong("timeoutMs", DEFAULT_TIMEOUT_MS).coerceIn(500L, 60_000L)
+            val requestedTimeoutMs = opts.optLong("timeoutMs", DEFAULT_TIMEOUT_MS).coerceIn(500L, 60_000L)
+            val timeoutMs =
+                if (maxTimeoutMs != null) {
+                    if (maxTimeoutMs <= 0L) {
+                        return errorJson("script timeout exceeded")
+                    }
+                    requestedTimeoutMs.coerceAtMost(maxTimeoutMs).coerceAtLeast(1L)
+                } else {
+                    requestedTimeoutMs
+                }
             val followRedirects = opts.optBoolean("followRedirects", true)
             val insecureSsl = opts.optBoolean("insecureSsl", false)
             val networkHandle =
@@ -53,15 +66,18 @@ internal object ScriptHttpClient {
                     .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .followRedirects(followRedirects)
                     .followSslRedirects(followRedirects)
 
             if (networkHandle != null) {
-                val net = WifiEventMonitor.getNetwork(networkHandle)
-                if (net != null) {
-                    clientBuilder.socketFactory(net.socketFactory)
-                    clientBuilder.dns { host -> net.getAllByName(host).toList() }
-                }
+                val net =
+                    WifiEventMonitor.getNetwork(networkHandle)
+                        ?: return errorJson("networkHandle unavailable")
+                // 绑定特定网卡时禁止走系统代理，防止 Portal 认证等请求被系统代理劫持
+                clientBuilder.proxy(Proxy.NO_PROXY)
+                clientBuilder.socketFactory(net.socketFactory)
+                clientBuilder.dns { host -> net.getAllByName(host).toList() }
             }
 
             if (insecureSsl) {
@@ -84,31 +100,40 @@ internal object ScriptHttpClient {
                 }
             reqBuilder.method(method, reqBody)
 
-            clientBuilder.build().newCall(reqBuilder.build()).execute().use { resp ->
-                val respHeaders = JSONObject()
-                resp.headers.names().forEach { name ->
-                    respHeaders.put(name, resp.header(name).orEmpty())
+            val call = clientBuilder.build().newCall(reqBuilder.build())
+            val unregister = onCallCreated?.invoke(call)
+            try {
+                call.execute().use { resp ->
+                    val respHeaders = JSONObject()
+                    resp.headers.names().forEach { name ->
+                        respHeaders.put(name, resp.header(name).orEmpty())
+                    }
+                    val (bodyText, truncated) = readBodyLimited(resp.body)
+                    JSONObject()
+                        .apply {
+                            put("ok", resp.isSuccessful)
+                            put("status", resp.code)
+                            put("url", resp.request.url.toString())
+                            put("headers", respHeaders)
+                            put("body", bodyText)
+                            if (truncated) put("truncated", true)
+                        }.toString()
                 }
-                val (bodyText, truncated) = readBodyLimited(resp.body)
-                JSONObject()
-                    .apply {
-                        put("ok", resp.isSuccessful)
-                        put("status", resp.code)
-                        put("url", resp.request.url.toString())
-                        put("headers", respHeaders)
-                        put("body", bodyText)
-                        if (truncated) put("truncated", true)
-                    }.toString()
+            } finally {
+                unregister?.invoke()
             }
         } catch (e: Exception) {
-            JSONObject()
-                .apply {
-                    put("ok", false)
-                    put("status", 0)
-                    put("body", "")
-                    put("error", e.message ?: e.javaClass.simpleName)
-                }.toString()
+            errorJson(e.message ?: e.javaClass.simpleName)
         }
+
+    private fun errorJson(error: String): String =
+        JSONObject()
+            .apply {
+                put("ok", false)
+                put("status", 0)
+                put("body", "")
+                put("error", error)
+            }.toString()
 
     private fun readBodyLimited(body: okhttp3.ResponseBody?): Pair<String, Boolean> {
         if (body == null) return "" to false

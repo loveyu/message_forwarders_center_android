@@ -11,6 +11,7 @@ import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -41,11 +42,7 @@ internal class GotifyReplaySupport(
 
     private val replayConfig: ReplayConfig = config.replay!!
     private val prefs = context.getSharedPreferences("mfca_prefs", Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private var scope: CoroutineScope? = null
     private val lock = Any()
     private val pendingInputs = ArrayDeque<PendingInput>()
     private val linkStateListener: (String, Boolean) -> Unit = { linkId, connected ->
@@ -72,6 +69,8 @@ internal class GotifyReplaySupport(
             lifecycleEpoch++
             syncInProgress = false
             resyncNeeded = false
+            scope?.cancel()
+            scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         }
         LinkManager.addLinkStateListener(linkStateListener)
         if (LinkManager.getLink(config.linkId)?.isConnected() == true) {
@@ -81,13 +80,16 @@ internal class GotifyReplaySupport(
 
     fun stop() {
         if (!isEnabled(config)) return
-        synchronized(lock) {
-            running = false
-            lifecycleEpoch++
-            syncInProgress = false
-            resyncNeeded = false
-            pendingInputs.clear()
-        }
+        val scopeToCancel =
+            synchronized(lock) {
+                running = false
+                lifecycleEpoch++
+                syncInProgress = false
+                resyncNeeded = false
+                pendingInputs.clear()
+                scope.also { scope = null }
+            }
+        scopeToCancel?.cancel()
         LinkManager.removeLinkStateListener(linkStateListener)
     }
 
@@ -101,7 +103,11 @@ internal class GotifyReplaySupport(
         synchronized(lock) {
             if (!running) return
             if (syncInProgress) {
-                pendingInputs.addLast(PendingInput(data.copyOf(), headers))
+                if (pendingInputs.size < MAX_PENDING_INPUTS) {
+                    pendingInputs.addLast(PendingInput(data.copyOf(), headers))
+                } else {
+                    resyncNeeded = true
+                }
                 return
             }
         }
@@ -110,18 +116,20 @@ internal class GotifyReplaySupport(
     }
 
     private fun scheduleSync(reason: String) {
-        val myEpoch =
+        val pair =
             synchronized(lock) {
-                if (!running) return
+                val activeScope = scope
+                if (!running || activeScope == null) return
                 if (syncInProgress) {
                     resyncNeeded = true
                     return
                 }
                 syncInProgress = true
-                lifecycleEpoch
+                lifecycleEpoch to activeScope
             }
+        val (myEpoch, activeScope) = pair
 
-        scope.launch {
+        activeScope.launch {
             var currentReason = reason
             try {
                 while (true) {
@@ -275,7 +283,7 @@ internal class GotifyReplaySupport(
                 .addHeader("X-Gotify-Key", apiConfig.token)
                 .get()
                 .build()
-            client.newCall(request).execute().use { response ->
+            sharedClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     LogManager.logWarn("REPLAY", "Gotify API returned ${response.code} for ${url.encodedPath}")
                     return null
@@ -399,6 +407,16 @@ internal class GotifyReplaySupport(
     }
 
     companion object {
+        private const val MAX_PENDING_INPUTS = 1000
+
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(20, TimeUnit.SECONDS)
+                .build()
+        }
+
         fun isEnabled(config: LinkInputConfig): Boolean {
             val replay = config.replay ?: return false
             return replay.enabled && replay.provider == ReplayProvider.gotifyApi

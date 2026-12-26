@@ -10,8 +10,10 @@ import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.StateFlow
 
@@ -32,13 +34,12 @@ object LinkManager {
     private var configs: Map<String, LinkConfig> = emptyMap()
     private var applicationContext: Context? = null
 
-    @Volatile
-    private var lastReconnectTime = 0L
-
     // Whether initialization is complete (links ready for connection)
     @Volatile
     private var initialized = false
     private val generation = AtomicLong(0L)
+    @Volatile
+    private var onMqttPingIdleListener: (() -> Unit)? = null
 
     // Notification state for link errors
     private val notifiedErrorLinks = mutableSetOf<String>()
@@ -69,6 +70,14 @@ object LinkManager {
             Thread(runnable, "link-network-refresh").apply { isDaemon = true }
         }
     private val refreshPending = AtomicBoolean(false)
+
+    // 独立有界 I/O 线程池执行 link.connect()，避免同步建连阻塞 ForwardService.appScheduler 单线程
+    private val connectThreadIdx = AtomicInteger(0)
+    private val linkConnectExecutor =
+        Executors.newFixedThreadPool(4) { runnable ->
+            Thread(runnable, "link-connect-${connectThreadIdx.incrementAndGet()}").apply { isDaemon = true }
+        }
+    private val connectingLinks = ConcurrentHashMap<String, Long>()
 
     enum class NetworkType {
         WIFI, MOBILE, ETHERNET, UNKNOWN
@@ -158,14 +167,33 @@ object LinkManager {
         checkAllLinkConditions()
     }
 
-    /**
-     * 检查链路健康状态，自动重连断开的链路
-     */
-    private fun checkLinkHealth() {
-        val ctx = applicationContext ?: return
-        if (!networkMonitor.isNetworkAvailable) return
-
-        checkAllLinkConditions()
+    private fun submitConnectAsync(link: Link, gen: Long, requireServiceRunning: Boolean) {
+        if (connectingLinks.putIfAbsent(link.id, gen) != null) return
+        try {
+            linkConnectExecutor.execute {
+                try {
+                    if (
+                        generation.get() != gen ||
+                            (requireServiceRunning && (!initialized || !ForwardService.isRunning)) ||
+                            links[link.id] !== link
+                    ) {
+                        return@execute
+                    }
+                    if (link.isConnected() || link.isConnecting()) return@execute
+                    val attempted = link.connect()
+                    if (attempted) {
+                        LogManager.logDebug("LINK", "Reconnecting ${link.id}...")
+                    }
+                } catch (e: Exception) {
+                    LogManager.logWarn("LINK", "Reconnect failed for ${link.id}: ${e.message}")
+                } finally {
+                    connectingLinks.remove(link.id, gen)
+                }
+            }
+        } catch (e: Exception) {
+            connectingLinks.remove(link.id, gen)
+            LogManager.logWarn("LINK", "Failed to dispatch connect for ${link.id}: ${e.message}")
+        }
     }
 
     private fun checkAllLinkConditions() {
@@ -183,7 +211,7 @@ object LinkManager {
             val config = currentConfigs[link.id] ?: return@forEach
 
             // Check network conditions (when/deny)
-            if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
+            if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
                 if (link.isConnected()) {
                     LogManager.logDebug("LINK", "Disconnecting ${link.id}: network conditions not met")
                     link.disconnect()
@@ -203,29 +231,9 @@ object LinkManager {
                 if (generation.get() != gen || !initialized || !ForwardService.isRunning || links[link.id] !== link) {
                     return
                 }
-                try {
-                    val attempted = link.connect()
-                    if (attempted) {
-                        LogManager.logDebug("LINK", "Reconnecting ${link.id}...")
-                    }
-                } catch (e: Exception) {
-                    LogManager.logWarn("LINK", "Reconnect failed for ${link.id}: ${e.message}")
-                }
+                submitConnectAsync(link, gen, requireServiceRunning = true)
             }
         }
-    }
-
-    /**
-     * 异步重连所有链路（带防抖）
-     */
-    private fun reconnectAllAsync() {
-        val now = System.currentTimeMillis()
-        if (now - lastReconnectTime < 5_000L) {
-            LogManager.logDebug("LINK", "Reconnect debounced, skipping (interval < 5s)")
-            return
-        }
-        lastReconnectTime = now
-        reconnectAll()
     }
 
     fun getLink(id: String): Link? = links[id]
@@ -243,26 +251,20 @@ object LinkManager {
 
     fun connectAll() {
         val ctx = applicationContext ?: return
+        val gen = generation.get()
         val currentLinks = links
         val currentConfigs = configs
         currentLinks.values.forEach { link ->
             val config = currentConfigs[link.id] ?: return@forEach
 
             // Check if link should be enabled based on when/deny conditions
-            if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
+            if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
                 LogManager.logDebug("LINK", "Skipping ${link.id}: network conditions not met")
                 return@forEach
             }
 
-            try {
-                if (link.isConnecting()) {
-                    return@forEach
-                }
-                if (!link.isConnected()) {
-                    link.connect()
-                }
-            } catch (e: Exception) {
-                LogManager.logError("LINK", "Failed to connect ${link.id}: ${e.message}")
+            if (!link.isConnecting() && !link.isConnected()) {
+                submitConnectAsync(link, gen, requireServiceRunning = false)
             }
         }
     }
@@ -277,6 +279,7 @@ object LinkManager {
             return
         }
 
+        val gen = generation.get()
         val currentLinks = links
         val currentConfigs = configs
         currentLinks.values.forEach { link ->
@@ -286,22 +289,13 @@ object LinkManager {
             if (!link.shouldAutoReconnect()) return@forEach
 
             // Check network conditions (when/deny)
-            if (!info.loveyu.mfca.util.network.NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
+            if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
                 LogManager.logDebug("LINK", "Skipping ${link.id}: network conditions not met")
                 return@forEach
             }
 
-            try {
-                if (link.isConnecting()) {
-                    return@forEach
-                }
-                if (!link.isConnected()) {
-                    if (link.connect()) {
-                        LogManager.logDebug("LINK", "Reconnected ${link.id}")
-                    }
-                }
-            } catch (e: Exception) {
-                LogManager.logError("LINK", "Failed to reconnect ${link.id}: ${e.message}")
+            if (!link.isConnecting() && !link.isConnected()) {
+                submitConnectAsync(link, gen, requireServiceRunning = false)
             }
         }
     }
@@ -335,6 +329,7 @@ object LinkManager {
     fun clear() {
         initialized = false
         generation.incrementAndGet()
+        connectingLinks.clear()
         unregisterNetworkCallback()
         val oldLinks = links
         links = emptyMap()
@@ -454,6 +449,19 @@ object LinkManager {
             if (link is MqttLink) {
                 link.triggerImmediateKeepAliveProbe(reason)
             }
+        }
+    }
+
+    internal fun hasPendingMqttPing(): Boolean =
+        links.values.any { it is MqttLink && it.hasPendingPing() }
+
+    internal fun setOnMqttPingIdleListener(listener: (() -> Unit)?) {
+        onMqttPingIdleListener = listener
+    }
+
+    internal fun onMqttPingIdle() {
+        if (!hasPendingMqttPing()) {
+            onMqttPingIdleListener?.invoke()
         }
     }
 

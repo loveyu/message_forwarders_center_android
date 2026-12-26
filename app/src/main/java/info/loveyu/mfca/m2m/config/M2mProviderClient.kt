@@ -6,6 +6,7 @@ import info.loveyu.mfca.m2m.models.M2mProviderType
 import info.loveyu.mfca.m2m.models.M2mVehicleType
 import info.loveyu.mfca.util.LogManager
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import org.json.JSONObject
 
@@ -81,7 +82,7 @@ internal object M2mProviderClient {
         var conn: HttpURLConnection? = null
         try {
             val url = URL("http://127.0.0.1:$apiPort$path")
-            conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 2000
             conn.readTimeout = 5000
@@ -98,7 +99,7 @@ internal object M2mProviderClient {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("http://127.0.0.1:$apiPort$path")
-            conn = url.openConnection() as HttpURLConnection
+            conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
             conn.requestMethod = "PUT"
             conn.doOutput = true
             conn.connectTimeout = 5000

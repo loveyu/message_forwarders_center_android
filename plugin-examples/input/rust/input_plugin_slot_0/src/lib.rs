@@ -9,6 +9,7 @@ use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginInput {
     version: Option<i32>,
     #[serde(rename = "type")]
@@ -25,6 +26,7 @@ struct PluginInput {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginOutput {
     action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,7 +100,13 @@ fn process_input(env: &JNIEnv, input_json: &JString) -> Result<PluginOutput, Str
         .as_ref()
         .and_then(|b64| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).ok())
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .map(|s| if s.len() > 100 { format!("{}...", &s[..100]) } else { s })
+        .map(|s| {
+            if s.chars().count() > 100 {
+                format!("{}...", s.chars().take(100).collect::<String>())
+            } else {
+                s
+            }
+        })
         .unwrap_or_default();
 
     Ok(PluginOutput {

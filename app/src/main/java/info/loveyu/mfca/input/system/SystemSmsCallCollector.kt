@@ -21,6 +21,9 @@ import info.loveyu.mfca.util.LogManager
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * 短信与通话系统事件采集器（收短信 / 发短信 / 来电 / 去电）。
@@ -36,6 +39,7 @@ internal class SystemSmsCallCollector(
     @Volatile private var started: Boolean = false
     private var contactHelper: SystemCallContactHelper? = null
     private var contactExecutor: ExecutorService? = null
+    private var smsEventExecutor: ExecutorService? = null
     private var workerThread: HandlerThread? = null
     private var workerHandler: Handler? = null
 
@@ -57,6 +61,16 @@ internal class SystemSmsCallCollector(
             workerHandler = handler
             contactHelper = SystemCallContactHelper(context)
             contactExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } }
+            smsEventExecutor =
+                ThreadPoolExecutor(
+                    1,
+                    1,
+                    0L,
+                    TimeUnit.MILLISECONDS,
+                    LinkedBlockingQueue(64),
+                    { r -> Thread(r, "SystemSmsEventWorker").apply { isDaemon = true } },
+                    ThreadPoolExecutor.DiscardOldestPolicy(),
+                )
 
             if (smsConfig.received) registerSmsReceived()
             if (smsConfig.sent) registerSmsSentObserver(handler, myGen)
@@ -105,6 +119,8 @@ internal class SystemSmsCallCollector(
         callLogObserver = null
 
         thread?.quitSafely()
+        smsEventExecutor?.shutdownNow()
+        smsEventExecutor = null
         contactExecutor?.shutdownNow()
         contactExecutor = null
         contactHelper?.shutdown()
@@ -140,7 +156,16 @@ internal class SystemSmsCallCollector(
                             put("slot_id", slotId)
                             put("send_time", sendTime)
                         }
-                    onEvent(json)
+                    // 广播回调卸载至有界后台单线程执行，避免主线程触发规则引擎阻塞
+                    val exec = smsEventExecutor
+                    if (exec != null && !exec.isShutdown) {
+                        try {
+                            exec.execute {
+                                if (started) onEvent(json)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
             }
         try {

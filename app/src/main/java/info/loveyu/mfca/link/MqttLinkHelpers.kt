@@ -2,19 +2,26 @@ package info.loveyu.mfca.link
 
 import android.content.Context
 import android.os.Build
+import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.TlsConfig
 import info.loveyu.mfca.util.CertResolver
+import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.eclipse.paho.client.mqttv3.IMqttActionListener
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.IMqttToken
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
+import org.eclipse.paho.client.mqttv3.MqttCallback
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions
 import org.eclipse.paho.client.mqttv3.MqttMessage
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 将 `mqtt://` / `mqtts://` DSN 协议头转换为 Paho 要求的 `tcp://` / `ssl://`。
@@ -192,3 +199,131 @@ internal suspend fun publishMqttMessageAwait(
     return withTimeoutOrNull(timeoutMs) { deferred.await() }
         ?: (false to java.util.concurrent.TimeoutException("MQTT publish ACK timeout after ${timeoutMs}ms"))
 }
+
+private val mqttAsyncThreadIdx = AtomicInteger(0)
+private val mqttAsyncExecutor =
+    Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "mqtt-async-${mqttAsyncThreadIdx.incrementAndGet()}").apply { isDaemon = true }
+    }
+
+/** 在受限后台线程执行 MQTT 非阻塞收尾任务（如 DNS 解析与连续 ACK 超时后的强制断连）。 */
+internal fun runMqttAsync(task: () -> Unit) {
+    try {
+        mqttAsyncExecutor.execute {
+            try {
+                task()
+            } catch (_: Exception) {}
+        }
+    } catch (_: Exception) {}
+}
+
+/** 异步解析 broker 主机 IP，避免建连成功后在调度/连接线程触发无超时 DNS 阻塞。 */
+internal fun resolveHostIpAsync(brokerUri: String, onResolved: (String) -> Unit) {
+    val host =
+        try {
+            URI(brokerUri).host
+        } catch (_: Exception) {
+            null
+        } ?: return
+    runMqttAsync {
+        val ip = InetAddress.getByName(host).hostAddress
+        if (!ip.isNullOrBlank()) {
+            onResolved(ip)
+        }
+    }
+}
+
+/**
+ * 标准 MQTT 3.1.1 主题过滤器匹配（支持单层 `+`、多层 `#` 及 `$` 系统主题隔离）。
+ */
+internal fun mqttTopicMatches(filter: String, topic: String): Boolean {
+    if (filter.isEmpty() || topic.isEmpty()) return false
+    val filterLevels = filter.split('/')
+    val topicLevels = topic.split('/')
+    if (topic.startsWith("$") && (filterLevels[0] == "#" || filterLevels[0] == "+")) {
+        return false
+    }
+    for (i in filterLevels.indices) {
+        val fl = filterLevels[i]
+        if (fl == "#") {
+            return i == filterLevels.lastIndex
+        }
+        if (i >= topicLevels.size) return false
+        if (fl != "+" && fl != topicLevels[i]) return false
+    }
+    return topicLevels.size == filterLevels.size
+}
+
+/** 解析后的 MQTT 运行参数快照（DSN 参数优先于 config 默认值）。 */
+internal data class MqttResolvedSettings(
+    val rawBroker: String,
+    val parsedBroker: String,
+    val params: Map<String, String>,
+    val clientId: String,
+    val keepAliveSeconds: Int,
+    val retryIntervalMs: Long,
+    val autoReconnect: Boolean,
+    val maxReconnectDelay: Long,
+)
+
+internal fun resolveMqttRuntimeSettings(
+    broker: String,
+    config: LinkConfig,
+    defaultRetryIntervalMs: Long,
+): MqttResolvedSettings {
+    val (rawBroker, params) = parseMqttBrokerUrl(broker)
+    return MqttResolvedSettings(
+        rawBroker = rawBroker,
+        parsedBroker = toPahoBrokerUri(rawBroker),
+        params = params,
+        clientId = params["clientId"] ?: config.clientId ?: buildMqttDeviceId(),
+        keepAliveSeconds = MqttLink.resolveKeepAliveSeconds(params["keepAliveInterval"]),
+        retryIntervalMs =
+            params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
+                ?: (config.reconnect?.interval?.millis ?: defaultRetryIntervalMs),
+        autoReconnect =
+            params["automaticReconnect"]?.toBoolean()
+                ?: (config.reconnect?.enabled ?: true),
+        maxReconnectDelay =
+            params["reconnectMaxInterval"]?.toLongOrNull()
+                ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L),
+    )
+}
+
+internal fun closeMqttClientQuietly(id: String, target: MqttAsyncClient) {
+    try {
+        target.disconnectForcibly(0, 1000)
+    } catch (e: Exception) {
+        LogManager.logDebug("MQTT", "Error during disconnect cleanup for $id: ${e.message}")
+    }
+    try {
+        target.close(true)
+    } catch (e: Exception) {
+        LogManager.logDebug("MQTT", "Error closing client for $id: ${e.message}")
+    }
+}
+
+internal fun createMqttCallback(
+    id: String,
+    isCurrentEpoch: () -> Boolean,
+    onConnectionLost: (Throwable?) -> Unit,
+    onMessageArrived: (String, MqttMessage) -> Unit,
+): MqttCallback =
+    object : MqttCallback {
+        override fun connectionLost(cause: Throwable?) {
+            if (!isCurrentEpoch()) return
+            onConnectionLost(cause)
+        }
+
+        override fun messageArrived(topic: String?, message: MqttMessage?) {
+            if (!isCurrentEpoch()) return
+            if (topic != null && message != null) {
+                onMessageArrived(topic, message)
+                LogManager.logDebug("MQTT", "Message received on $topic for $id: ${message.payload.size} bytes")
+            }
+        }
+
+        override fun deliveryComplete(token: IMqttDeliveryToken?) {
+            LogManager.logDebug("MQTT", "Delivery complete for $id")
+        }
+    }

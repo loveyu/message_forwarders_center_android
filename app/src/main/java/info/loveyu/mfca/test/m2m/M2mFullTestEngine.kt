@@ -17,6 +17,8 @@ import java.net.Proxy
 
 enum class M2mFullStepStatus { IDLE, RUNNING, SUCCESS, FAILED }
 
+private const val MAX_RESPONSE_PREVIEW_BYTES = 64 * 1024L
+
 data class M2mFullTestStep(
     val label: String,
     var status: M2mFullStepStatus = M2mFullStepStatus.IDLE
@@ -158,7 +160,12 @@ suspend fun runVpnTest(
                     )
                 try {
                     val code = response.code
-                    val body = response.body?.string() ?: ""
+                    val body =
+                        if (response.body != null) {
+                            response.peekBody(MAX_RESPONSE_PREVIEW_BYTES).string()
+                        } else {
+                            ""
+                        }
                     val bodyPreview = body.take(200)
                     addLog(
                         "响应状态: $code, Content-Type: ${response.header("Content-Type") ?: "未知"}"
@@ -229,7 +236,12 @@ suspend fun runVpnTest(
                     )
                 try {
                     val code = response.code
-                    val body = response.body?.string() ?: ""
+                    val body =
+                        if (response.body != null) {
+                            response.peekBody(MAX_RESPONSE_PREVIEW_BYTES).string()
+                        } else {
+                            ""
+                        }
                     val bodyPreview = body.take(200)
                     addLog(
                         "响应状态: $code, Content-Type: ${response.header("Content-Type") ?: "未知"}"

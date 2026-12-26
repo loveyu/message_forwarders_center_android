@@ -21,11 +21,17 @@ import info.loveyu.mfca.m2m.service.MfcaM2mService
 import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
 import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,18 +46,32 @@ class M2mFullTestService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var tunInterface: ParcelFileDescriptor? = null
     @Volatile private var isRunning: Boolean = false
+    @Volatile private var activeGeneration: Long = 0L
+    @Volatile private var activeCoreGen: Long? = null
+    @Volatile private var activeBridgeGen: Long? = null
+    @Volatile private var ownedProtector: M2mPluginCore.SocketProtector? = null
+    @Volatile private var startJob: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                val pluginPath = intent.getStringExtra(EXTRA_PLUGIN_PATH)
+                val configPath = intent.getStringExtra(EXTRA_CONFIG_PATH)
+                if (pluginPath.isNullOrBlank() || configPath.isNullOrBlank()) {
+                    emit(Event.Error("缺少插件或配置路径参数"))
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startTestForeground()
-                val pluginPath = intent.getStringExtra(EXTRA_PLUGIN_PATH) ?: return START_NOT_STICKY
-                val configPath = intent.getStringExtra(EXTRA_CONFIG_PATH) ?: return START_NOT_STICKY
                 val mixedPort = intent.getIntExtra(EXTRA_MIXED_PORT, 2080)
                 val includeSelf = intent.getBooleanExtra(EXTRA_INCLUDE_SELF, false)
-                serviceScope.launch {
-                    startVpn(pluginPath, configPath, mixedPort, includeSelf)
-                }
+                val gen = generationSeq.incrementAndGet()
+                activeGeneration = gen
+                startJob?.cancel()
+                startJob =
+                    serviceScope.launch {
+                        startVpn(gen, pluginPath, configPath, mixedPort, includeSelf)
+                    }
             }
             ACTION_STOP -> {
                 stopVpn()
@@ -80,7 +100,13 @@ class M2mFullTestService : VpnService() {
         }
     }
 
-    private suspend fun startVpn(pluginPath: String, configPath: String, mixedPort: Int, includeSelf: Boolean) {
+    private suspend fun startVpn(
+        gen: Long,
+        pluginPath: String,
+        configPath: String,
+        mixedPort: Int,
+        includeSelf: Boolean,
+    ) {
         if (prepare(this) != null) {
             emit(Event.Error("m2m 权限未授予"))
             stopSelf()
@@ -98,94 +124,178 @@ class M2mFullTestService : VpnService() {
             apiSecret = "",
         )
 
-        // Start m2m core
+        // Start m2m core (serialized with stopVpn via lifecycleLock + generationSeq)
         emit(Event.Log("正在启动 m2m 核心代理…"))
-        M2mPluginCore.socketProtector = M2mPluginCore.SocketProtector { fd -> protect(fd) }
-        val runningCore = M2mProcessManager.start(this, artifacts) { _, tail ->
-            LogManager.logError("M2mVpnTest", "Core exited: $tail")
-        }.getOrElse { error ->
-            emit(Event.Error("核心启动失败: ${error.message}"))
-            stopSelf()
-            return
-        }
-        isRunning = true
+        val runningCore =
+            withContext(Dispatchers.IO) {
+                synchronized(lifecycleLock) {
+                    if (generationSeq.get() != gen) return@synchronized null
+                    val protector = M2mPluginCore.SocketProtector { fd -> protect(fd) }
+                    ownedProtector = protector
+                    M2mPluginCore.socketProtector = protector
+                    val coreGen = M2mProcessManager.reserveGeneration()
+                    activeCoreGen = coreGen
+                    M2mProcessManager.start(this@M2mFullTestService, artifacts, generation = coreGen) { _, tail ->
+                        LogManager.logError("M2mVpnTest", "Core exited: $tail")
+                    }.getOrElse { error ->
+                        cleanupOwnedLocked(gen, coreGen, null, protector)
+                        emit(Event.Error("核心启动失败: ${error.message}"))
+                        stopSelf()
+                        return@synchronized null
+                    }.also {
+                        isRunning = true
+                    }
+                }
+            } ?: return
         emit(Event.Log("核心代理已启动"))
 
         // Wait for proxy port ready
         try {
-            withContext(Dispatchers.IO) {
-                val deadline = System.currentTimeMillis() + 15_000
-                while (System.currentTimeMillis() < deadline) {
-                    if (!runningCore.core.isRunning()) {
-                        emit(Event.Error("核心代理意外退出"))
-                        M2mProcessManager.stop()
-                        stopSelf()
-                        return@withContext
+            val ready =
+                withContext(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 15_000
+                    while (System.currentTimeMillis() < deadline && isActive && isRunning && generationSeq.get() == gen) {
+                        if (!runningCore.core.isRunning()) {
+                            synchronized(lifecycleLock) {
+                                cleanupOwnedLocked(gen, activeCoreGen, activeBridgeGen, ownedProtector)
+                            }
+                            emit(Event.Error("核心代理意外退出"))
+                            stopSelf()
+                            return@withContext false
+                        }
+                        if (canConnect(mixedPort)) return@withContext true
+                        delay(300)
                     }
-                    if (canConnect(mixedPort)) return@withContext
-                    Thread.sleep(300)
+                    if (!isActive || !isRunning || generationSeq.get() != gen) {
+                        return@withContext false
+                    }
+                    if (!canConnect(mixedPort)) {
+                        synchronized(lifecycleLock) {
+                            cleanupOwnedLocked(gen, activeCoreGen, activeBridgeGen, ownedProtector)
+                        }
+                        emit(Event.Error("代理端口就绪超时"))
+                        stopSelf()
+                        return@withContext false
+                    }
+                    true
                 }
-                if (!canConnect(mixedPort)) {
-                    emit(Event.Error("代理端口就绪超时"))
-                    M2mProcessManager.stop()
-                    stopSelf()
-                    return@withContext
-                }
-            }
+            if (!ready) return
         } catch (_: CancellationException) {
-            M2mProcessManager.stop()
-            stopSelf()
+            synchronized(lifecycleLock) {
+                cleanupOwnedLocked(gen, activeCoreGen, activeBridgeGen, ownedProtector)
+            }
             return
         }
-        if (!isRunning) return
+        if (!currentCoroutineContext().isActive || !isRunning || generationSeq.get() != gen) return
         emit(Event.Log("代理端口 $mixedPort 已就绪"))
 
-        // Establish TUN
+        // Establish TUN & start VPN bridge under lifecycleLock
         emit(Event.Log("正在建立 TUN 接口 (includeSelf=$includeSelf)…"))
-        val tun = establishTun(includeSelf)
-        if (tun == null) {
-            emit(Event.Error("TUN 接口建立失败"))
-            M2mProcessManager.stop()
-            stopSelf()
-            return
-        }
-        tunInterface = tun
-        emit(Event.Log("TUN 接口已建立"))
+        val bridgeStarted =
+            withContext(Dispatchers.IO) {
+                synchronized(lifecycleLock) {
+                    if (generationSeq.get() != gen || !isRunning) return@synchronized false
+                    val tun = establishTun(includeSelf)
+                    if (tun == null) {
+                        cleanupOwnedLocked(gen, activeCoreGen, activeBridgeGen, ownedProtector)
+                        emit(Event.Error("TUN 接口建立失败"))
+                        stopSelf()
+                        return@synchronized false
+                    }
+                    tunInterface = tun
+                    emit(Event.Log("TUN 接口已建立"))
 
-        // Start VPN bridge
-        emit(Event.Log("正在启动 m2m 桥接…"))
-        M2mBridgeProcessManager.start(this, artifacts, tun) { _, tail ->
-            LogManager.logError("M2mVpnTest", "Bridge exited: $tail")
-        }.getOrElse { error ->
-            emit(Event.Error("m2m 桥接启动失败: ${error.message}"))
-            closeTun()
-            M2mProcessManager.stop()
-            stopSelf()
-            return
-        }
+                    emit(Event.Log("正在启动 m2m 桥接…"))
+                    val bridgeGen = M2mBridgeProcessManager.reserveGeneration()
+                    activeBridgeGen = bridgeGen
+                    M2mBridgeProcessManager.start(
+                        this@M2mFullTestService,
+                        artifacts,
+                        tun,
+                        generation = bridgeGen,
+                    ) { _, tail ->
+                        LogManager.logError("M2mVpnTest", "Bridge exited: $tail")
+                    }.getOrElse { error ->
+                        cleanupOwnedLocked(gen, activeCoreGen, bridgeGen, ownedProtector)
+                        emit(Event.Error("m2m 桥接启动失败: ${error.message}"))
+                        stopSelf()
+                        return@synchronized false
+                    }
+                    true
+                }
+            }
+        if (!bridgeStarted) return
         emit(Event.Log("m2m 桥接已启动"))
 
-        Thread.sleep(1000)
-        emit(Event.Ready)
+        delay(1000)
+        if (currentCoroutineContext().isActive && isRunning && generationSeq.get() == gen) {
+            emit(Event.Ready)
+        }
+    }
+
+    private fun cleanupOwnedLocked(
+        gen: Long,
+        coreGen: Long?,
+        bridgeGen: Long?,
+        protector: M2mPluginCore.SocketProtector?,
+    ) {
+        isRunning = false
+        closeTun()
+        if (gen > 0L && generationSeq.get() == gen) {
+            if (bridgeGen != null) {
+                M2mBridgeProcessManager.stop(expectedGeneration = bridgeGen)
+            }
+            if (coreGen != null) {
+                M2mProcessManager.stop(expectedGeneration = coreGen)
+            }
+        }
+        if (protector != null && M2mPluginCore.socketProtector === protector) {
+            M2mPluginCore.socketProtector = null
+        }
+        if (ownedProtector === protector) {
+            ownedProtector = null
+        }
+        if (activeCoreGen == coreGen) activeCoreGen = null
+        if (activeBridgeGen == bridgeGen) activeBridgeGen = null
     }
 
     private fun stopVpn() {
         isRunning = false
+        startJob?.cancel()
+        startJob = null
+        val myGen = activeGeneration
+        val coreGen = activeCoreGen
+        val bridgeGen = activeBridgeGen
         val tunToClose = tunInterface
+        val protectorToClear = ownedProtector
+        activeGeneration = 0L
+        activeCoreGen = null
+        activeBridgeGen = null
         tunInterface = null
+        ownedProtector = null
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {}
         stopSelf()
-        // 移出主线程执行 bridge/core 停机及本地连接清理，避免 ANR 与 NetworkOnMainThreadException
-        Thread({
-            M2mBridgeProcessManager.stop()
-            runCatching { tunToClose?.close() }
-            M2mProcessManager.stop()
-            M2mPluginCore.socketProtector = null
-        }, "m2m-full-test-stop").apply {
-            isDaemon = true
-            start()
+        if (myGen == 0L && tunToClose == null && protectorToClear == null) return
+        // 移出主线程串行执行 bridge/core 停机及本地连接清理，避免 ANR、NetworkOnMainThreadException 与重建竞态
+        stopExecutor.execute {
+            synchronized(lifecycleLock) {
+                if (myGen > 0L && generationSeq.get() == myGen) {
+                    if (bridgeGen != null) {
+                        M2mBridgeProcessManager.stop(expectedGeneration = bridgeGen)
+                    }
+                    runCatching { tunToClose?.close() }
+                    if (coreGen != null) {
+                        M2mProcessManager.stop(expectedGeneration = coreGen)
+                    }
+                } else {
+                    runCatching { tunToClose?.close() }
+                }
+                if (protectorToClear != null && M2mPluginCore.socketProtector === protectorToClear) {
+                    M2mPluginCore.socketProtector = null
+                }
+            }
         }
     }
 
@@ -273,6 +383,14 @@ class M2mFullTestService : VpnService() {
         private const val CHANNEL_ID = "m2m_vpn_test"
         private const val NOTIFICATION_ID = 20001
 
+        private val generationSeq = AtomicLong(0L)
+        private val lifecycleLock = Any()
+        private val stopExecutor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "m2m-full-test-stop").apply { isDaemon = true }
+            }
+
+        @Volatile
         var callback: ((Event) -> Unit)? = null
     }
 }

@@ -33,14 +33,20 @@ class MultiOutput(
         }
         val remaining = AtomicInteger(subOutputs.size)
         val anySuccess = AtomicBoolean(false)
+        val delivered = AtomicBoolean(false)
+        fun completeSub(subDone: AtomicBoolean, ok: Boolean) {
+            if (!subDone.compareAndSet(false, true)) return
+            if (ok) anySuccess.set(true)
+            if (remaining.decrementAndGet() == 0 && delivered.compareAndSet(false, true)) {
+                callback?.invoke(anySuccess.get())
+            }
+        }
         subOutputs.forEach { sub ->
             val subDone = AtomicBoolean(false)
-            sub.send(item) { ok ->
-                if (!subDone.compareAndSet(false, true)) return@send
-                if (ok) anySuccess.set(true)
-                if (remaining.decrementAndGet() == 0) {
-                    callback?.invoke(anySuccess.get())
-                }
+            try {
+                sub.send(item) { ok -> completeSub(subDone, ok) }
+            } catch (_: Throwable) {
+                completeSub(subDone, false)
             }
         }
     }

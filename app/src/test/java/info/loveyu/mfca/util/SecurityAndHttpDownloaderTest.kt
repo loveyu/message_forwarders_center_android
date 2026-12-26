@@ -4,8 +4,11 @@ import info.loveyu.mfca.config.ConfigLoader
 import info.loveyu.mfca.util.http.HttpDownloader
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.security.KeyPairGenerator
+import java.util.Base64
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -113,6 +116,105 @@ class SecurityAndHttpDownloaderTest {
         val maskedYaml = SensitiveRedactor.redactYamlSecrets(flowYaml)
         assertFalse(maskedYaml.contains("myTrojanPassword"))
         assertFalse(maskedYaml.contains("1111-2222"))
+    }
+
+    @Test
+    fun `SensitiveRedactor handles multiline pem, block scalars, escaped flow quotes, and url email boundary`() {
+        // URL 边界：无 path URL 后紧跟 JSON email 字段不应跨界吞字符
+        val jsonLog = """{"url":"https://example.com","email":"alice@example.com"}"""
+        assertEquals(jsonLog, SensitiveRedactor.redactUrl(jsonLog))
+        assertEquals(
+            "https://example.com?email=alice@example.com",
+            SensitiveRedactor.redactUrl("https://example.com?email=alice@example.com"),
+        )
+        // fragment 中的 #token= 应被脱敏
+        assertEquals(
+            "https://example.com/ui#token=***",
+            SensitiveRedactor.redactUrl("https://example.com/ui#token=myFragToken"),
+        )
+        // 紧凑型 CLI -k<secret> 应被脱敏
+        val cliRedacted = SensitiveRedactor.redactText("udp2raw -c -kTopSecretKey -r 1.2.3.4:4096")
+        assertFalse(cliRedacted.contains("TopSecretKey"))
+        assertTrue(cliRedacted.contains("-k***"))
+
+        // 多行 PEM 私钥、块标量、引号键名与 Flow-Style 转义引号
+        val yaml =
+            """
+            tls:
+              "private-key": |
+                -----BEGIN RSA PRIVATE KEY-----
+                MIIEowIBAAKCAQEASecretLineOne
+                SecretLineTwoBody
+                -----END RSA PRIVATE KEY-----
+              ca: /etc/ca.pem
+            wg:
+              pre-shared-key: |-
+                pskLine1
+                pskLine2
+              obfs-password: "myObfsPwd"
+              auth-str: myAuthStr
+              key: |
+                -----BEGIN PRIVATE KEY-----
+                RawPemBodySecret
+                -----END PRIVATE KEY-----
+            proxies:
+              - { name: "hk", password: "abc\"def,ghi", "client-secret": "cs\"123" }
+            """.trimIndent()
+        val masked = SensitiveRedactor.redactYamlSecrets(yaml)
+        assertFalse(masked.contains("SecretLineOne"))
+        assertFalse(masked.contains("SecretLineTwoBody"))
+        assertFalse(masked.contains("pskLine1"))
+        assertFalse(masked.contains("pskLine2"))
+        assertFalse(masked.contains("myObfsPwd"))
+        assertFalse(masked.contains("myAuthStr"))
+        assertFalse(masked.contains("RawPemBodySecret"))
+        assertFalse(masked.contains("def,ghi"))
+        assertFalse(masked.contains("123"))
+        assertTrue(masked.contains("ca: /etc/ca.pem"))
+    }
+
+    @Test
+    fun `CertResolver loadPrivateKeyFromPem parses PKCS#8 and wraps PKCS#1 RSA private key`() {
+        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
+        val pkcs8Bytes = kpg.generateKeyPair().private.encoded
+
+        val pkcs8Pem =
+            "-----BEGIN PRIVATE KEY-----\n" +
+                Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(pkcs8Bytes) +
+                "\n-----END PRIVATE KEY-----\n"
+        val loadedPkcs8 = CertResolver.loadPrivateKeyFromPem(pkcs8Pem, "RSA")
+        assertNotNull(loadedPkcs8)
+        assertArrayEquals(pkcs8Bytes, loadedPkcs8!!.encoded)
+
+        // 从 PKCS#8 DER 中提取 RSA AlgorithmIdentifier 后的 OCTET STRING 内容作为真实 PKCS#1
+        val marker = byteArrayOf(0x05, 0x00, 0x04)
+        var markerIdx = -1
+        for (i in 0..(pkcs8Bytes.size - marker.size)) {
+            if (pkcs8Bytes[i] == marker[0] && pkcs8Bytes[i + 1] == marker[1] && pkcs8Bytes[i + 2] == marker[2]) {
+                markerIdx = i + 2
+                break
+            }
+        }
+        assertTrue(markerIdx > 0)
+        var pos = markerIdx + 1
+        val firstLen = pkcs8Bytes[pos++].toInt() and 0xFF
+        val octLen =
+            if (firstLen < 0x80) {
+                firstLen
+            } else {
+                val lenBytes = firstLen and 0x7F
+                var v = 0
+                repeat(lenBytes) { v = (v shl 8) or (pkcs8Bytes[pos++].toInt() and 0xFF) }
+                v
+            }
+        val pkcs1Bytes = pkcs8Bytes.copyOfRange(pos, pos + octLen)
+        val pkcs1Pem =
+            "-----BEGIN RSA PRIVATE KEY-----\n" +
+                Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(pkcs1Bytes) +
+                "\n-----END RSA PRIVATE KEY-----\n"
+        val loadedPkcs1 = CertResolver.loadPrivateKeyFromPem(pkcs1Pem, "RSA")
+        assertNotNull(loadedPkcs1)
+        assertArrayEquals(pkcs8Bytes, loadedPkcs1!!.encoded)
     }
 
     @Test

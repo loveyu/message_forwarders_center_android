@@ -1,9 +1,6 @@
 package info.loveyu.mfca.ui.component
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,13 +54,7 @@ internal fun CopyableLinksSection(links: List<String>) {
                     )
                     TextButton(
                         onClick = {
-                            val copied = copyPlainText(context, "访问地址", link)
-                            Toast.makeText(
-                                    context,
-                                    if (copied) "已复制地址" else "复制失败，请手动选择复制",
-                                    Toast.LENGTH_SHORT,
-                                )
-                                .show()
+                            copyTextSafely(context, "访问地址", link, successMsg = "已复制地址")
                         },
                     ) {
                         Icon(
@@ -225,13 +216,6 @@ internal fun DiagnosticBanner(
     }
 }
 
-/** 安全复制纯文本到系统剪贴板，捕获受限环境异常避免崩溃。 */
+/** 安全复制纯文本到系统剪贴板，捕获受限环境异常并按 128KB UTF-8 截断避免崩溃。 */
 internal fun copyPlainText(context: Context, label: String, text: String): Boolean =
-    runCatching {
-            val clipboard =
-                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    ?: return false
-            clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-            true
-        }
-        .getOrDefault(false)
+    copyTextSafely(context, label, text, showToast = false)
