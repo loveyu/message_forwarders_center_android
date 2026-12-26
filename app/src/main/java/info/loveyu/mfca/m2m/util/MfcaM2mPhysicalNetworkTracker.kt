@@ -35,6 +35,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
     private val linkSignatures = ConcurrentHashMap<Network, String>()
     private val cleanupLock = Any()
     private var cleanupJob: Job? = null
+    private val bindFailureGuard = BindFailureGuard()
     @Volatile private var hasObservedNetwork: Boolean = false
 
     fun register() {
@@ -107,17 +108,24 @@ internal class MfcaM2mPhysicalNetworkTracker(
         }
     }
 
-    /** 优先将出站 socket 绑定到当前最优物理网络，失败时回退 VpnService.protect(fd)。 */
+    /** 优先将出站 socket 绑定到当前最优物理网络，失败时短暂退避并回退 VpnService.protect(fd)。 */
     fun bindSocketOrFallback(fd: Int, fallbackProtect: (Int) -> Boolean): Boolean {
         val net = currentNetwork
-        if (net != null) {
+        if (net != null && !bindFailureGuard.isBackedOff(net, System.currentTimeMillis())) {
             try {
                 ParcelFileDescriptor.fromFd(fd).use { pfd ->
                     net.bindSocket(pfd.fileDescriptor)
                 }
+                bindFailureGuard.onSuccess(net)
                 return true
             } catch (e: Exception) {
-                LogManager.logWarn("VPN", "Network.bindSocket failed: ${e.message}, falling back to VpnService.protect()")
+                val shouldWarn = bindFailureGuard.onFailure(net, System.currentTimeMillis())
+                val msg = "Network.bindSocket failed: ${e.message}, falling back to VpnService.protect()"
+                if (shouldWarn) {
+                    LogManager.logWarn("VPN", msg)
+                } else {
+                    LogManager.logDebug("VPN", msg)
+                }
             }
         }
         return fallbackProtect(fd)
@@ -132,6 +140,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
             hasObservedNetwork = false
             losingUntilMs.clear()
             linkSignatures.clear()
+            bindFailureGuard.reset()
             if (cb != null) {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 runCatching { cm.unregisterNetworkCallback(cb) }
@@ -145,6 +154,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
         if (next == prev) return
 
         currentNetwork = next
+        bindFailureGuard.reset()
         onUnderlyingNetworkChanged(next)
 
         if (next != null) {
@@ -219,6 +229,8 @@ internal class MfcaM2mPhysicalNetworkTracker(
 
     companion object {
         private const val CLEANUP_DEBOUNCE_MS = 500L
+        internal const val BIND_FAILURE_COOLDOWN_MS = 5_000L
+        internal const val BIND_WARN_THROTTLE_MS = 30_000L
 
         internal const val TRANSPORT_RANK_ETHERNET = 3
         internal const val TRANSPORT_RANK_WIFI = 2
@@ -282,6 +294,52 @@ internal class MfcaM2mPhysicalNetworkTracker(
             val v4g = ipv4Gateways.distinct().sorted().joinToString(",")
             val v6g = if (v4a.isEmpty() && v4g.isEmpty()) ipv6Gateways.distinct().sorted().joinToString(",") else ""
             return "${interfaceName.orEmpty()}|$v4a|$v4g|$v6g"
+        }
+    }
+
+    /**
+     * 切网瞬态下同一 Network 连续 bindSocket 失败（如 EPERM）的冷却与告警节流保护：
+     * 冷却窗口内直接回退 VpnService.protect()，避免并发连接反复触发无效 syscall 与 WARN 刷屏。
+     */
+    internal class BindFailureGuard(
+        private val cooldownMs: Long = BIND_FAILURE_COOLDOWN_MS,
+        private val warnThrottleMs: Long = BIND_WARN_THROTTLE_MS,
+    ) {
+        private var failedNetwork: Any? = null
+        private var failedUntilMs: Long = 0L
+        private var lastWarnNetwork: Any? = null
+        private var lastWarnAtMs: Long = 0L
+
+        @Synchronized
+        fun isBackedOff(network: Any, nowMs: Long): Boolean = network == failedNetwork && nowMs < failedUntilMs
+
+        @Synchronized
+        fun onSuccess(network: Any) {
+            if (network == failedNetwork) {
+                failedNetwork = null
+                failedUntilMs = 0L
+            }
+        }
+
+        /** 记录失败并返回是否应输出 WARN 级别告警。 */
+        @Synchronized
+        fun onFailure(network: Any, nowMs: Long): Boolean {
+            failedNetwork = network
+            failedUntilMs = nowMs + cooldownMs
+            val shouldWarn = network != lastWarnNetwork || nowMs - lastWarnAtMs >= warnThrottleMs
+            if (shouldWarn) {
+                lastWarnNetwork = network
+                lastWarnAtMs = nowMs
+            }
+            return shouldWarn
+        }
+
+        @Synchronized
+        fun reset() {
+            failedNetwork = null
+            failedUntilMs = 0L
+            lastWarnNetwork = null
+            lastWarnAtMs = 0L
         }
     }
 }

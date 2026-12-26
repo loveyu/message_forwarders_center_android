@@ -2,6 +2,7 @@ package info.loveyu.mfca.m2m
 
 import info.loveyu.mfca.m2m.util.MfcaM2mPhysicalNetworkTracker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -116,5 +117,33 @@ class M2mPhysicalNetworkTrackerTest {
                 ipv6Gateways = listOf("2409:8900::2"),
             )
         assertNotEquals(ipv6Only1, ipv6Only2)
+    }
+
+    @Test
+    fun `bindFailureGuard cools down failing network and throttles repeated warnings`() {
+        val guard =
+            MfcaM2mPhysicalNetworkTracker.BindFailureGuard(
+                cooldownMs = 5_000L,
+                warnThrottleMs = 30_000L,
+            )
+
+        assertFalse(guard.isBackedOff("net-254", nowMs = 1_000L))
+        assertTrue(guard.onFailure("net-254", nowMs = 1_000L))
+        assertTrue(guard.isBackedOff("net-254", nowMs = 3_000L))
+        assertFalse(guard.isBackedOff("net-247", nowMs = 3_000L))
+
+        // 并发或冷却期后再次失败时，30s 节流窗口内不再重复打 WARN
+        assertFalse(guard.onFailure("net-254", nowMs = 1_050L))
+        assertFalse(guard.isBackedOff("net-254", nowMs = 6_050L))
+        assertFalse(guard.onFailure("net-254", nowMs = 6_050L))
+
+        // 超过节流窗口或切换网络后重新允许 WARN
+        assertTrue(guard.onFailure("net-254", nowMs = 31_000L))
+        assertTrue(guard.onFailure("net-259", nowMs = 31_500L))
+
+        // 重置后恢复初始状态
+        guard.reset()
+        assertFalse(guard.isBackedOff("net-259", nowMs = 31_600L))
+        assertTrue(guard.onFailure("net-259", nowMs = 31_600L))
     }
 }
