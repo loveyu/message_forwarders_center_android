@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -456,7 +457,7 @@ internal object AppMonitorRegistry {
     val stateVersion: StateFlow<Long> = _stateVersion.asStateFlow()
 
     fun notifyStateChanged() {
-        _stateVersion.value = _stateVersion.value + 1L
+        _stateVersion.update { it + 1L }
     }
 
     fun register(input: AppMonitorInput) {

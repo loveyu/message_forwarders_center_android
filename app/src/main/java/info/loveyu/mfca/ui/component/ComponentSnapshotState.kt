@@ -8,7 +8,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import info.loveyu.mfca.input.appmonitor.AppMonitorRegistry
 import info.loveyu.mfca.link.LinkManager
@@ -18,6 +20,7 @@ import info.loveyu.mfca.tools.LocalAppCheckScheduler
 import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
 /** 组件与网络摘要异步快照结果。 */
@@ -52,21 +55,8 @@ fun rememberComponentSnapshotState(
     val syncthingVersion by SyncthingPluginManager.stateVersion.collectAsState()
 
     var snapshot by remember { mutableStateOf(ComponentSnapshotData()) }
-    var hasLoadedOnce by remember { mutableStateOf(false) }
-    var lastImmediateKey by remember { mutableStateOf<List<Any?>?>(null) }
-
-    LaunchedEffect(
-        networkStateVersion,
-        loadedConfig,
-        statsVersion,
-        localAppCheckVersion,
-        appMonitorVersion,
-        syncthingVersion,
-        manualRefreshTick,
-        includeExtensions,
-        loadNetworkSubtitle,
-    ) {
-        val currentImmediateKey =
+    val latestImmediateKey by
+        rememberUpdatedState(
             listOf(
                 networkStateVersion,
                 loadedConfig,
@@ -74,39 +64,56 @@ fun rememberComponentSnapshotState(
                 appMonitorVersion,
                 syncthingVersion,
                 manualRefreshTick,
-            )
-        val isStatsOnlyUpdate = hasLoadedOnce && currentImmediateKey == lastImmediateKey
-        if (isStatsOnlyUpdate) {
-            delay(STATS_DEBOUNCE_MS)
-        }
+            ),
+        )
+    val latestStatsVersion by rememberUpdatedState(statsVersion)
 
-        val loaded =
-            withContext(Dispatchers.IO) {
-                val running = ForwardService.isRunning
-                val shouldQueryComponents =
-                    running || loadedConfig != null || includeExtensions
-                val components =
-                    if (shouldQueryComponents) {
-                        getAllComponentStatuses(appContext, includeExtensions = includeExtensions)
-                    } else {
-                        emptyList()
+    LaunchedEffect(includeExtensions, loadNetworkSubtitle) {
+        var appliedImmediateKey: List<Any?>? = null
+        var lastRefreshNanos = 0L
+        snapshotFlow { latestImmediateKey to latestStatsVersion }
+            .conflate()
+            .collect { (immediateKey, _) ->
+                // 纯统计更新采用固定窗口节流合并，避免高频流量下反复取消重置造成组件卡片饥饿
+                val isStatsOnlyUpdate =
+                    appliedImmediateKey != null && immediateKey == appliedImmediateKey
+                if (isStatsOnlyUpdate) {
+                    val elapsedMs = (System.nanoTime() - lastRefreshNanos) / 1_000_000L
+                    val remainMs = STATS_DEBOUNCE_MS - elapsedMs
+                    if (remainMs > 0L) {
+                        delay(remainMs)
                     }
-                val subtitle =
-                    if (loadNetworkSubtitle) {
-                        buildNetworkSubtitle(appContext)
-                    } else {
-                        ""
+                }
+
+                val loaded =
+                    withContext(Dispatchers.IO) {
+                        val running = ForwardService.isRunning
+                        val currentCfg = ForwardService.currentConfig
+                        val shouldQueryComponents =
+                            running || currentCfg != null || includeExtensions
+                        val components =
+                            if (shouldQueryComponents) {
+                                getAllComponentStatuses(appContext, includeExtensions = includeExtensions)
+                            } else {
+                                emptyList()
+                            }
+                        val subtitle =
+                            if (loadNetworkSubtitle) {
+                                buildNetworkSubtitle(appContext)
+                            } else {
+                                ""
+                            }
+                        ComponentSnapshotData(
+                            components = components,
+                            networkSubtitle = subtitle,
+                            isServiceRunning = running,
+                        )
                     }
-                ComponentSnapshotData(
-                    components = components,
-                    networkSubtitle = subtitle,
-                    isServiceRunning = running,
-                )
+
+                snapshot = loaded
+                appliedImmediateKey = immediateKey
+                lastRefreshNanos = System.nanoTime()
             }
-
-        snapshot = loaded
-        hasLoadedOnce = true
-        lastImmediateKey = currentImmediateKey
     }
 
     return snapshot

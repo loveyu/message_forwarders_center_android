@@ -94,10 +94,8 @@ fun SettingsScreenContent(
     var isClearingIconCache by remember { mutableStateOf(false) }
     var showClearIconCacheDialog by remember { mutableStateOf(false) }
 
-    var selectedLogLevel by remember { mutableStateOf(LogManager.getLogLevel()) }
+    val logControl by LogManager.controlState.collectAsState()
     var expandedLogLevel by remember { mutableStateOf(false) }
-    var logToFile by remember { mutableStateOf(LogManager.isFileLoggingEnabled()) }
-    var logToLogcatAll by remember { mutableStateOf(LogManager.isAllLogcatEnabled()) }
     var showClearLogsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -227,23 +225,20 @@ fun SettingsScreenContent(
             item { SettingsSectionTitle("日志设置") }
             item {
                 LogSettingsCard(
-                    selectedLogLevel = selectedLogLevel,
+                    selectedLogLevel = logControl.level,
                     expandedLogLevel = expandedLogLevel,
                     onLogLevelExpandedChange = { expandedLogLevel = it },
                     onLogLevelChange = { level ->
-                        selectedLogLevel = level
                         LogManager.setLogLevel(level, preferences)
                         LogManager.appendLog(LogLevel.INFO, "SETTINGS", "日志等级已切换为 ${level.name}")
                         expandedLogLevel = false
                     },
-                    logToFile = logToFile,
+                    logToFile = logControl.isFileLoggingEnabled,
                     onLogToFileChange = { enabled ->
-                        logToFile = enabled
                         LogManager.setFileLoggingEnabled(enabled, preferences)
                     },
-                    logToLogcatAll = logToLogcatAll,
+                    logToLogcatAll = logControl.isAllLogcatEnabled,
                     onLogToLogcatAllChange = { enabled ->
-                        logToLogcatAll = enabled
                         LogManager.setAllLogcatEnabled(enabled, preferences)
                     },
                     onClearLogs = { showClearLogsDialog = true },

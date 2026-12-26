@@ -20,6 +20,9 @@ import info.loveyu.mfca.m2m.models.M2mTrafficStats
 import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 internal class M2mTrafficStatsCollector {
     @Volatile var tunInterfaceName: String? = null
@@ -32,6 +35,7 @@ internal class M2mTrafficStatsCollector {
     private var prevRxBytes: Long = 0L
     private var prevTxBytes: Long = 0L
     private var prevTimestampMs: Long = 0L
+    private var rateBaselineStale: Boolean = false
     @Volatile private var trafficPollJob: Job? = null
     private val trafficStatsFlow = MutableStateFlow<M2mTrafficStats?>(null)
     val trafficStats: StateFlow<M2mTrafficStats?> = trafficStatsFlow.asStateFlow()
@@ -52,6 +56,7 @@ internal class M2mTrafficStatsCollector {
             prevRxBytes = baselineRxBytes
             prevTxBytes = baselineTxBytes
             prevTimestampMs = System.currentTimeMillis()
+            rateBaselineStale = false
             trafficStatsFlow.value = null
         }
     }
@@ -60,18 +65,51 @@ internal class M2mTrafficStatsCollector {
         apiPort = port
         apiSecret = secret
         LogManager.logInfo("VPN", "API ready for traffic stats: port=$port")
+        startPollingLoop(scope)
+    }
+
+    internal fun startPollingLoop(
+        scope: CoroutineScope,
+        pollIntervalMs: Long = 1000L,
+        refresher: () -> Unit = ::refreshTrafficStats,
+    ) {
         stopTrafficPolling()
         trafficPollJob = scope.launch {
-            // 按需轮询：无前台 UI 订阅者时不唤醒双进程，显著降低后台常驻功耗
-            while (isActive) {
-                if (trafficStatsFlow.subscriptionCount.value > 0) {
-                    refreshTrafficStats()
-                    delay(1000)
-                } else {
-                    delay(3000)
+            // 按需轮询：仅在有前台 UI 订阅时按秒采集，订阅进入立即唤醒、离开自动停采并清零瞬时速率
+            trafficStatsFlow.subscriptionCount
+                .map { it > 0 }
+                .distinctUntilChanged()
+                .collectLatest { hasSubscribers ->
+                    if (hasSubscribers) {
+                        while (isActive) {
+                            refresher()
+                            delay(pollIntervalMs)
+                        }
+                    } else {
+                        onSubscribersCleared()
+                    }
+                }
+        }
+    }
+
+    internal fun onSubscribersCleared() {
+        synchronized(stateLock) {
+            // 长静默后切回时避免回退路径按跨小时差值算出失真速率，并清零残留瞬时速度
+            rateBaselineStale = true
+            trafficStatsFlow.value?.let { cur ->
+                if (cur.rxSpeed != 0L || cur.txSpeed != 0L) {
+                    trafficStatsFlow.value = cur.copy(rxSpeed = 0L, txSpeed = 0L)
                 }
             }
         }
+    }
+
+    /** 供 Debug API 等单次按需读取入口获取最新流量快照；无前台订阅时自动触发一次轻量采样。 */
+    fun getFreshTrafficStats(): M2mTrafficStats? {
+        if (trafficStatsFlow.subscriptionCount.value <= 0 && (apiPort > 0 || tunInterfaceName != null)) {
+            refreshTrafficStats()
+        }
+        return trafficStatsFlow.value
     }
 
     fun stopTrafficPolling() {
@@ -90,6 +128,7 @@ internal class M2mTrafficStatsCollector {
             prevRxBytes = 0L
             prevTxBytes = 0L
             prevTimestampMs = 0L
+            rateBaselineStale = false
             trafficStatsFlow.value = null
         }
     }
@@ -165,15 +204,17 @@ internal class M2mTrafficStatsCollector {
         prevRxBytes = safeDown
         prevTxBytes = safeUp
         prevTimestampMs = now
+        rateBaselineStale = false
     }
 
-    private fun computeTrafficStats(rx: Long, tx: Long, now: Long): Unit = synchronized(stateLock) {
+    internal fun computeTrafficStats(rx: Long, tx: Long, now: Long): Unit = synchronized(stateLock) {
         if (prevTimestampMs == 0L) {
             baselineRxBytes = rx
             baselineTxBytes = tx
             prevRxBytes = rx
             prevTxBytes = tx
             prevTimestampMs = now
+            rateBaselineStale = false
             trafficStatsFlow.value = M2mTrafficStats(
                 totalRxBytes = 0L,
                 totalTxBytes = 0L,
@@ -183,8 +224,9 @@ internal class M2mTrafficStatsCollector {
         val elapsed = now - prevTimestampMs
         val rxDelta = (rx - prevRxBytes).coerceAtLeast(0)
         val txDelta = (tx - prevTxBytes).coerceAtLeast(0)
-        val rxSpeed = if (elapsed > 0) rxDelta * 1000 / elapsed else 0L
-        val txSpeed = if (elapsed > 0) txDelta * 1000 / elapsed else 0L
+        val canComputeRate = !rateBaselineStale && elapsed in 1L..MAX_RATE_WINDOW_MS
+        val rxSpeed = if (canComputeRate) rxDelta * 1000 / elapsed else 0L
+        val txSpeed = if (canComputeRate) txDelta * 1000 / elapsed else 0L
         trafficStatsFlow.value = M2mTrafficStats(
             totalRxBytes = (rx - baselineRxBytes).coerceAtLeast(0),
             totalTxBytes = (tx - baselineTxBytes).coerceAtLeast(0),
@@ -194,6 +236,7 @@ internal class M2mTrafficStatsCollector {
         prevRxBytes = rx
         prevTxBytes = tx
         prevTimestampMs = now
+        rateBaselineStale = false
     }
 
     fun logTrafficStats() {
@@ -255,6 +298,8 @@ internal class M2mTrafficStatsCollector {
     }
 
     companion object {
+        private const val MAX_RATE_WINDOW_MS = 10_000L
+
         internal fun parseTrafficStreamLine(line: String): Pair<Long, Long>? {
             return runCatching {
                 val json = JSONObject(line)

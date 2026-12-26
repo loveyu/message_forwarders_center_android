@@ -1,9 +1,17 @@
 package info.loveyu.mfca.m2m
 
 import info.loveyu.mfca.m2m.traffic.M2mTrafficStatsCollector
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class M2mTrafficStatsCollectorTest {
@@ -54,5 +62,69 @@ class M2mTrafficStatsCollectorTest {
         assertEquals(890L to 567L, parsed)
         assertNull(M2mTrafficStatsCollector.parseTrafficStreamLine("""{"up":12,"down":34}"""))
         assertNull(M2mTrafficStatsCollector.parseTrafficStreamLine("not-json"))
+    }
+
+    @Test
+    fun `polling wakes immediately on subscriber enter and zeroes stale speeds on leave`() =
+        runBlocking {
+            val collector = M2mTrafficStatsCollector()
+            val refreshed = AtomicInteger(0)
+            val firstSampleDone = CompletableDeferred<Unit>()
+
+            collector.startPollingLoop(scope = this, pollIntervalMs = 5_000L) {
+                val n = refreshed.incrementAndGet()
+                collector.applyNativeTrafficStats(
+                    upRate = 128L,
+                    downRate = 512L,
+                    upTotal = n * 1000L,
+                    downTotal = n * 2000L,
+                    now = n * 1000L,
+                )
+                firstSampleDone.complete(Unit)
+            }
+
+            try {
+                // 无订阅者时不执行后台轮询
+                delay(50)
+                assertEquals(0, refreshed.get())
+
+                // 订阅者进入后立即唤醒首次采样（无需等待长周期）
+                val subJob = launch(Dispatchers.Default) { collector.trafficStats.collect {} }
+                withTimeout(1_000L) { firstSampleDone.await() }
+                assertTrue(refreshed.get() >= 1)
+                assertEquals(512L, collector.trafficStats.value?.rxSpeed)
+
+                // 订阅者离开后瞬时速度清零，避免下次进入闪现过期速率
+                subJob.cancel()
+                subJob.join()
+                withTimeout(1_000L) {
+                    while (collector.trafficStats.value?.rxSpeed != 0L) {
+                        delay(10)
+                    }
+                }
+                assertEquals(0L, collector.trafficStats.value?.rxSpeed)
+                assertEquals(0L, collector.trafficStats.value?.txSpeed)
+            } finally {
+                collector.stopTrafficPolling()
+            }
+        }
+
+    @Test
+    fun `computeTrafficStats avoids stale average speed after idle gap`() {
+        val collector = M2mTrafficStatsCollector()
+        collector.computeTrafficStats(rx = 1_000L, tx = 500L, now = 1_000L)
+        collector.computeTrafficStats(rx = 2_000L, tx = 1_500L, now = 2_000L)
+        assertEquals(1_000L, collector.trafficStats.value?.rxSpeed)
+
+        // 模拟长时间无订阅后恢复
+        collector.onSubscribersCleared()
+        assertEquals(0L, collector.trafficStats.value?.rxSpeed)
+
+        collector.computeTrafficStats(rx = 50_000L, tx = 20_000L, now = 3_600_000L)
+        val afterIdle = collector.trafficStats.value!!
+        assertEquals(49_000L, afterIdle.totalRxBytes)
+        assertEquals(19_500L, afterIdle.totalTxBytes)
+        assertEquals(0L, afterIdle.rxSpeed)
+        assertEquals(0L, afterIdle.txSpeed)
     }
 }

@@ -233,7 +233,12 @@ internal class DebugApiHandlers(private val context: Context) {
 
     fun handleM2m(): ApiResult {
         val state = M2mManager.state.value
-        val traffic = M2mManager.trafficStats.value
+        val traffic =
+            if (state.runtimeStatus == info.loveyu.mfca.m2m.models.M2mRuntimeStatus.running) {
+                M2mManager.getFreshTrafficStats()
+            } else {
+                M2mManager.trafficStats.value
+            }
         val candidates =
             JSONArray(
                 state.candidates.map { c ->

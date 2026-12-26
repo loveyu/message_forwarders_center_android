@@ -64,14 +64,15 @@ fun LogSection(
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
 
-    var isPaused by remember { mutableStateOf(LogManager.isPaused()) }
-    var isFileLogging by remember { mutableStateOf(LogManager.isFileLoggingEnabled()) }
-    var isAllLogcatEnabled by remember { mutableStateOf(LogManager.isAllLogcatEnabled()) }
     var expandedLogLevel by remember { mutableStateOf(false) }
 
     val logs by LogManager.logs.collectAsState()
     val currentLogs by rememberUpdatedState(logs)
-    val currentLogLevel by LogManager.logLevelFlow.collectAsState()
+    val logControl by LogManager.controlState.collectAsState()
+    val currentLogLevel = logControl.level
+    val isPaused = logControl.isPaused
+    val isFileLogging = logControl.isFileLoggingEnabled
+    val isAllLogcatEnabled = logControl.isAllLogcatEnabled
 
     var autoScrollToBottom by remember { mutableStateOf(true) }
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
@@ -116,7 +117,6 @@ fun LogSection(
                 onOpenLevelPicker = { expandedLogLevel = true },
                 onTogglePause = {
                     if (isPaused) LogManager.resumeLogs() else LogManager.pauseLogs()
-                    isPaused = LogManager.isPaused()
                 },
                 onOpenAllLogs = {
                     context.startActivity(
@@ -126,7 +126,6 @@ fun LogSection(
                 onToggleFileLogging = {
                     val next = !isFileLogging
                     LogManager.setFileLoggingEnabled(next, preferences)
-                    isFileLogging = next
                     val msg = if (next) "已开始保存日志到文件" else "已停止保存日志"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 },
@@ -137,7 +136,6 @@ fun LogSection(
                         "Toggle logcat all: $isAllLogcatEnabled -> $newState",
                     )
                     LogManager.setAllLogcatEnabled(newState, preferences)
-                    isAllLogcatEnabled = LogManager.isAllLogcatEnabled()
                 },
                 onCopyAllLogs = ::copyAllLogs,
                 onClearLogs = {

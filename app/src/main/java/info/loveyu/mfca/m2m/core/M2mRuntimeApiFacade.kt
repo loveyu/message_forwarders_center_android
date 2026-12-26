@@ -208,6 +208,9 @@ abstract class M2mRuntimeApiFacade {
         trafficCollector.refreshTrafficStats()
     }
 
+    /** 按需获取最新流量快照（无前台 UI 订阅时也会触发一次轻量采样）。 */
+    fun getFreshTrafficStats(): M2mTrafficStats? = trafficCollector.getFreshTrafficStats()
+
     fun logTrafficStats() {
         trafficCollector.logTrafficStats()
     }

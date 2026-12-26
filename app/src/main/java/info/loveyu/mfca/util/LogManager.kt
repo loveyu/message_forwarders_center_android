@@ -4,9 +4,17 @@ import android.content.Context
 import android.util.Log
 import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
 import info.loveyu.mfca.m2m.process.M2mProcessManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.BufferedWriter
 import java.io.File
@@ -20,6 +28,7 @@ import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class LogLevel(val androidPriority: Int, val tag: String) {
     DEBUG(Log.DEBUG, "D"),
@@ -47,12 +56,54 @@ data class LogEntry(
     }
 }
 
+/** 日志控制开关的统一只读快照，供首页与设置页同步展示。 */
+data class LogControlState(
+    val level: LogLevel = LogLevel.INFO,
+    val isPaused: Boolean = false,
+    val isFileLoggingEnabled: Boolean = false,
+    val isAllLogcatEnabled: Boolean = false,
+)
+
 object LogManager {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
-    val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+    private val activeUiSubscribers = AtomicInteger(0)
+    private val uiPublishScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * 面向 UI 的日志状态流：后台无订阅者时跳过列表拷贝，有页面读取或开始收集时
+     * 立即同步内存环形缓冲区中的待发布日志，避免长时间未打开页面后进入看到空列表。
+     */
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    val logs: StateFlow<List<LogEntry>> =
+        object : StateFlow<List<LogEntry>> {
+            override val value: List<LogEntry>
+                get() {
+                    syncPendingLogsToUi()
+                    return _logs.value
+                }
+
+            override val replayCache: List<List<LogEntry>>
+                get() {
+                    syncPendingLogsToUi()
+                    return _logs.replayCache
+                }
+
+            override suspend fun collect(collector: FlowCollector<List<LogEntry>>): Nothing {
+                activeUiSubscribers.incrementAndGet()
+                try {
+                    syncPendingLogsToUi()
+                    _logs.collect(collector)
+                } finally {
+                    activeUiSubscribers.decrementAndGet()
+                }
+            }
+        }
 
     private val _logLevel = MutableStateFlow(LogLevel.INFO)
     val logLevelFlow: StateFlow<LogLevel> = _logLevel.asStateFlow()
+
+    private val _controlState = MutableStateFlow(LogControlState())
+    val controlState: StateFlow<LogControlState> = _controlState.asStateFlow()
 
     /** 当为 true 时使用 println 输出（单元测试环境） */
     var logToStdout = false
@@ -61,7 +112,10 @@ object LogManager {
     private var isPaused = false
     private var currentLogLevel: LogLevel
         get() = _logLevel.value
-        set(value) { _logLevel.value = value }
+        set(value) {
+            _logLevel.value = value
+            _controlState.update { it.copy(level = value) }
+        }
     @Volatile
     private var isFileLoggingEnabled = false
     @Volatile
@@ -72,8 +126,11 @@ object LogManager {
     private const val MAX_LOG_FILE_BYTES = 10L * 1024L * 1024L // 10MB 单文件上限
     private const val MAX_LOG_FILES = 10
     private const val UI_PUBLISH_MIN_INTERVAL_MS = 150L
+    private const val UI_PUBLISH_MIN_INTERVAL_NS = UI_PUBLISH_MIN_INTERVAL_MS * 1_000_000L
+    private var lastUiPublishNanos = 0L
     @Volatile
-    private var lastUiPublishMs = 0L
+    private var hasPendingUiPublish = false
+    private var uiPublishScheduled = false
     private var currentLogFileBytes = 0L
 
     private var logFile: File? = null
@@ -120,10 +177,18 @@ object LogManager {
     }
 
     fun loadSettings(prefs: Preferences) {
-        currentLogLevel = LogLevel.entries.find { it.name == prefs.logLevel } ?: LogLevel.INFO
+        val level = LogLevel.entries.find { it.name == prefs.logLevel } ?: LogLevel.INFO
+        currentLogLevel = level
         isFileLoggingEnabled = prefs.logToFile
         isAllLogcatEnabled = prefs.logToLogcatAll
         maxLogLines = prefs.maxLogLines
+        _controlState.update {
+            it.copy(
+                level = level,
+                isFileLoggingEnabled = isFileLoggingEnabled,
+                isAllLogcatEnabled = isAllLogcatEnabled,
+            )
+        }
         if (isFileLoggingEnabled) {
             scheduleStartFileLoggingIfNeeded()
         } else {
@@ -211,13 +276,47 @@ object LogManager {
     /** 返回当前内存环形缓冲区的最新完整快照（供调试 API 等按需读取）。 */
     fun getLogSnapshot(): List<LogEntry> = synchronized(bufferLock) { logBuffer.toList() }
 
-    private fun publishLogsToUiIfNeededLocked(force: Boolean = false) {
-        if (!force && _logs.subscriptionCount.value <= 0) return
-        val now = System.currentTimeMillis()
-        if (force || now - lastUiPublishMs >= UI_PUBLISH_MIN_INTERVAL_MS) {
-            lastUiPublishMs = now
-            _logs.value = logBuffer.toList()
+    private fun syncPendingLogsToUi() {
+        if (!hasPendingUiPublish) return
+        synchronized(bufferLock) {
+            if (!hasPendingUiPublish) return
+            publishSnapshotLocked(System.nanoTime())
         }
+    }
+
+    private fun publishLogsToUiIfNeededLocked(force: Boolean = false) {
+        hasPendingUiPublish = true
+        if (!force && activeUiSubscribers.get() <= 0) return
+        val nowNanos = System.nanoTime()
+        val elapsedNanos = nowNanos - lastUiPublishNanos
+        if (force || lastUiPublishNanos == 0L || elapsedNanos >= UI_PUBLISH_MIN_INTERVAL_NS) {
+            publishSnapshotLocked(nowNanos)
+            return
+        }
+        if (!uiPublishScheduled) {
+            uiPublishScheduled = true
+            val delayMs =
+                ((UI_PUBLISH_MIN_INTERVAL_NS - elapsedNanos) / 1_000_000L + 1L)
+                    .coerceIn(1L, UI_PUBLISH_MIN_INTERVAL_MS)
+            uiPublishScope.launch {
+                try {
+                    delay(delayMs)
+                } finally {
+                    synchronized(bufferLock) {
+                        uiPublishScheduled = false
+                        if (hasPendingUiPublish && activeUiSubscribers.get() > 0) {
+                            publishSnapshotLocked(System.nanoTime())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun publishSnapshotLocked(nowNanos: Long) {
+        hasPendingUiPublish = false
+        lastUiPublishNanos = nowNanos
+        _logs.value = logBuffer.toList()
     }
 
     fun log(tag: String, message: String) {
@@ -232,16 +331,20 @@ object LogManager {
     fun clearLogs() {
         synchronized(bufferLock) {
             logBuffer.clear()
+            hasPendingUiPublish = false
+            lastUiPublishNanos = 0L
             _logs.value = emptyList()
         }
     }
 
     fun pauseLogs() {
         isPaused = true
+        _controlState.update { it.copy(isPaused = true) }
     }
 
     fun resumeLogs() {
         isPaused = false
+        _controlState.update { it.copy(isPaused = false) }
     }
 
     fun isPaused(): Boolean = isPaused
@@ -251,6 +354,7 @@ object LogManager {
     fun setFileLoggingEnabled(enabled: Boolean, prefs: Preferences) {
         isFileLoggingEnabled = enabled
         prefs.logToFile = enabled
+        _controlState.update { it.copy(isFileLoggingEnabled = enabled) }
         if (enabled) {
             scheduleStartFileLoggingIfNeeded()
         } else {
@@ -295,6 +399,7 @@ object LogManager {
     fun setAllLogcatEnabled(enabled: Boolean, prefs: Preferences) {
         isAllLogcatEnabled = enabled
         prefs.logToLogcatAll = enabled
+        _controlState.update { it.copy(isAllLogcatEnabled = enabled) }
     }
 
     fun isAllLogcatEnabled(): Boolean = isAllLogcatEnabled

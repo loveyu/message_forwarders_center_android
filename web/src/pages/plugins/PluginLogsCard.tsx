@@ -91,6 +91,7 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
       abortRef.current = controller
       inFlightRef.current = true
       if (reset) setLogsLoading(true)
+      let needReloadAfterReset = false
       try {
         const res = await debugApi.getLogs(
           {
@@ -104,16 +105,26 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
         if (fetchEpochRef.current !== epoch) return
         if (reset) {
           setLogs(res.items)
-        } else if (res.items.length > 0) {
-          setLogs((prev) => {
-            const maxId = prev.length > 0 ? prev[prev.length - 1].id : 0
-            const fresh = res.items.filter((item) => item.id > maxId)
-            if (fresh.length === 0) return prev
-            return [...prev, ...fresh].slice(-800)
-          })
-        }
-        if (res.lastLogId > lastLogIdRef.current || reset) {
           lastLogIdRef.current = res.lastLogId
+        } else if (res.totalBuffered === 0) {
+          setLogs([])
+          lastLogIdRef.current = 0
+        } else if (res.lastLogId > 0 && res.lastLogId < lastLogIdRef.current) {
+          // 设备进程重启导致日志 ID 回绕，重置游标并重拉
+          lastLogIdRef.current = 0
+          needReloadAfterReset = true
+        } else {
+          if (res.items.length > 0) {
+            setLogs((prev) => {
+              const maxId = prev.length > 0 ? prev[prev.length - 1].id : 0
+              const fresh = res.items.filter((item) => item.id > maxId)
+              if (fresh.length === 0) return prev
+              return [...prev, ...fresh].slice(-800)
+            })
+          }
+          if (res.lastLogId > lastLogIdRef.current) {
+            lastLogIdRef.current = res.lastLogId
+          }
         }
       } catch (err) {
         if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
@@ -129,6 +140,9 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
         if (fetchEpochRef.current === epoch) {
           inFlightRef.current = false
           if (reset) setLogsLoading(false)
+          if (needReloadAfterReset) {
+            void fetchPluginLogs(true)
+          }
         }
       }
     },
@@ -145,7 +159,14 @@ export function PluginLogsCard({ slots }: { slots: PluginSlotItem[] }) {
     const timer = window.setInterval(() => {
       if (!document.hidden) void fetchPluginLogs(false)
     }, 2_000)
-    return () => window.clearInterval(timer)
+    const onVisible = () => {
+      if (!document.hidden) void fetchPluginLogs(false)
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   }, [polling, token, authRequired, fetchPluginLogs])
 
   useEffect(() => {

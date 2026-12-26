@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** 单条本地检查项的后台告警状态。 */
 internal data class LocalTargetAlertState(
@@ -243,7 +244,7 @@ internal object LocalAppCheckScheduler {
     }
 
     private fun bumpStateVersion() {
-        _stateVersion.value = _stateVersion.value + 1L
+        _stateVersion.update { it + 1L }
     }
 
     private fun localNotifKey(targetId: String): String = "local:$targetId"

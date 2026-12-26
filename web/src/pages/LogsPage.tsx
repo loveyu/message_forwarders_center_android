@@ -103,6 +103,7 @@ export default function LogsPage() {
       abortRef.current = controller
       inFlightRef.current = true
       if (reset) setLoading(true)
+      let needReloadAfterReset = false
       try {
         const res = await debugApi.getLogs(
           {
@@ -119,17 +120,27 @@ export default function LogsPage() {
         setTotalBuffered(res.totalBuffered)
         if (reset) {
           setItems(res.items)
-        } else if (res.items.length > 0) {
-          setItems((prev) => {
-            const maxId = prev.length > 0 ? prev[prev.length - 1].id : 0
-            const fresh = res.items.filter((item) => item.id > maxId)
-            if (fresh.length === 0) return prev
-            const merged = [...prev, ...fresh]
-            return merged.length > MAX_CLIENT_LOGS ? merged.slice(-MAX_CLIENT_LOGS) : merged
-          })
-        }
-        if (res.lastLogId > lastIdRef.current || reset) {
           lastIdRef.current = res.lastLogId
+        } else if (res.totalBuffered === 0) {
+          setItems([])
+          lastIdRef.current = 0
+        } else if (res.lastLogId > 0 && res.lastLogId < lastIdRef.current) {
+          // 设备进程重启导致自增日志 ID 回绕，重置游标并重拉当前缓冲
+          lastIdRef.current = 0
+          needReloadAfterReset = true
+        } else {
+          if (res.items.length > 0) {
+            setItems((prev) => {
+              const maxId = prev.length > 0 ? prev[prev.length - 1].id : 0
+              const fresh = res.items.filter((item) => item.id > maxId)
+              if (fresh.length === 0) return prev
+              const merged = [...prev, ...fresh]
+              return merged.length > MAX_CLIENT_LOGS ? merged.slice(-MAX_CLIENT_LOGS) : merged
+            })
+          }
+          if (res.lastLogId > lastIdRef.current) {
+            lastIdRef.current = res.lastLogId
+          }
         }
       } catch (err) {
         if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
@@ -145,6 +156,9 @@ export default function LogsPage() {
         if (fetchEpochRef.current === epoch) {
           inFlightRef.current = false
           if (reset) setLoading(false)
+          if (needReloadAfterReset) {
+            void fetchLogs(true)
+          }
         }
       }
     },
@@ -171,7 +185,16 @@ export default function LogsPage() {
         void fetchLogs(false)
       }
     }, 2_000)
-    return () => window.clearInterval(timer)
+    const onVisible = () => {
+      if (!document.hidden) {
+        void fetchLogs(false)
+      }
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   }, [polling, token, authRequired, activeTab, fetchLogs])
 
   useEffect(() => {
