@@ -2,7 +2,6 @@ package info.loveyu.mfca.ui.main
 
 import android.content.Context
 import android.content.Intent
-import android.provider.Settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Home
@@ -65,12 +64,7 @@ fun MainActivity.promptBatteryOptimization() {
     val prefs = Preferences(this)
     if (prefs.batteryOptPrompted) return
     prefs.batteryOptPrompted = true
-    try {
-        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = android.net.Uri.parse("package:$packageName")
-        })
-    } catch (_: Exception) {
-    }
+    info.loveyu.mfca.ui.settings.requestIgnoreBatteryOptimization(this, showToastOnFailure = false)
 }
 
 @Composable

@@ -5,6 +5,7 @@ import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -41,6 +42,7 @@ fun AutoStartCard(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isXiaomi = remember { isXiaomiDevice() }
     var batteryIgnored by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
     var exactAlarmAllowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
 
@@ -104,7 +106,11 @@ fun AutoStartCard(
 
             Text(
                 text =
-                    "小米/HyperOS 等系统的「省电策略无限制」不等同于 Android 原生电池优化白名单，建议同时放行原生白名单与「闹钟和提醒」权限。",
+                    if (isXiaomi) {
+                        "HyperOS/MIUI 的「省电策略无限制」不等同于 Android 原生电池优化白名单，建议分别放行「原生电池优化」「小米省电策略」与「精确闹钟」，并在应用设置中开启自启动。"
+                    } else {
+                        "建议同时放行系统电池优化白名单与「闹钟和提醒」权限，并在系统应用设置中允许后台运行与自启动。"
+                    },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -119,7 +125,7 @@ fun AutoStartCard(
                             onClick = { requestIgnoreBatteryOptimization(context) },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("忽略电池优化")
+                            Text(if (isXiaomi) "原生电池优化" else "忽略电池优化")
                         }
                     }
                     if (!exactAlarmAllowed) {
@@ -133,14 +139,40 @@ fun AutoStartCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = { openAppDetailsSettings(context) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("系统自启/省电设置")
+            if (isXiaomi) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { openXiaomiBatteryStrategy(context) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("小米省电策略")
+                    }
+                    OutlinedButton(
+                        onClick = { openAppDetailsSettings(context) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("系统应用设置")
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { openAppDetailsSettings(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("系统自启/省电设置")
+                }
             }
         }
     }
+}
+
+internal fun isXiaomiDevice(): Boolean {
+    val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
+    val brand = Build.BRAND.orEmpty().lowercase()
+    return manufacturer == "xiaomi" || brand in setOf("xiaomi", "redmi", "poco")
 }
 
 private fun isBatteryOptimizationIgnored(context: Context): Boolean {
@@ -153,20 +185,49 @@ private fun canScheduleExactAlarms(context: Context): Boolean {
     return am.canScheduleExactAlarms()
 }
 
+/**
+ * 请求加入 Android 原生电池优化白名单。
+ *
+ * 优先定向至 `com.android.settings`（AOSP 原生弹窗），避免在 HyperOS/MIUI 上被
+ * `com.miui.securitycenter` 以更高优先级劫持到仅修改小米省电策略的页面。
+ */
 @SuppressLint("BatteryLife")
-private fun requestIgnoreBatteryOptimization(context: Context) {
-    val requestIntent =
+internal fun requestIgnoreBatteryOptimization(
+    context: Context,
+    showToastOnFailure: Boolean = true,
+) {
+    val pkgUri = Uri.parse("package:${context.packageName}")
+    val candidates =
+        listOf(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = pkgUri
+                setPackage("com.android.settings")
+            },
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = pkgUri
+            },
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        )
+    for (intent in candidates) {
+        if (runCatching { context.startActivity(intent) }.isSuccess) {
+            return
+        }
+    }
+    if (showToastOnFailure) {
+        Toast.makeText(context, "无法打开电池优化设置，请手动在系统设置中放行", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** 打开小米安全中心的省电策略页（控制小米 Millet 无限制策略），不可用时回退应用详情页。 */
+@SuppressLint("BatteryLife")
+private fun openXiaomiBatteryStrategy(context: Context) {
+    val intent =
         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
             data = Uri.parse("package:${context.packageName}")
+            setPackage("com.miui.securitycenter")
         }
-    runCatching { context.startActivity(requestIntent) }
-        .onFailure {
-            runCatching {
-                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            }.onFailure {
-                Toast.makeText(context, "无法打开电池优化设置，请手动在系统设置中放行", Toast.LENGTH_SHORT).show()
-            }
-        }
+    runCatching { context.startActivity(intent) }
+        .onFailure { openAppDetailsSettings(context) }
 }
 
 private fun requestExactAlarmPermission(context: Context) {
