@@ -149,8 +149,8 @@ object NetworkChecker {
     internal fun resolveEffectivePhysicalNetwork(
         cm: ConnectivityManager,
     ): Pair<android.net.Network?, NetworkCapabilities?> {
-        val active = cm.activeNetwork
-        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        val active = cm.activeNetwork ?: return null to null
+        val activeCaps = cm.getNetworkCapabilities(active)
         if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
             return active to activeCaps
         }

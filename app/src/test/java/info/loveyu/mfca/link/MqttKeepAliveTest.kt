@@ -260,13 +260,16 @@ class MqttKeepAliveTest {
     fun `immediate ping sends probe regardless of keepAlive elapsed and prevents duplicate in-flight overwrite`() {
         var nowMs = 50_000L
         var capturedListener: IMqttActionListener? = null
+        var timeoutFallbackListener: IMqttActionListener? = null
         val earlyPingCount = AtomicInteger(0)
         val checkActivityCount = AtomicInteger(0)
+        val idleCount = AtomicInteger(0)
 
         val sender =
             TickDrivenMqttPingSender(
                 clockMs = { nowMs },
-                checkActivityAction = { _, _ ->
+                checkActivityAction = { _, cb ->
+                    timeoutFallbackListener = cb
                     checkActivityCount.incrementAndGet()
                     MqttToken()
                 },
@@ -276,6 +279,7 @@ class MqttKeepAliveTest {
                     true
                 },
                 keepAliveProvider = { 90_000L },
+                onPingIdle = { idleCount.incrementAndGet() },
             )
 
         sender.start()
@@ -296,30 +300,24 @@ class MqttKeepAliveTest {
         assertEquals(90_000L, sender.getDelayUntilNextCheck(nowMs))
         assertEquals(0, checkActivityCount.get())
 
-        // 满一个 keepAlive 周期仍无 PINGRESP（半开黑洞）时，onTick 必须放行至 checkForActivity 判超时，
-        // 且若 checkForActivity 未重新 schedule，应清空 dueAt 避免 0ms 忙轮询
+        // 满一个 keepAlive 周期仍无 PINGRESP 时，onTick 放行至 checkForActivity；
+        // 若 Paho 覆写 CommsTokenStore["Ping"] 返回新 token，新回包完成后 pendingPingCount 必须归零不泄漏。
         nowMs += 90_000L
         assertTrue(sender.onTick(nowMs))
         assertEquals(1, checkActivityCount.get())
         assertNull(sender.getDelayUntilNextCheck(nowMs))
+        assertEquals(0, idleCount.get())
 
-        // 重新测试正常回包恢复路径
-        val sender2 =
-            TickDrivenMqttPingSender(
-                clockMs = { nowMs },
-                sendEarlyPingAction = { _, cb ->
-                    capturedListener = cb
-                    earlyPingCount.incrementAndGet()
-                    true
-                },
-                keepAliveProvider = { 90_000L },
-            )
-        sender2.start()
-        assertTrue(sender2.sendImmediatePing(nowMs))
+        timeoutFallbackListener!!.onSuccess(null)
+        assertFalse(sender.hasPendingPing())
+        assertEquals(1, idleCount.get())
+
+        // 归零后探活与常规回包均恢复可用
+        assertTrue(sender.sendImmediatePing(nowMs + 1_000L))
+        assertEquals(2, earlyPingCount.get())
         capturedListener!!.onSuccess(null)
-        assertFalse(sender2.hasPendingPing())
-        assertTrue(sender2.sendImmediatePing(nowMs + 1_000L))
-        assertEquals(3, earlyPingCount.get())
+        assertFalse(sender.hasPendingPing())
+        assertEquals(2, idleCount.get())
     }
 
     @Test

@@ -227,7 +227,9 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 startReading(activeSocket)
             }
 
-            LinkManager.notifyLinkStateChanged(id, connected = true)
+            if (connectEpoch.get() == myEpoch) {
+                LinkManager.notifyLinkStateChanged(id, connected = true)
+            }
             LogManager.logInfo("TCP", "Connected: $id (${frameProtocol.name})")
             if (shouldNotify) {
                 recoveredCallback?.invoke()

@@ -102,6 +102,8 @@ internal class TickDrivenMqttPingSender(
 
     @Volatile private var lastPingSentAtMs: Long = 0L
 
+    private var activePingTracked: AtomicBoolean? = null
+
     private val pendingPingCount = AtomicInteger(0)
 
     override fun init(comms: ClientComms) {
@@ -121,6 +123,8 @@ internal class TickDrivenMqttPingSender(
                 started = false
                 nextCheckAtMs = null
                 lastPingSentAtMs = 0L
+                activePingTracked?.set(false)
+                activePingTracked = null
                 pendingPingCount.getAndSet(0) > 0
             }
         if (shouldNotifyIdle) {
@@ -163,12 +167,20 @@ internal class TickDrivenMqttPingSender(
             }
         }
 
-    private fun rollbackPendingPing(tracked: AtomicBoolean) {
+    private fun rollbackUnsentPing(tracked: AtomicBoolean) {
         if (tracked.compareAndSet(true, false)) {
-            if (pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) {
-                onPingIdle?.invoke()
-            }
+            pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) }
         }
+    }
+
+    /** 登记新在途 ping 槽位；若 Paho 覆盖了旧 `CommsTokenStore["Ping"]`，同步作废旧槽位防计数泄漏。 */
+    private fun registerActivePingLocked(tracked: AtomicBoolean, nowMs: Long) {
+        val previous = activePingTracked
+        if (previous != null && previous !== tracked && previous.compareAndSet(true, false)) {
+            pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+        }
+        activePingTracked = tracked
+        lastPingSentAtMs = nowMs
     }
 
     /**
@@ -202,7 +214,7 @@ internal class TickDrivenMqttPingSender(
                     if (nextCheckAtMs == dueAt) {
                         nextCheckAtMs = null
                     }
-                    rollbackPendingPing(tracked)
+                    rollbackUnsentPing(tracked)
                     throw t
                 }
 
@@ -211,11 +223,11 @@ internal class TickDrivenMqttPingSender(
                 nextCheckAtMs = null
             }
 
-            if (token == null) {
-                rollbackPendingPing(tracked)
+            if (token == null || !started) {
+                rollbackUnsentPing(tracked)
                 return false
             }
-            lastPingSentAtMs = nowMs
+            registerActivePingLocked(tracked, nowMs)
             return true
         }
     }
@@ -253,14 +265,14 @@ internal class TickDrivenMqttPingSender(
             try {
                 sendEarlyPingAction(comms, listener)
             } catch (t: Throwable) {
-                rollbackPendingPing(tracked)
+                rollbackUnsentPing(tracked)
                 throw t
             }
-        if (!sent) {
-            rollbackPendingPing(tracked)
+        if (!sent || !started) {
+            rollbackUnsentPing(tracked)
             return false
         }
-        lastPingSentAtMs = nowMs
+        registerActivePingLocked(tracked, nowMs)
         nextCheckAtMs = nowMs + keepAliveMs.coerceAtLeast(1L)
         return true
     }

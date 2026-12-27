@@ -245,7 +245,8 @@ object DebugApiManager {
     fun extend(durationMs: Long = DEFAULT_DURATION_MS): DebugApiState {
         synchronized(lock) {
             val ctx = appContext ?: return _state.value
-            if (server == null) return _state.value
+            // 已到期进入异步停服窗口的会话不再复活，防止后台继续监听与 UI 状态脱节
+            if (server == null || !_state.value.isRunning) return _state.value
             val expiresAt = System.currentTimeMillis() + durationMs
             Preferences(ctx).debugApiExpiresAtMs = expiresAt
             scheduleAutoStopLocked(durationMs)

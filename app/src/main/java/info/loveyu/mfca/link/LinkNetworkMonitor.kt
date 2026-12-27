@@ -93,9 +93,14 @@ internal class LinkNetworkMonitor(
                         connectivityManager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
                     val caps = effectiveCaps ?: connectivityManager.getNetworkCapabilities(network)
                     val transport = resolveTransportType(caps)
+                    val isPhysicalResolved =
+                        effectiveCaps != null && !effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                     val effectiveHandle =
-                        physicalNet?.networkHandle
-                            ?: if (isVpnCallback) lastActiveNetworkHandle else network.networkHandle
+                        when {
+                            isPhysicalResolved -> physicalNet?.networkHandle
+                            isVpnCallback -> lastActiveNetworkHandle
+                            else -> network.networkHandle
+                        }
                     val shouldReconnect =
                         shouldReconnectOnAvailable(
                             prevPhysicalHandle = lastActiveNetworkHandle,
@@ -131,17 +136,40 @@ internal class LinkNetworkMonitor(
                     val hasNetwork = connectivityManager.activeNetwork != null
                     LogManager.logWarn("LINK", "Network lost (net=$network, active=$hasNetwork)")
                     isNetworkAvailable = hasNetwork
+                    var switchedOnLost = false
                     if (!hasNetwork) {
                         lastWifiBssid = null
                         lastActiveNetworkHandle = null
                         lastIpv4Signature = null
                     } else {
-                        // 仍有活跃网络时同步刷新为当前物理网络句柄（例如 VPN 断开但底层 WiFi 仍在），防后续 onAvailable 误判切网
-                        lastActiveNetworkHandle =
-                            NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager).first?.networkHandle
+                        // 仍有活跃网络时核对物理句柄与传输是否已切换（如 WiFi 断开时系统已切到蜂窝），
+                        // 避免更新缓存后吞掉紧随其后的 onAvailable 切网事件；VPN 断开且物理网未变则不触发重连。
+                        val (physicalNet, physicalCaps) =
+                            NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+                        val isPhysicalResolved =
+                            physicalCaps != null && !physicalCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        val newHandle = if (isPhysicalResolved) physicalNet?.networkHandle else null
+                        val newTransport = resolveTransportType(physicalCaps)
+                        switchedOnLost =
+                            shouldReconnectOnAvailable(
+                                prevPhysicalHandle = lastActiveNetworkHandle,
+                                newPhysicalHandle = newHandle,
+                                prevTransport = lastTransportType,
+                                newTransport = newTransport,
+                            )
+                        if (newHandle != null) {
+                            lastActiveNetworkHandle = newHandle
+                        }
                     }
                     // 断连清理由 updateNetworkType 在单队列中按 epoch 复核后执行一次，避免双投递与复网竞态
-                    updateNetworkType(ctx, eventEpoch = eventEpoch, force = true, evictHttpPool = true)
+                    updateNetworkType(
+                        ctx = ctx,
+                        eventEpoch = eventEpoch,
+                        force = true,
+                        evictHttpPool = true,
+                        stopUdp2Raw = switchedOnLost,
+                        reconnectActiveLinks = switchedOnLost,
+                    )
                     ForwardService.triggerTick()
                 }
 

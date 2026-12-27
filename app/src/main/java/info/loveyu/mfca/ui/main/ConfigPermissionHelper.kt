@@ -105,8 +105,16 @@ internal object ConfigPermissionHelper {
      */
     fun showSettingsGuideIfPermanentlyDenied(activity: Activity, deniedPermissions: List<String>) {
         if (deniedPermissions.isEmpty() || activity.isFinishing || activity.isDestroyed) return
+        val actuallyMissing =
+            filterMissingPermissions(
+                required = deniedPermissions,
+                isGranted = { perm ->
+                    ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED
+                },
+                sdkInt = Build.VERSION.SDK_INT,
+            )
         val permanentlyDenied =
-            deniedPermissions.filter { perm ->
+            actuallyMissing.filter { perm ->
                 !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
             }
         if (permanentlyDenied.isEmpty()) return
