@@ -233,6 +233,10 @@ class ForwardService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // onCreate 前台启动失败后 stopSelf() 是异步的，框架仍可能派发排队中的 onStartCommand，直接拦截避免副作用
+        if (serviceInstance !== this || isDestroyedFlag) {
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 destroyReason = "user_stop"
@@ -318,6 +322,7 @@ class ForwardService : Service() {
                 startForegroundService(restartIntent)
             } catch (e: Exception) {
                 LogManager.logWarn("SERVICE", "Task removed restart failed: ${e.message}")
+                ServiceWatchdogJob.scheduleBootRetry(this)
             }
         }
         super.onTaskRemoved(rootIntent)
@@ -361,6 +366,7 @@ class ForwardService : Service() {
                 LogManager.flushAndSync()
             } catch (e: Exception) {
                 LogManager.logWarn("SERVICE", "Self-restart in onDestroy failed: ${e.message}")
+                ServiceWatchdogJob.scheduleBootRetry(this)
                 LogManager.writeExitEventSync(
                     ctx = this,
                     event = "forward-service-restart-failed",
@@ -480,7 +486,7 @@ class ForwardService : Service() {
     }
 
     fun checkNotificationPresenceNow(reason: String) {
-        tickController.lastNotificationPresenceCheckMs = System.currentTimeMillis()
+        tickController.lastNotificationPresenceCheckMs = info.loveyu.mfca.util.MonotonicClock.elapsedRealtimeMs()
         LogManager.logDebug("SERVICE", "Checking foreground notification presence: $reason")
         updateNotification()
     }

@@ -129,15 +129,15 @@ internal class TickWakeupHelper(
                         setReferenceCounted(false)
                         wakeupWakeLock = this
                     }
-            if (!wl.isHeld) {
-                wl.acquire(TICK_WAKEUP_WAKELOCK_TIMEOUT_MS)
-            }
+            // setReferenceCounted(false) 下重复 acquire() 会安全刷新 PowerManager 超时截止时间，避免连贯节流+心跳超过 8s 被强释
+            wl.acquire(TICK_WAKEUP_WAKELOCK_TIMEOUT_MS)
         }
     }
 
-    fun scheduleWakeLockRelease(hasPendingPing: Boolean) {
+    fun scheduleWakeLockRelease(hasPendingPing: Boolean, hasPendingWakeup: Boolean = false) {
         synchronized(wakeLockGuard) {
             if (wakeupWakeLock?.isHeld != true) return
+            if (hasPendingWakeup) return
             wakeLockReleaseFuture?.cancel(false)
             // 在途存在 PINGREQ 时给予足够宽限等待 PINGRESP，避免夜间基带/WiFi PSM 提前休眠
             val graceMs = if (hasPendingPing) TICK_WAKEUP_PING_GRACE_MS else TICK_WAKEUP_RELEASE_GRACE_MS
@@ -154,8 +154,11 @@ internal class TickWakeupHelper(
         }
     }
 
-    fun onMqttPingIdle(hasPendingPing: () -> Boolean) {
-        if (tickInProgress || hasPendingPing()) return
+    fun onMqttPingIdle(
+        hasPendingPing: () -> Boolean,
+        hasPendingWakeup: () -> Boolean = { false },
+    ) {
+        if (tickInProgress || hasPendingPing() || hasPendingWakeup()) return
         releaseWakeLock()
     }
 

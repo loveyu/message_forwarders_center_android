@@ -247,6 +247,10 @@ internal class DebugApiServer(
     }
 
     override fun serve(session: IHTTPSession): Response {
+        // Doze 期间自动关闭定时器会暂停计数，入口强制按单调时钟复核过期态
+        if (DebugApiManager.expireIfNeeded()) {
+            return jsonError(Response.Status.SERVICE_UNAVAILABLE, "debug api expired", closeConnection = true)
+        }
         val uri = (session.uri ?: "/").trimEnd('/').ifEmpty { "/" }
         val method = session.method
 

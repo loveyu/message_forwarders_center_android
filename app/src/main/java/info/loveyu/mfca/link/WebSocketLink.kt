@@ -5,8 +5,13 @@ import androidx.annotation.WorkerThread
 import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.service.ForwardService
-import info.loveyu.mfca.util.CertResolver
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
+import java.net.URLEncoder
+import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.Handshake
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,34 +19,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import java.net.InetAddress
-import java.net.URI
-import java.net.URLDecoder
-import java.net.URLEncoder
-import java.security.MessageDigest
-import java.security.cert.X509Certificate
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
-/**
- * WebSocket 连接实现
- *
- * DSN 格式: ws[s]://[username:password@]host:port/path[?param1=value1...]
- *
- * URL 参数支持：
- *   readTimeout, writeTimeout, pingInterval (秒)
- *   automaticReconnect (bool)
- *   reconnectInterval (秒, 默认10)
- *   reconnectMaxInterval (秒, 默认60, 预留)
- *   username, password (Basic 认证)
- *   token (Gotify token 认证)
- *   protocol=gotify (启用 Gotify WebSocket 协议，自动添加 /stream 路径)
- *
- * 重连模型：与 MQTT/TCP 一致
- *   - 无内部 scheduleReconnect，由 LinkManager 健康检查驱动重连
- *   - 连续失败计数器 (MAX=5)，超过后等待健康检查 resetFailureCount
- *   - 最小重试间隔防止高频重连
- */
+/** WebSocket 连接实现（由 LinkManager 驱动重连，支持 Gotify `/stream` 协议与 Doze 唤醒保活）。 */
 class WebSocketLink(override val config: LinkConfig) : Link {
 
     private var isGotifyProtocol = false
@@ -59,11 +38,13 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     private var lastHandshake: Handshake? = null
     @Volatile private var resolvedIp: String? = null
     private val connectionLock = Any()
+    private val connectEpoch = AtomicLong(0L)
 
     private var params: Map<String, String> = emptyMap()
     private var autoReconnect = true
     private var retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS
     private var maxReconnectDelay = 60L
+    private var pingIntervalSeconds = 30L
 
     // Reconnection state (MQTT-consistent model)
     @Volatile private var consecutiveFailures = 0
@@ -91,6 +72,18 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         if (type != LinkType.websocket) {
             throw IllegalArgumentException("WebSocketLink requires ws:// or wss:// DSN")
         }
+        config.dsn?.let { urlStr ->
+            val (_, parsedParams) = parseWebSocketUrlParams(urlStr)
+            params = parsedParams
+            isGotifyProtocol = parsedParams["protocol"] == "gotify"
+            autoReconnect = parsedParams["automaticReconnect"]?.toBoolean()
+                ?: (config.reconnect?.enabled ?: true)
+            retryIntervalMs = parsedParams["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
+                ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
+            maxReconnectDelay = parsedParams["reconnectMaxInterval"]?.toLongOrNull()
+                ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
+            pingIntervalSeconds = (parsedParams["pingInterval"]?.toLongOrNull() ?: 30L).coerceAtLeast(0L)
+        }
     }
 
     fun setContext(ctx: Context) {
@@ -101,6 +94,9 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         if (connected) return true
         if (connecting) return false
 
+        val myEpoch: Long
+        val urlStr: String
+        val prevWebSocket: WebSocket?
         synchronized(connectionLock) {
             if (connected || connecting) return connected
 
@@ -110,209 +106,213 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                 return false
             }
 
-            // Backoff: exponential backoff based on consecutive failures
-            val now = System.currentTimeMillis()
+            // Backoff: exponential backoff based on consecutive failures (单调时钟免疫校时回拨)
+            val now = MonotonicClock.elapsedRealtimeMs()
             val currentInterval = minOf(
                 retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
                 maxReconnectDelay * 1000
             )
-            if (now - lastConnectAttempt < currentInterval) {
+            val elapsedSinceLast = now - lastConnectAttempt
+            if (lastConnectAttempt > 0L && elapsedSinceLast in 0 until currentInterval) {
                 return false
             }
+            urlStr = config.dsn ?: return false
             lastConnectAttempt = now
-
-            // Cleanup previous WebSocket
-            try {
-                webSocket?.close(1000, null)
-            } catch (_: Exception) {}
+            prevWebSocket = webSocket
             webSocket = null
+            myEpoch = connectEpoch.incrementAndGet()
             connecting = true
+        }
 
-            val urlStr = config.dsn ?: return false.also { connecting = false }
+        // 在锁外清理旧连接并构建 OkHttpClient（避免远程 TLS 证书下载阻塞 disconnect()）
+        runCatching { prevWebSocket?.close(1000, null) }
 
-            try {
-                // Parse URL params
-                val (cleanUrl, parsedParams) = parseUrlParams(urlStr)
-                params = parsedParams
+        try {
+            val (cleanUrl, parsedParams) = parseWebSocketUrlParams(urlStr)
+            params = parsedParams
+            isGotifyProtocol = params["protocol"] == "gotify"
+            autoReconnect = params["automaticReconnect"]?.toBoolean()
+                ?: (config.reconnect?.enabled ?: true)
+            retryIntervalMs = params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
+                ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
+            maxReconnectDelay = params["reconnectMaxInterval"]?.toLongOrNull()
+                ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
+            pingIntervalSeconds = (params["pingInterval"]?.toLongOrNull() ?: 30L).coerceAtLeast(0L)
 
-                // Check for Gotify protocol
-                isGotifyProtocol = params["protocol"] == "gotify"
+            LogManager.logDebug("WS", "Connecting to ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(cleanUrl)} for $id (gotify=$isGotifyProtocol)")
 
-                // Resolve reconnect settings: DSN param > config.reconnect > default
-                autoReconnect = params["automaticReconnect"]?.toBoolean()
-                    ?: (config.reconnect?.enabled ?: true)
-                retryIntervalMs = params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
-                    ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
-                maxReconnectDelay = params["reconnectMaxInterval"]?.toLongOrNull()
-                    ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
+            val client = buildOkHttpClient()
+            if (connectEpoch.get() != myEpoch) {
+                synchronized(connectionLock) {
+                    if (connectEpoch.get() == myEpoch) connecting = false
+                }
+                return false
+            }
 
-                LogManager.logDebug("WS", "Connecting to ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(cleanUrl)} for $id (gotify=$isGotifyProtocol)")
+            // Build URL - for Gotify, add /stream path if not present
+            val baseUrl = if (isGotifyProtocol && !cleanUrl.contains("/stream")) {
+                cleanUrl.trimEnd('/') + "/stream"
+            } else {
+                cleanUrl
+            }
 
-                val client = buildOkHttpClient()
+            // For Gotify, only forward non-credential query params plus token (exclude username/password)
+            val finalUrl = if (isGotifyProtocol && params["token"] != null) {
+                val queryParams = params.filterKeys { it != "protocol" && it != "username" && it != "password" }
+                    .map { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
+                    .joinToString("&")
+                "$baseUrl?$queryParams"
+            } else {
+                baseUrl
+            }
 
-                // Build URL - for Gotify, add /stream path if not present
-                val baseUrl = if (isGotifyProtocol && !cleanUrl.contains("/stream")) {
-                    cleanUrl.trimEnd('/') + "/stream"
-                } else {
-                    cleanUrl
+            val requestBuilder = Request.Builder().url(finalUrl)
+            params["username"]?.let { user ->
+                params["password"]?.let { pass ->
+                    requestBuilder.addHeader("Authorization", okhttp3.Credentials.basic(user, pass))
+                }
+            }
+
+            LogManager.logDebug("WS", "Final URL for $id: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(finalUrl)}")
+
+            val request = requestBuilder.build()
+            val ws = client.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(wsInstance: WebSocket, response: Response) {
+                    val shouldNotifyRecovered: Boolean
+                    synchronized(connectionLock) {
+                        if (connectEpoch.get() != myEpoch) {
+                            runCatching { wsInstance.close(1000, null) }
+                            return
+                        }
+                        webSocket = wsInstance
+                        connected = true
+                        connecting = false
+                        shouldNotifyRecovered = hadMaxFailure
+                        consecutiveFailures = 0
+                        hadMaxFailure = false
+                    }
+                    lastHandshake = response.handshake
+                    if (shouldNotifyRecovered) {
+                        recoveredCallback?.invoke()
+                    }
+                    LinkManager.notifyLinkStateChanged(id, connected = true)
+                    ForwardService.refreshLinkWakeup()
+                    LogManager.logInfo("WS", "Connected: $id")
                 }
 
-                // For Gotify, only forward non-credential query params plus token (exclude username/password)
-                val finalUrl = if (isGotifyProtocol && params["token"] != null) {
-                    val queryParams = params.filterKeys { it != "protocol" && it != "username" && it != "password" }
-                        .map { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
-                        .joinToString("&")
-                    "$baseUrl?$queryParams"
-                } else {
-                    baseUrl
+                override fun onMessage(wsInstance: WebSocket, text: String) {
+                    if (connectEpoch.get() != myEpoch) return
+                    dispatchMessage(text.toByteArray())
+                    LogManager.logDebug("WS", "Message received for $id: ${text.take(100)}")
                 }
 
-                val requestBuilder = Request.Builder().url(finalUrl)
-
-                // Basic auth from params
-                params["username"]?.let { user ->
-                    params["password"]?.let { pass ->
-                        val credentials = okhttp3.Credentials.basic(user, pass)
-                        requestBuilder.addHeader("Authorization", credentials)
-                    }
+                override fun onMessage(wsInstance: WebSocket, bytes: ByteString) {
+                    if (connectEpoch.get() != myEpoch) return
+                    dispatchMessage(bytes.toByteArray())
+                    LogManager.logDebug("WS", "Message received for $id: ${bytes.size} bytes")
                 }
 
-                LogManager.logDebug("WS", "Final URL for $id: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(finalUrl)}")
+                override fun onClosing(wsInstance: WebSocket, code: Int, reason: String) {
+                    LogManager.logDebug("WS", "Closing for $id: $code $reason")
+                    wsInstance.close(1000, null)
+                }
 
-                val request = requestBuilder.build()
-                val ws = client.newWebSocket(request, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        val shouldNotifyRecovered: Boolean
-                        synchronized(connectionLock) {
-                            if (this@WebSocketLink.webSocket !== webSocket) return
-                            connected = true
-                            connecting = false
-                            shouldNotifyRecovered = hadMaxFailure && consecutiveFailures > 0
-                            consecutiveFailures = 0
-                            hadMaxFailure = false
-                        }
-                        lastHandshake = response.handshake
-                        if (shouldNotifyRecovered) {
-                            recoveredCallback?.invoke()
-                        }
-                        LinkManager.notifyLinkStateChanged(id, connected = true)
-                        LogManager.logInfo("WS", "Connected: $id")
+                override fun onClosed(wsInstance: WebSocket, code: Int, reason: String) {
+                    synchronized(connectionLock) {
+                        if (connectEpoch.get() != myEpoch) return
+                        connected = false
+                        connecting = false
+                        if (webSocket === wsInstance) webSocket = null
                     }
+                    LinkManager.notifyLinkStateChanged(id, connected = false)
+                    ForwardService.triggerTick()
+                    LogManager.logDebug("WS", "Closed for $id: $code $reason")
+                }
 
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        if (this@WebSocketLink.webSocket !== webSocket) return
-                        dispatchMessage(text.toByteArray())
-                        LogManager.logDebug("WS", "Message received for $id: ${text.take(100)}")
+                override fun onFailure(wsInstance: WebSocket, t: Throwable, response: Response?) {
+                    val shouldNotify: Boolean
+                    synchronized(connectionLock) {
+                        if (connectEpoch.get() != myEpoch) return
+                        connected = false
+                        connecting = false
+                        if (webSocket === wsInstance) webSocket = null
+                        consecutiveFailures++
+                        shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
+                        if (shouldNotify) hadMaxFailure = true
                     }
-
-                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        if (this@WebSocketLink.webSocket !== webSocket) return
-                        dispatchMessage(bytes.toByteArray())
-                        LogManager.logDebug("WS", "Message received for $id: ${bytes.size} bytes")
+                    val httpInfo = response?.let { " http=${it.code}" } ?: ""
+                    val causeInfo = t.cause?.let { " (cause=${it::class.java.simpleName}: ${it.message})" } ?: ""
+                    LogManager.logError("WS", "Error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES)$httpInfo: ${t::class.java.simpleName}: ${t.message}$causeInfo")
+                    if (shouldNotify) {
+                        maxFailureCallback?.invoke()
                     }
+                    LinkManager.notifyLinkStateChanged(id, connected = false)
+                    ForwardService.triggerTick()
+                    errorListener?.invoke(t as? Exception ?: Exception(t.message))
+                }
+            })
 
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        LogManager.logDebug("WS", "Closing for $id: $code $reason")
-                        webSocket.close(1000, null)
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        synchronized(connectionLock) {
-                            if (this@WebSocketLink.webSocket !== webSocket) return
-                            connected = false
-                            connecting = false
-                        }
-                        LinkManager.notifyLinkStateChanged(id, connected = false)
-                        ForwardService.triggerTick()
-                        LogManager.logDebug("WS", "Closed for $id: $code $reason")
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        val shouldNotify: Boolean
-                        synchronized(connectionLock) {
-                            if (this@WebSocketLink.webSocket !== webSocket) return
-                            connected = false
-                            connecting = false
-                            consecutiveFailures++
-                            shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
-                            if (shouldNotify) hadMaxFailure = true
-                        }
-                        LogManager.logError("WS", "Error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${t.message}")
-                        if (shouldNotify) {
-                            maxFailureCallback?.invoke()
-                        }
-                        LinkManager.notifyLinkStateChanged(id, connected = false)
-                        ForwardService.triggerTick()
-                        errorListener?.invoke(t as? Exception ?: Exception(t.message))
-                    }
-                })
-
-                webSocket = ws
-                return true
-            } catch (e: Exception) {
+            synchronized(connectionLock) {
+                if (connectEpoch.get() != myEpoch) {
+                    runCatching { ws.cancel() }
+                    return false
+                }
+                // 仅当同步回调尚未结束连接尝试时才挂载 ws，避免同步 onFailure 后覆盖回死引用
+                if (connecting || connected) {
+                    webSocket = ws
+                }
+            }
+            return true
+        } catch (e: Exception) {
+            if (connectEpoch.get() != myEpoch) return false
+            val shouldNotify: Boolean
+            synchronized(connectionLock) {
+                if (connectEpoch.get() != myEpoch) return false
                 connecting = false
                 consecutiveFailures++
-                LogManager.logError("WS", "Failed to initiate WebSocket for $id: ${e.message}")
-                errorListener?.invoke(e)
-                return false
+                shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
+                if (shouldNotify) hadMaxFailure = true
             }
+            LogManager.logError("WS", "Failed to initiate WebSocket for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e::class.java.simpleName}: ${e.message}")
+            if (shouldNotify) maxFailureCallback?.invoke()
+            errorListener?.invoke(e)
+            return false
         }
     }
 
-    private fun buildOkHttpClient(): OkHttpClient {
-        val readTimeout = params["readTimeout"]?.toLongOrNull() ?: 30L
-        val writeTimeout = params["writeTimeout"]?.toLongOrNull() ?: 30L
-        val pingInterval = params["pingInterval"]?.toLongOrNull() ?: 30L
+    /** 返回已连接 WebSocket 链路在 Doze 期需要纳入 AlarmManager 唤醒的心跳周期（毫秒）。 */
+    internal fun getKeepAliveWakeupDelayMs(): Long? =
+        if (connected && pingIntervalSeconds > 0L) pingIntervalSeconds * 1000L else null
 
-        // TLS: wss:// scheme or explicit tls config
-        val isWss = config.dsn?.startsWith("wss://") == true
-        if (isWss || config.tls != null) {
-            val ctx = context
-            if (ctx != null) {
-                val isInsecure = params["insecure"]?.toBoolean() ?: (config.tls?.insecure ?: false)
-                val sslConfig = CertResolver.createSslConfig(config.tls, ctx, "WS", isInsecure) { certs ->
-                    peerCertificates = certs
-                }
-                if (sslConfig != null) {
-                    return sharedClient.newBuilder()
-                        .readTimeout(readTimeout, TimeUnit.SECONDS)
-                        .writeTimeout(writeTimeout, TimeUnit.SECONDS)
-                        .pingInterval(pingInterval, TimeUnit.SECONDS)
-                        .sslSocketFactory(sslConfig.socketFactory, sslConfig.trustManager)
-                        .apply {
-                            if (isInsecure) {
-                                hostnameVerifier { _, _ -> true }
-                            }
-                        }
-                        .build()
-                }
-            } else {
-                LogManager.logWarn("WS", "No context available for TLS configuration for $id, using system defaults")
-            }
-        }
-
-        return sharedClient.newBuilder()
-            .readTimeout(readTimeout, TimeUnit.SECONDS)
-            .writeTimeout(writeTimeout, TimeUnit.SECONDS)
-            .pingInterval(pingInterval, TimeUnit.SECONDS)
-            .build()
-    }
+    private fun buildOkHttpClient(): OkHttpClient =
+        buildWebSocketOkHttpClient(
+            id = id,
+            sharedClient = sharedClient,
+            config = config,
+            params = params,
+            context = context,
+            onPeerCertificates = { certs -> peerCertificates = certs },
+        )
 
     override fun disconnect() {
+        connectEpoch.incrementAndGet()
+        val toClose: WebSocket?
+        val wasConnected: Boolean
         synchronized(connectionLock) {
-            val wasConnected = connected
+            wasConnected = connected
             connecting = false
             consecutiveFailures = 0
-            try {
-                if (wasConnected) {
-                    webSocket?.close(1000, "Disconnect requested")
-                } else {
-                    webSocket?.cancel()
-                }
-            } catch (_: Exception) {}
+            toClose = webSocket
             webSocket = null
             connected = false
         }
+        try {
+            if (wasConnected) {
+                toClose?.close(1000, "Disconnect requested")
+            } else {
+                toClose?.cancel()
+            }
+        } catch (_: Exception) {}
         LinkManager.notifyLinkStateChanged(id, connected = false)
         LogManager.logDebug("WS", "Disconnected: $id")
     }
@@ -382,87 +382,9 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     }
 
     @WorkerThread
-    override fun getConnectionDetails(): Map<String, String> {
-        val details = mutableMapOf<String, String>()
-        val urlStr = config.dsn ?: return details
-        details["protocol"] = if (urlStr.startsWith("wss://")) "WSS" else "WS"
-        try {
-            val uri = URI(urlStr)
-            uri.host?.let { h ->
-                details["host"] = h
-                if (uri.port != -1) details["port"] = uri.port.toString()
-                val ip = resolvedIp ?: try {
-                    InetAddress.getByName(h).hostAddress?.also { resolvedIp = it }
-                } catch (_: Exception) { null }
-                if (ip != null && ip != h) details["resolved_ip"] = ip
-            }
-        } catch (_: Exception) {}
-        return details
-    }
+    override fun getConnectionDetails(): Map<String, String> =
+        buildWebSocketConnectionDetails(config.dsn, resolvedIp) { resolvedIp = it }
 
-    override fun getTlsInfo(): TlsConnectionInfo? {
-        // Prefer peer certificates captured during TLS handshake
-        val certs = peerCertificates
-        if (certs != null && certs.isNotEmpty()) {
-            val certInfos = certs.map { cert ->
-                CertInfo(
-                    subject = cert.subjectX500Principal.name,
-                    issuer = cert.issuerX500Principal.name,
-                    validFrom = cert.notBefore.toString(),
-                    validTo = cert.notAfter.toString(),
-                    serialNumber = cert.serialNumber.toString(16),
-                    fingerprintSha256 = cert.encoded?.let {
-                        val md = MessageDigest.getInstance("SHA-256")
-                        md.digest(it).joinToString(":") { "%02x".format(it) }
-                    }
-                )
-            }
-            return TlsConnectionInfo(
-                protocol = "TLS",
-                peerCertificates = certInfos
-            )
-        }
-
-        // Fallback to OkHttp handshake info
-        val handshake = lastHandshake ?: return null
-        val peerCerts = handshake.peerCertificates.mapNotNull { cert ->
-            if (cert is java.security.cert.X509Certificate) {
-                CertInfo(
-                    subject = cert.subjectX500Principal.name,
-                    issuer = cert.issuerX500Principal.name,
-                    validFrom = cert.notBefore.toString(),
-                    validTo = cert.notAfter.toString(),
-                    serialNumber = cert.serialNumber.toString(16),
-                    fingerprintSha256 = cert.encoded?.let {
-                        val md = MessageDigest.getInstance("SHA-256")
-                        md.digest(it).joinToString(":") { "%02x".format(it) }
-                    }
-                )
-            } else null
-        }
-        return TlsConnectionInfo(
-            protocol = handshake.tlsVersion?.javaName,
-            cipherSuite = handshake.cipherSuite?.javaName,
-            peerCertificates = peerCerts
-        )
-    }
-
-    private fun parseUrlParams(url: String): Pair<String, Map<String, String>> {
-        val params = mutableMapOf<String, String>()
-        val queryStart = url.indexOf('?')
-        if (queryStart == -1) {
-            return Pair(url, params)
-        }
-        val queryString = url.substring(queryStart + 1)
-        val cleanUrl = url.substring(0, queryStart)
-        queryString.split('&').forEach { param ->
-            val kv = param.split('=', limit = 2)
-            if (kv.size == 2) {
-                val key = URLDecoder.decode(kv[0], "UTF-8")
-                val value = URLDecoder.decode(kv[1], "UTF-8")
-                params[key] = value
-            }
-        }
-        return Pair(cleanUrl, params)
-    }
+    override fun getTlsInfo(): TlsConnectionInfo? =
+        buildWebSocketTlsInfo(peerCertificates, lastHandshake)
 }

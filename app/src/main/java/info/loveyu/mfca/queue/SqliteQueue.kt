@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import info.loveyu.mfca.config.models.SqliteQueueConfig
 import info.loveyu.mfca.deadletter.DeadLetterHandler
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.StoragePathResolver
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -307,7 +308,8 @@ class SqliteQueue(
     }
 
     override fun start() {
-        lastProcessTime = System.currentTimeMillis()
+        // 置 0 使重启后首轮 tick 可立即消费已到期的历史积压消息，不再空等一整轮 retryInterval
+        lastProcessTime = 0L
         LogManager.logDebug("QUEUE", "SQLite queue $name started (tick-driven, interval=${config.retryInterval.value})")
     }
 
@@ -336,14 +338,21 @@ class SqliteQueue(
         val job: kotlinx.coroutines.Job?
         synchronized(dbLifecycleLock) {
             if (stopped.get() || dbClosed.get()) return
-            val now = System.currentTimeMillis()
-            if (now - lastProcessTime < config.retryInterval.millis) return
+            val now = MonotonicClock.elapsedRealtimeMs()
+            val elapsed = now - lastProcessTime
+            if (lastProcessTime > 0L && elapsed in 0 until config.retryInterval.millis) return
             if (!isProcessing.compareAndSet(false, true)) return
             lastProcessTime = now
             job =
                 scope.launch {
-                    processBatch()
-                    if (!stopped.get()) cleanupExpired()
+                    try {
+                        processBatch()
+                        if (!stopped.get()) cleanupExpired()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        LogManager.logWarn("QUEUE", "Tick processing failed for $name: ${e::class.java.simpleName}: ${e.message}")
+                    }
                 }
         }
         // 使用 invokeOnCompletion 兜底，即使 scope 已取消导致协程体未运行也能释放 isProcessing 并关闭 DB

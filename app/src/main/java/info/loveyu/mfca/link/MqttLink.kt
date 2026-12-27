@@ -6,6 +6,7 @@ import info.loveyu.mfca.config.models.LinkConfig
 import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
@@ -55,6 +56,13 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         if (type != LinkType.mqtt) {
             throw IllegalArgumentException("MqttLink requires mqtt:// or mqtts:// DSN")
         }
+        config.dsn?.let { broker ->
+            val settings = resolveMqttRuntimeSettings(broker, config, DEFAULT_RETRY_INTERVAL_MS)
+            autoReconnect = settings.autoReconnect
+            retryIntervalMs = settings.retryIntervalMs
+            maxReconnectDelay = settings.maxReconnectDelay
+            effectiveKeepAliveSeconds = settings.keepAliveSeconds
+        }
     }
 
     companion object {
@@ -86,13 +94,14 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 return false
             }
 
-            // Backoff: exponential backoff based on consecutive failures
-            val now = System.currentTimeMillis()
+            // Backoff: exponential backoff based on consecutive failures (单调时钟免疫校时回拨)
+            val now = MonotonicClock.elapsedRealtimeMs()
             val currentInterval = minOf(
                 retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
                 maxReconnectDelay * 1000
             )
-            if (now - lastConnectAttempt < currentInterval) {
+            val elapsedSinceLast = now - lastConnectAttempt
+            if (lastConnectAttempt > 0L && elapsedSinceLast in 0 until currentInterval) {
                 return false
             }
             lastConnectAttempt = now
@@ -186,7 +195,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
             if (committed) {
                 LinkManager.notifyLinkStateChanged(id, connected = true)
-                val shouldNotify = hadMaxFailure && consecutiveFailures > 0
+                val shouldNotify = hadMaxFailure
                 consecutiveFailures = 0
                 hadMaxFailure = false
                 consecutiveAckTimeouts.set(0)
@@ -203,7 +212,13 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 if (shouldNotify) recoveredCallback?.invoke()
                 if (topics.isNotEmpty()) {
                     LogManager.logDebug("MQTT", "Re-subscribing to ${topics.size} topics for $id")
-                    topics.forEach { (topic, qos) -> localClient.subscribe(topic, qos) }
+                    topics.forEach { (topic, qos) ->
+                        if (connectEpoch.get() != myEpoch || !connected) return@forEach
+                        runCatching { localClient.subscribe(topic, qos) }
+                            .onFailure { err ->
+                                LogManager.logWarn("MQTT", "Re-subscribe failed for $id on $topic: ${err.message}")
+                            }
+                    }
                 }
                 return true
             } else {
@@ -267,15 +282,20 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         LogManager.logDebug("MQTT", "Disconnected: $id")
     }
 
-    private fun cleanupClient(expectedEpoch: Long?) {
+    private fun cleanupClient(expectedEpoch: Long?, notifyStateChange: Boolean = true) {
+        var wasConnected = false
         val toClose = synchronized(clientLock) {
             if (expectedEpoch != null && connectEpoch.get() != expectedEpoch) {
                 return
             }
             val current = client
+            wasConnected = connected
             client = null
             connected = false
             current
+        }
+        if (wasConnected && notifyStateChange) {
+            LinkManager.notifyLinkStateChanged(id, connected = false)
         }
         if (toClose != null) {
             closeMqttClientQuietly(id, toClose)
@@ -328,9 +348,14 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         if (!connected) return false
         val mqttClient = client as? TickDrivenMqttAsyncClient ?: return false
         return try {
-            mqttClient.triggerImmediateProbe()
-            LogManager.logInfo("MQTT", "Triggered immediate keepAlive probe for $id: $reason")
-            true
+            val sent = mqttClient.triggerImmediateProbe()
+            if (sent) {
+                LogManager.logInfo("MQTT", "Triggered immediate keepAlive probe for $id: $reason")
+                ForwardService.refreshLinkWakeup()
+            } else {
+                LogManager.logDebug("MQTT", "Skipped immediate keepAlive probe for $id ($reason): ping already in flight or client not ready")
+            }
+            sent
         } catch (e: Exception) {
             LogManager.logWarn("MQTT", "Immediate keepAlive probe failed for $id: ${e.message}")
             false

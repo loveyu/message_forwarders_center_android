@@ -2,6 +2,7 @@ package info.loveyu.mfca.debug
 
 import android.content.Context
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.Preferences
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.io.IOException
@@ -120,6 +121,8 @@ object DebugApiManager {
     private var autoStopFuture: ScheduledFuture<*>? = null
     private var pendingDisableFuture: ScheduledFuture<*>? = null
     private var sessionEpoch: Long = 0L
+
+    @Volatile private var expiresAtElapsedMs: Long = 0L
 
     private val _state = MutableStateFlow(DebugApiState())
     val state: StateFlow<DebugApiState> = _state.asStateFlow()
@@ -342,21 +345,44 @@ object DebugApiManager {
         }
     }
 
+    /**
+     * 基于单调时钟核查调试 API 是否已过期（弥补 Doze 期 ScheduledExecutorService 暂停计数）。
+     *
+     * @return true 表示会话已到期并已触发关闭；false 表示仍在有效期内或未开启。
+     */
+    fun expireIfNeeded(nowElapsedMs: Long = MonotonicClock.elapsedRealtimeMs()): Boolean {
+        val deadline = expiresAtElapsedMs
+        if (deadline <= 0L || nowElapsedMs < deadline) return false
+        val expiredEpoch =
+            synchronized(lock) {
+                val currentDeadline = expiresAtElapsedMs
+                if (server == null || currentDeadline <= 0L || nowElapsedMs < currentDeadline) {
+                    return false
+                }
+                sessionEpoch
+            }
+        disableIfEpochMatches(expectedEpoch = expiredEpoch, reason = "timeout")
+        return true
+    }
+
     private fun scheduleAutoStopLocked(delayMs: Long) {
+        val safeDelayMs = delayMs.coerceAtLeast(1_000L)
         val expectedEpoch = ++sessionEpoch
+        expiresAtElapsedMs = MonotonicClock.elapsedRealtimeMs() + safeDelayMs
         pendingDisableFuture?.cancel(false)
         pendingDisableFuture = null
         autoStopFuture?.cancel(false)
         autoStopFuture =
             scheduler.schedule(
                 { disableIfEpochMatches(expectedEpoch = expectedEpoch, reason = "timeout") },
-                delayMs.coerceAtLeast(1_000L),
+                safeDelayMs,
                 TimeUnit.MILLISECONDS,
             )
     }
 
     private fun stopServerLocked() {
         sessionEpoch++
+        expiresAtElapsedMs = 0L
         pendingDisableFuture?.cancel(false)
         pendingDisableFuture = null
         autoStopFuture?.cancel(false)

@@ -207,12 +207,13 @@ internal class DebugApiHandlers(private val context: Context) {
                 put("cellTowers", JSONArray(cellTowers.map { it.toJson() }))
                 put("screenOn", ScreenStateTracker.isScreenOn)
                 if (whenCond != null || denyCond != null) {
+                    // 入口已按 forceRefresh 刷新过一次快照，此处复用同一快照避免重复 5 次系统查询与快照撕裂
                     val eval =
                         NetworkChecker.getEnableReason(
                             context = context,
                             whenCondition = whenCond,
                             denyCondition = denyCond,
-                            forceRefresh = forceRefresh,
+                            forceRefresh = false,
                         )
                     put(
                         "evaluation",
@@ -227,7 +228,7 @@ internal class DebugApiHandlers(private val context: Context) {
                                     context,
                                     whenCond,
                                     denyCond,
-                                    forceRefresh,
+                                    false,
                                 ),
                             )
                         },

@@ -42,9 +42,10 @@ object NetworkChecker {
     @Volatile
     private var cachedSnapshot: NetworkSnapshot? = null
     private val cacheEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+    private val cacheLock = Any()
 
     /**
-     * 获取网络状态快照（纯事件驱动，无 TTL 过期；用纪元号防慢查询回写覆盖最新失效通知）
+     * 获取网络状态快照（纯事件驱动，无 TTL 过期；用纪元号+轻量锁防慢查询回写覆盖最新失效通知）
      */
     private fun getSnapshot(context: Context, forceRefresh: Boolean = false): NetworkSnapshot {
         if (!forceRefresh) {
@@ -53,8 +54,10 @@ object NetworkChecker {
 
         val epochBefore = cacheEpoch.get()
         val snapshot = querySnapshot(context)
-        if (cacheEpoch.get() == epochBefore) {
-            cachedSnapshot = snapshot
+        synchronized(cacheLock) {
+            if (cacheEpoch.get() == epochBefore) {
+                cachedSnapshot = snapshot
+            }
         }
         return snapshot
     }
@@ -72,8 +75,10 @@ object NetworkChecker {
      * 强制刷新快照（网络变更事件时调用）
      */
     fun invalidateCache() {
-        cacheEpoch.incrementAndGet()
-        cachedSnapshot = null
+        synchronized(cacheLock) {
+            cacheEpoch.incrementAndGet()
+            cachedSnapshot = null
+        }
     }
 
     fun getCurrentSsid(context: Context): String? = getSnapshot(context).ssid
@@ -126,7 +131,10 @@ object NetworkChecker {
             }
         }
 
-        // 非 WiFi 或 WiFi 未获取到 IP 时，从网络接口获取
+        // 非 WiFi 或 WiFi 未获取到 IP 时，优先从当前物理网络的 LinkProperties 提取 IPv4，再回退物理网卡枚举
+        if (ipAddress == null && network != null) {
+            ipAddress = queryIpv4FromLinkProperties(connectivityManager, network)
+        }
         if (ipAddress == null) {
             ipAddress = queryPrimaryIpFromInterfaces()
         }
@@ -135,16 +143,17 @@ object NetworkChecker {
     }
 
     /**
-     * 解析当前生效的物理网络：VPN 运行时某些机型 activeNetwork 仅暴露 TRANSPORT_VPN，
-     * 此时回落按 VALIDATED 优先从非 VPN 物理网络中选取，避免将正常上网状态误判为 unknown。
+     * 解析当前生效的物理网络：VPN 运行时 activeNetwork 会带 TRANSPORT_VPN（甚至合并底层传输），
+     * 统一跳过 TRANSPORT_VPN 并按 VALIDATED 优先从真实物理网络选取，避免误用 VPN 网络或 TUN IP。
      */
-    private fun resolveEffectivePhysicalNetwork(
+    internal fun resolveEffectivePhysicalNetwork(
         cm: ConnectivityManager,
     ): Pair<android.net.Network?, NetworkCapabilities?> {
         val active = cm.activeNetwork
         val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
         if (
             activeCaps != null &&
+                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                 (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                     activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                     activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
@@ -207,28 +216,61 @@ object NetworkChecker {
         return cleaned.takeIf { it.isNotEmpty() }
     }
 
+    private fun queryIpv4FromLinkProperties(
+        cm: ConnectivityManager,
+        network: android.net.Network,
+    ): String? {
+        return try {
+            val lp = cm.getLinkProperties(network) ?: return null
+            lp.linkAddresses
+                .asSequence()
+                .map { it.address }
+                .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
+                ?.hostAddress
+                ?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun isVirtualTunnelInterface(name: String?): Boolean {
+        val lower = name?.lowercase() ?: return false
+        return lower.startsWith("tun") ||
+            lower.startsWith("tap") ||
+            lower.startsWith("ppp") ||
+            lower.startsWith("dummy") ||
+            lower.startsWith("utun")
+    }
+
     private fun queryPrimaryIpFromInterfaces(): String? {
         return queryIpv4AddressesFromInterfaces().firstOrNull()
     }
 
     private fun queryIpv4AddressesFromInterfaces(): List<String> {
-        val results = linkedSetOf<String>()
+        val preferred = linkedSetOf<String>()
+        val others = linkedSetOf<String>()
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val ni = interfaces.nextElement()
-                if (!ni.isUp || ni.isLoopback) continue
+                if (!ni.isUp || ni.isLoopback || isVirtualTunnelInterface(ni.name)) continue
+                val ifaceName = ni.name.orEmpty().lowercase()
+                val isLanPreferred = ifaceName.startsWith("wlan") || ifaceName.startsWith("eth")
+                val target = if (isLanPreferred) preferred else others
                 val inetAddresses = ni.inetAddresses
                 while (inetAddresses.hasMoreElements()) {
                     val address = inetAddresses.nextElement()
                     if (!address.isLoopbackAddress && address is Inet4Address) {
-                        address.hostAddress?.takeIf { it.isNotBlank() }?.let { results.add(it) }
+                        address.hostAddress?.takeIf { it.isNotBlank() }?.let { target.add(it) }
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return results.toList()
+        return buildList {
+            addAll(preferred)
+            addAll(others)
+        }
     }
 
     private fun queryIpv6AddressesFromInterfaces(): List<String> {

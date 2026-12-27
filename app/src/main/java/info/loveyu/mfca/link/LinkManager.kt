@@ -49,6 +49,7 @@ object LinkManager {
         onDisconnectAll = { disconnectAll() },
         onCheckAllLinkConditions = { checkAllLinkConditions() },
         onTriggerMqttKeepAliveProbe = { triggerImmediateMqttKeepAliveProbe(it) },
+        onReconnectActiveLinks = { reconnectActiveLinksOnNetworkSwitch() },
         isInitialized = { initialized },
         onRunAsync = { task ->
             refreshExecutor.execute {
@@ -135,29 +136,13 @@ object LinkManager {
     }
 
     /**
-     * 统一 Ticker 调用：执行链路健康检查 + MQTT 心跳日志
+     * 统一 Ticker 调用：执行链路健康检查 + MQTT/WS 心跳保活
      */
     fun onTick(): Long? {
         applicationContext ?: return null
         if (!networkMonitor.isNetworkAvailable) return null
-
         checkAllLinkConditions()
-
-        // MQTT 保活检查：若本轮已有链路发出心跳，顺手对半个周期内即将到期的其他链路合批对齐唤醒相位
-        val mqttLinks = links.values.filterIsInstance<MqttLink>()
-        val pingSentIds = mutableSetOf<String>()
-        mqttLinks.forEach { link ->
-            if (link.onTick()) pingSentIds.add(link.id)
-        }
-        if (pingSentIds.isNotEmpty()) {
-            mqttLinks.forEach { link ->
-                if (link.id !in pingSentIds) link.coalesceKeepAliveIfWithinWindow()
-            }
-        }
-        mqttLinks.forEach { link ->
-            link.collectHeartbeatStatus()?.let { LogManager.logDebug("MQTT", it) }
-        }
-        return getNextMqttTickDelayMs()
+        return runMqttKeepAliveTick(links.values)
     }
 
     /**
@@ -177,6 +162,7 @@ object LinkManager {
                 try {
                     if (
                         generation.get() != gen ||
+                            !networkMonitor.isNetworkAvailable ||
                             (requireServiceRunning && (!initialized || !ForwardService.isRunning)) ||
                             links[link.id] !== link
                     ) {
@@ -252,70 +238,35 @@ object LinkManager {
         return NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)
     }
 
-    fun connectAll() {
-        val ctx = applicationContext ?: return
-        val gen = generation.get()
-        val currentLinks = links
-        val currentConfigs = configs
-        currentLinks.values.forEach { link ->
-            val config = currentConfigs[link.id] ?: return@forEach
+    fun connectAll() = connectMatchingLinks(respectAutoReconnect = false)
 
-            // Check if link should be enabled based on when/deny conditions
-            if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
-                LogManager.logDebug("LINK", "Skipping ${link.id}: network conditions not met")
-                return@forEach
-            }
-
-            if (!link.isConnecting() && !link.isConnected()) {
-                submitConnectAsync(link, gen, requireServiceRunning = false)
-            }
-        }
-    }
-
-    /**
-     * 重连所有链路
-     */
+    /** 重连所有链路 */
     fun reconnectAll() {
-        val ctx = applicationContext ?: return
         if (!networkMonitor.isNetworkAvailable) {
             LogManager.logDebug("LINK", "Network unavailable, skipping reconnect")
             return
         }
+        connectMatchingLinks(respectAutoReconnect = true)
+    }
 
+    private fun connectMatchingLinks(respectAutoReconnect: Boolean) {
+        val ctx = applicationContext ?: return
         val gen = generation.get()
-        val currentLinks = links
         val currentConfigs = configs
-        currentLinks.values.forEach { link ->
+        links.values.forEach { link ->
             val config = currentConfigs[link.id] ?: return@forEach
-
-            // Skip if auto-reconnect is disabled
-            if (!link.shouldAutoReconnect()) return@forEach
-
-            // Check network conditions (when/deny)
+            if (respectAutoReconnect && !link.shouldAutoReconnect()) return@forEach
             if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
                 LogManager.logDebug("LINK", "Skipping ${link.id}: network conditions not met")
                 return@forEach
             }
-
             if (!link.isConnecting() && !link.isConnected()) {
                 submitConnectAsync(link, gen, requireServiceRunning = false)
             }
         }
     }
 
-    fun disconnectAll() {
-        disconnectLinks(links)
-    }
-
-    private fun disconnectLinks(targetLinks: Map<String, Link>) {
-        targetLinks.values.forEach { link ->
-            try {
-                link.disconnect()
-            } catch (e: Exception) {
-                LogManager.logError("LINK", "Error disconnecting ${link.id}: ${e.message}")
-            }
-        }
-    }
+    fun disconnectAll() = disconnectLinkCollection(links.values)
 
     /**
      * 重置所有链接的连续失败计数。
@@ -337,7 +288,7 @@ object LinkManager {
         val oldLinks = links
         links = emptyMap()
         configs = emptyMap()
-        disconnectLinks(oldLinks)
+        disconnectLinkCollection(oldLinks.values)
         val ctx = applicationContext
         if (ctx != null) LinkNotificationHelper.cancelAll(ctx, notifiedErrorLinks)
     }
@@ -458,18 +409,19 @@ object LinkManager {
     internal fun hasPendingMqttPing(): Boolean =
         links.values.any { it is MqttLink && it.hasPendingPing() }
 
-    /** 计算所有已连接 MQTT 链路距离下次保活检查的最短延迟（不触发实际 PINGREQ）。 */
-    internal fun getNextMqttTickDelayMs(): Long? {
-        var nextDelayMs: Long? = null
-        links.values.forEach { link ->
-            if (link is MqttLink) {
-                link.getDelayUntilNextKeepAliveCheck()?.let { delayMs ->
-                    nextDelayMs = nextDelayMs?.let { minOf(it, delayMs) } ?: delayMs
-                }
-            }
-        }
-        return nextDelayMs
+    /** 请求异步连接指定链路（供 LinkInput.start 复用，避免阻塞 appScheduler 线程）。 */
+    internal fun requestConnectAsync(link: Link) {
+        if (!networkMonitor.isNetworkAvailable || link.isConnected() || link.isConnecting()) return
+        val gen = generation.get()
+        if (links[link.id] !== link) return
+        submitConnectAsync(link, gen, requireServiceRunning = false)
     }
+
+    private fun reconnectActiveLinksOnNetworkSwitch() =
+        handleActiveLinksOnNetworkSwitch(links.values)
+
+    /** 计算所有已连接 MQTT/WS 链路距离下次保活唤醒的最短延迟（不触发实际 PINGREQ）。 */
+    internal fun getNextMqttTickDelayMs(): Long? = computeNextLinkWakeupDelayMs(links.values)
 
     internal fun setOnMqttPingIdleListener(listener: (() -> Unit)?) {
         onMqttPingIdleListener = listener

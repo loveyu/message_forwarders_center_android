@@ -32,8 +32,9 @@ class Application : Application() {
                     .build(),
             )
         }
+        val isMainProcess = getProcessName() == packageName
         // 仅主进程初始化文件日志与远程调试 API，避免 :cli / :popup 等独立子进程并发写日志目录或争抢调试端口
-        if (getProcessName() == packageName) {
+        if (isMainProcess) {
             val preferences = Preferences(this)
             LogManager.init(this, preferences)
             DebugApiManager.init(this)
@@ -46,11 +47,12 @@ class Application : Application() {
             }
 
             override fun onActivityResumed(activity: Activity) {
+                if (!isMainProcess) return
                 DebugScreenshotHelper.onActivityResumed(activity)
                 if (ForwardService.isServiceAlive()) {
                     LinkManager.refreshNetworkState()
                 }
-                if (DebugApiManager.state.value.isRunning) {
+                if (!DebugApiManager.expireIfNeeded() && DebugApiManager.state.value.isRunning) {
                     DebugApiManager.refreshNetworkAddresses()
                 }
                 // 任意 Activity 回到前台时触发 tick，确保状态最新
@@ -59,15 +61,15 @@ class Application : Application() {
             }
 
             override fun onActivityStarted(activity: Activity) {
-                DebugScreenshotHelper.onActivityStarted(activity)
+                if (isMainProcess) DebugScreenshotHelper.onActivityStarted(activity)
             }
             override fun onActivityPaused(activity: Activity) {
-                DebugScreenshotHelper.onActivityPaused(activity)
+                if (isMainProcess) DebugScreenshotHelper.onActivityPaused(activity)
             }
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {
-                DebugScreenshotHelper.onActivityDestroyed(activity)
+                if (isMainProcess) DebugScreenshotHelper.onActivityDestroyed(activity)
             }
         })
     }

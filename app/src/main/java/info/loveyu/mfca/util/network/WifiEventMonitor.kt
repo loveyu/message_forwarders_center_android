@@ -89,7 +89,7 @@ internal object WifiEventMonitor {
                     .build()
 
             val cb =
-                object : ConnectivityManager.NetworkCallback() {
+                object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
                     override fun onAvailable(network: Network) {
                         if (callback !== this) return
                         activeNetworks[network.networkHandle] = network

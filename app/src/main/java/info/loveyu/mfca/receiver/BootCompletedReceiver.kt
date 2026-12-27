@@ -102,6 +102,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
         try {
             context.startForegroundService(serviceIntent)
         } catch (e: Exception) {
+            // 启动失败时回滚去重窗口，避免吞掉紧随其后具备豁免资格的 BOOT_COMPLETED 广播
+            lastStartDispatchAtMs.compareAndSet(now, 0L)
             LogManager.logError(
                 "BOOT",
                 "Failed to start ForwardService on $action (${e::class.java.simpleName}): ${e.message}",

@@ -203,6 +203,10 @@ internal fun SyncthingToolScreen(onBack: () -> Unit) {
                                             Uri.parse("package:${context.packageName}"),
                                         ),
                                     )
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                    }
                                 }
                             }
                         },

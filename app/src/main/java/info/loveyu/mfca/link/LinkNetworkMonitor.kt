@@ -22,6 +22,7 @@ internal class LinkNetworkMonitor(
     private val onDisconnectAll: () -> Unit,
     private val onCheckAllLinkConditions: () -> Unit,
     private val onTriggerMqttKeepAliveProbe: (String) -> Unit,
+    private val onReconnectActiveLinks: () -> Unit = {},
     private val isInitialized: () -> Boolean,
     private val onRunAsync: (() -> Unit) -> Unit,
 ) {
@@ -44,6 +45,12 @@ internal class LinkNetworkMonitor(
     @Volatile
     private var lastWifiBssid: String? = null
 
+    @Volatile
+    private var lastActiveNetworkHandle: Long? = null
+
+    @Volatile
+    private var lastIpv4Signature: String? = null
+
     private val _networkStateVersion = MutableStateFlow(0)
     val networkStateVersion: StateFlow<Int> = _networkStateVersion.asStateFlow()
 
@@ -56,18 +63,31 @@ internal class LinkNetworkMonitor(
         val connectivityManager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
         val callback =
-            object : ConnectivityManager.NetworkCallback() {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
                 override fun onAvailable(network: Network) {
                     if (networkCallback !== this) return
                     val eventEpoch = networkEventEpoch.incrementAndGet()
-                    val caps = connectivityManager.getNetworkCapabilities(network)
+                    val (_, effectiveCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+                    val caps = effectiveCaps ?: connectivityManager.getNetworkCapabilities(network)
                     val transport = resolveTransportType(caps)
+                    val prevHandle = lastActiveNetworkHandle
+                    val prevTransport = lastTransportType
+                    val switchedActiveNetwork = prevHandle != null && prevHandle != network.networkHandle
+                    val switchedTransport = prevTransport != LinkManager.NetworkType.UNKNOWN && prevTransport != transport
+                    lastActiveNetworkHandle = network.networkHandle
                     LogManager.logInfo("LINK", "Network available (net=$network, type=$transport)")
                     isNetworkAvailable = true
                     onResetAllFailureCounts()
                     NetworkChecker.invalidateCache()
                     lastWifiBssid = if (transport == LinkManager.NetworkType.WIFI) extractWifiBssid(caps) else null
-                    updateNetworkType(ctx, eventEpoch = eventEpoch, force = true, evictHttpPool = true)
+                    updateNetworkType(
+                        ctx = ctx,
+                        eventEpoch = eventEpoch,
+                        force = true,
+                        evictHttpPool = true,
+                        stopUdp2Raw = switchedActiveNetwork || switchedTransport,
+                        reconnectActiveLinks = switchedActiveNetwork || switchedTransport,
+                    )
                     ForwardService.triggerTick()
                 }
 
@@ -82,6 +102,8 @@ internal class LinkNetworkMonitor(
                     isNetworkAvailable = hasNetwork
                     if (!hasNetwork) {
                         lastWifiBssid = null
+                        lastActiveNetworkHandle = null
+                        lastIpv4Signature = null
                     }
                     // 断连清理由 updateNetworkType 在单队列中按 epoch 复核后执行一次，避免双投递与复网竞态
                     updateNetworkType(ctx, eventEpoch = eventEpoch, force = true, evictHttpPool = true)
@@ -90,17 +112,24 @@ internal class LinkNetworkMonitor(
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     if (networkCallback !== this) return
-                    val newType = resolveTransportType(networkCapabilities)
+                    val effectiveCaps =
+                        if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                            NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager).second
+                                ?: networkCapabilities
+                        } else {
+                            networkCapabilities
+                        }
+                    val newType = resolveTransportType(effectiveCaps)
                     val previousBssid = lastWifiBssid
                     val newBssid =
                         if (newType == LinkManager.NetworkType.WIFI) {
-                            extractWifiBssid(networkCapabilities)
+                            extractWifiBssid(effectiveCaps)
                         } else {
                             null
                         }
                     val newSsid =
                         if (newType == LinkManager.NetworkType.WIFI) {
-                            extractWifiSsid(networkCapabilities)
+                            extractWifiSsid(effectiveCaps)
                         } else {
                             null
                         }
@@ -121,8 +150,10 @@ internal class LinkNetworkMonitor(
                             "LINK",
                             "WiFi BSSID changed: $previousBssid -> $newBssid (ssid=${newSsid ?: "unknown"})",
                         )
-                        onRunAsync { HttpOutput.evictIdleConnections() }
-                        onTriggerMqttKeepAliveProbe("bssid_changed")
+                        onRunAsync {
+                            HttpOutput.evictIdleConnections()
+                            onTriggerMqttKeepAliveProbe("bssid_changed")
+                        }
                         ForwardService.triggerTick()
                     }
 
@@ -139,13 +170,25 @@ internal class LinkNetworkMonitor(
                         force = true,
                         evictHttpPool = true,
                         stopUdp2Raw = true,
+                        reconnectActiveLinks = true,
                     )
                     ForwardService.triggerTick()
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
                     if (networkCallback !== this) return
+                    // 仅当 IPv4 地址签名变化时刷新缓存并触发 tick，忽略 IPv6 隐私地址轮换抖动
+                    val sig =
+                        linkProperties.linkAddresses
+                            .asSequence()
+                            .mapNotNull { it.address as? java.net.Inet4Address }
+                            .mapNotNull { it.hostAddress }
+                            .sorted()
+                            .joinToString(",")
+                    if (sig == lastIpv4Signature) return
+                    lastIpv4Signature = sig
                     NetworkChecker.invalidateCache()
+                    ForwardService.triggerTick()
                 }
             }
         networkCallback = callback
@@ -155,7 +198,8 @@ internal class LinkNetworkMonitor(
             connectivityManager.registerDefaultNetworkCallback(callback)
             val activeNetwork = connectivityManager.activeNetwork
             isNetworkAvailable = activeNetwork != null
-            val activeCaps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
+            lastActiveNetworkHandle = activeNetwork?.networkHandle
+            val (_, activeCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
             lastWifiBssid = extractWifiBssid(activeCaps)
             updateNetworkType(ctx)
         } catch (e: Exception) {
@@ -190,15 +234,17 @@ internal class LinkNetworkMonitor(
         force: Boolean = false,
         evictHttpPool: Boolean = false,
         stopUdp2Raw: Boolean = false,
+        reconnectActiveLinks: Boolean = false,
     ) {
         val connectivityManager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork
-        val capabilities = network?.let { connectivityManager.getNetworkCapabilities(it) }
+        val (network, capabilities) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
         val resolvedType = resolveTransportType(capabilities)
         val availabilityFlipped = (network == null) != (currentNetworkType == LinkManager.NetworkType.UNKNOWN)
         val typeChanged = resolvedType != currentNetworkType
-        val now = System.currentTimeMillis()
-        if (!force && !availabilityFlipped && !typeChanged && now - lastNetworkTypeUpdateTime < 1_000L) return
+        val now = info.loveyu.mfca.util.MonotonicClock.elapsedRealtimeMs()
+        if (!force && !availabilityFlipped && !typeChanged && lastNetworkTypeUpdateTime > 0L && now - lastNetworkTypeUpdateTime in 0 until 1_000L) {
+            return
+        }
         lastNetworkTypeUpdateTime = now
 
         currentNetworkType = resolvedType
@@ -235,6 +281,9 @@ internal class LinkNetworkMonitor(
                 return@onRunAsync
             }
             if (networkEventEpoch.get() != eventEpoch) return@onRunAsync
+            if (reconnectActiveLinks) {
+                onReconnectActiveLinks()
+            }
             onCheckAllLinkConditions()
             InputManager.checkAllInputConditions()
         }

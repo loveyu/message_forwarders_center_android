@@ -255,4 +255,72 @@ class MqttKeepAliveTest {
         assertFalse(sender.hasPendingPing())
         assertEquals(1, idleCount.get())
     }
+
+    @Test
+    fun `immediate ping sends probe regardless of keepAlive elapsed and prevents duplicate in-flight overwrite`() {
+        var nowMs = 50_000L
+        var capturedListener: IMqttActionListener? = null
+        val earlyPingCount = AtomicInteger(0)
+        val checkActivityCount = AtomicInteger(0)
+
+        val sender =
+            TickDrivenMqttPingSender(
+                clockMs = { nowMs },
+                checkActivityAction = { _, _ ->
+                    checkActivityCount.incrementAndGet()
+                    MqttToken()
+                },
+                sendEarlyPingAction = { _, cb ->
+                    capturedListener = cb
+                    earlyPingCount.incrementAndGet()
+                    true
+                },
+                keepAliveProvider = { 90_000L },
+            )
+
+        sender.start()
+        sender.schedule(90_000L) // 刚发过包，距 keepAlive 还有 90s
+
+        // 即使刚发过包，sendImmediatePing 仍应立即发探活包并重置下次检查
+        assertTrue(sender.sendImmediatePing(nowMs))
+        assertEquals(1, earlyPingCount.get())
+        assertTrue(sender.hasPendingPing())
+        assertEquals(90_000L, sender.getDelayUntilNextCheck(nowMs))
+
+        // 在途 ping 未完成时，重复立即探活与未超期的 onTick 都不应覆盖 CommsTokenStore["Ping"]
+        assertFalse(sender.sendImmediatePing(nowMs))
+        sender.forceCheckSoon()
+        assertFalse(sender.onTick(nowMs))
+        assertEquals(0, checkActivityCount.get())
+
+        // 回包后恢复，可再次探活
+        capturedListener!!.onSuccess(null)
+        assertFalse(sender.hasPendingPing())
+        assertTrue(sender.sendImmediatePing(nowMs + 1_000L))
+        assertEquals(2, earlyPingCount.get())
+    }
+
+    @Test
+    fun `mqtt and websocket links parse automaticReconnect in init and tcp defaults readTimeout to zero`() {
+        val ctx = ContextWrapper(null)
+        val mqttNoAuto =
+            MqttLink(
+                LinkConfig(id = "m1", dsn = "mqtt://127.0.0.1:1883?automaticReconnect=false"),
+                ctx,
+            )
+        val wsNoAuto =
+            WebSocketLink(
+                LinkConfig(id = "w1", dsn = "ws://127.0.0.1:8080/ws?automaticReconnect=false&pingInterval=45"),
+            )
+        val tcpNegTimeout =
+            TcpLink(
+                LinkConfig(id = "t1", dsn = "tcp://127.0.0.1:6000?readTimeout=-5"),
+                ctx,
+            )
+
+        assertFalse(mqttNoAuto.shouldAutoReconnect())
+        assertFalse(wsNoAuto.shouldAutoReconnect())
+        assertNull(wsNoAuto.getKeepAliveWakeupDelayMs()) // 未连接时返回 null
+        assertTrue(tcpNegTimeout.shouldAutoReconnect())
+    }
 }

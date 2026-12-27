@@ -35,6 +35,15 @@ object ThemeModeManager {
     }
 
     fun applyWindowBackground(activity: android.app.Activity) {
+        // 透明/半透明悬浮与弹窗 Activity 保留主题透明背景，避免覆写为不透明色块导致闪白/遮挡
+        val attrs = activity.obtainStyledAttributes(intArrayOf(android.R.attr.windowIsTranslucent))
+        val isTranslucent =
+            try {
+                attrs.getBoolean(0, false)
+            } finally {
+                attrs.recycle()
+            }
+        if (isTranslucent) return
         val isDark = isDarkTheme(activity)
         val color = if (isDark) darkSurfaceColor else lightSurfaceColor
         activity.window.setBackgroundDrawable(ColorDrawable(color))

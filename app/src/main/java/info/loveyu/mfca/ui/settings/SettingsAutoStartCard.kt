@@ -195,7 +195,7 @@ private fun canScheduleExactAlarms(context: Context): Boolean {
 internal fun requestIgnoreBatteryOptimization(
     context: Context,
     showToastOnFailure: Boolean = true,
-) {
+): Boolean {
     val pkgUri = Uri.parse("package:${context.packageName}")
     val candidates =
         listOf(
@@ -210,12 +210,13 @@ internal fun requestIgnoreBatteryOptimization(
         )
     for (intent in candidates) {
         if (runCatching { context.startActivity(intent) }.isSuccess) {
-            return
+            return true
         }
     }
     if (showToastOnFailure) {
         Toast.makeText(context, "无法打开电池优化设置，请手动在系统设置中放行", Toast.LENGTH_SHORT).show()
     }
+    return false
 }
 
 /** 打开小米安全中心的省电策略页（控制小米 Millet 无限制策略），不可用时回退应用详情页。 */
@@ -231,14 +232,19 @@ private fun openXiaomiBatteryStrategy(context: Context) {
 }
 
 private fun requestExactAlarmPermission(context: Context) {
-    val intent =
-        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-            data = Uri.parse("package:${context.packageName}")
+    val candidates =
+        listOf(
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+            },
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM),
+        )
+    for (intent in candidates) {
+        if (runCatching { context.startActivity(intent) }.isSuccess) {
+            return
         }
-    runCatching { context.startActivity(intent) }
-        .onFailure {
-            openAppDetailsSettings(context)
-        }
+    }
+    openAppDetailsSettings(context)
 }
 
 private fun openAppDetailsSettings(context: Context) {

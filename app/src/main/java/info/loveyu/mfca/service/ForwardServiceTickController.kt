@@ -2,6 +2,7 @@ package info.loveyu.mfca.service
 
 import android.content.Context
 import androidx.core.content.ContextCompat
+import info.loveyu.mfca.debug.DebugApiManager
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.m2m.core.M2mManager
@@ -11,9 +12,11 @@ import info.loveyu.mfca.notification.NotifyHistoryCleanup
 import info.loveyu.mfca.output.OutputManager
 import info.loveyu.mfca.queue.QueueManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class ForwardServiceTickController(
     private val service: ForwardService,
@@ -36,6 +39,8 @@ internal class ForwardServiceTickController(
     private var deferredTriggerTickFuture: ScheduledFuture<*>? = null
     private var m2mDebounceFuture: ScheduledFuture<*>? = null
     private val triggerTickGuard = Any()
+    private val earlyTickLock = Any()
+    private val pendingRefreshWakeups = AtomicInteger(0)
     var tickCount = 0
 
     @Volatile
@@ -62,10 +67,26 @@ internal class ForwardServiceTickController(
     fun start() {
         wakeupHelper.registerReceiverIfNeeded { tickScheduler.request() }
         LinkManager.setOnMqttPingIdleListener {
-            wakeupHelper.onMqttPingIdle { LinkManager.hasPendingMqttPing() }
+            wakeupHelper.onMqttPingIdle(
+                hasPendingPing = { LinkManager.hasPendingMqttPing() },
+                hasPendingWakeup = { hasPendingWakeupWork() },
+            )
         }
         cancelEarlyTick()
         tickScheduler.start(tickIntervalMs)
+    }
+
+    /** 仅重排周期 ticker 间隔，不取消已登记的 MQTT/WS Doze 精确唤醒闹钟。 */
+    private fun restartPeriodicTicker() {
+        tickScheduler.start(tickIntervalMs)
+    }
+
+    private fun hasPendingWakeupWork(): Boolean {
+        if (pendingRefreshWakeups.get() > 0) return true
+        return synchronized(triggerTickGuard) {
+            val f = deferredTriggerTickFuture
+            f != null && !f.isDone
+        }
     }
 
     fun stop() {
@@ -124,14 +145,17 @@ internal class ForwardServiceTickController(
     }
 
     fun cancelEarlyTick() {
-        earlyTickFuture?.cancel(false)
-        earlyTickFuture = null
-        wakeupHelper.cancelAlarm()
+        synchronized(earlyTickLock) {
+            earlyTickFuture?.cancel(false)
+            earlyTickFuture = null
+            wakeupHelper.cancelAlarm()
+        }
     }
 
-    /** 按所有已连接 MQTT 链路的最短剩余保活时间刷新唤醒闹钟（用于异步建连完成后立即登记保活）。 */
+    /** 按所有已连接 MQTT/WS 链路的最短剩余保活时间刷新唤醒闹钟（用于异步建连完成后立即登记保活）。 */
     fun refreshLinkWakeup() {
         if (!ForwardService.isRunning) return
+        pendingRefreshWakeups.incrementAndGet()
         wakeupHelper.acquireWakeLock()
         try {
             appScheduler.execute {
@@ -142,32 +166,44 @@ internal class ForwardServiceTickController(
                         scheduleEarlyTick(nextDelayMs)
                     }
                 } finally {
+                    pendingRefreshWakeups.updateAndGet { (it - 1).coerceAtLeast(0) }
                     if (!wakeupHelper.tickInProgress) {
-                        wakeupHelper.scheduleWakeLockRelease(LinkManager.hasPendingMqttPing())
+                        wakeupHelper.scheduleWakeLockRelease(
+                            hasPendingPing = LinkManager.hasPendingMqttPing(),
+                            hasPendingWakeup = hasPendingWakeupWork(),
+                        )
                     }
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            if (!wakeupHelper.tickInProgress) {
+            pendingRefreshWakeups.updateAndGet { (it - 1).coerceAtLeast(0) }
+            if (!wakeupHelper.tickInProgress && !hasPendingWakeupWork()) {
                 wakeupHelper.releaseWakeLock()
             }
         }
     }
 
     private fun scheduleEarlyTick(delayMs: Long?) {
-        cancelEarlyTick()
-        if (!ForwardService.isRunning || delayMs == null) return
-        val boundedDelayMs = delayMs.coerceAtLeast(1L)
-        if (boundedDelayMs < tickIntervalMs) {
-            try {
-                earlyTickFuture = appScheduler.schedule({
-                    tickScheduler.request()
-                }, boundedDelayMs, TimeUnit.MILLISECONDS)
-            } catch (_: java.util.concurrent.RejectedExecutionException) {
+        synchronized(earlyTickLock) {
+            earlyTickFuture?.cancel(false)
+            earlyTickFuture = null
+            wakeupHelper.cancelAlarm()
+            if (!ForwardService.isRunning || delayMs == null) return
+            val boundedDelayMs = delayMs.coerceAtLeast(1L)
+            if (boundedDelayMs < tickIntervalMs) {
+                try {
+                    earlyTickFuture =
+                        appScheduler.schedule(
+                            { tickScheduler.request() },
+                            boundedDelayMs,
+                            TimeUnit.MILLISECONDS,
+                        )
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                }
             }
+            // ScheduledExecutorService 在设备休眠时不会唤醒 CPU，使用 AlarmManager 兜底准时唤醒心跳
+            wakeupHelper.scheduleAlarm(boundedDelayMs)
         }
-        // ScheduledExecutorService 在设备休眠时不会唤醒 CPU，使用 AlarmManager 兜底准时唤醒 MQTT 心跳
-        wakeupHelper.scheduleAlarm(boundedDelayMs)
     }
 
     private val vpnSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -183,10 +219,14 @@ internal class ForwardServiceTickController(
         }
         wakeupHelper.tickInProgress = true
         try {
-            val now = System.currentTimeMillis()
+            val now = MonotonicClock.elapsedRealtimeMs()
             lastTickTime = now
             tickCount++
             LogManager.logDebug("SERVICE", "Tick #$tickCount start")
+
+            // Doze 期顺带核查单调时钟到期状态（调试 API 自动关闭与 WifiLock 超时释放）
+            DebugApiManager.expireIfNeeded(now)
+            service.lockController.checkWifiLockTimeoutIfNeeded(now)
 
             val nextLinkTickDelayMs = LinkManager.onTick()
             val appCtx = service.applicationContext
@@ -301,12 +341,12 @@ internal class ForwardServiceTickController(
                 LinkManager.onFailureResetTick()
             }
 
-            if (now - lastNotificationPresenceCheckMs >= NOTIFICATION_PRESENCE_CHECK_INTERVAL_MS) {
+            if (lastNotificationPresenceCheckMs == 0L || now - lastNotificationPresenceCheckMs >= NOTIFICATION_PRESENCE_CHECK_INTERVAL_MS) {
                 service.invalidateNotificationStatsCache()
                 service.checkNotificationPresenceNow("periodic_10m")
             }
 
-            if (now - lastNotifyHistoryCleanupMs >= NOTIFY_HISTORY_CLEANUP_INTERVAL_MS) {
+            if (lastNotifyHistoryCleanupMs == 0L || now - lastNotifyHistoryCleanupMs >= NOTIFY_HISTORY_CLEANUP_INTERVAL_MS) {
                 lastNotifyHistoryCleanupMs = now
                 NotifyHistoryCleanup.onTick(service.applicationContext)
             }
@@ -318,15 +358,18 @@ internal class ForwardServiceTickController(
             scheduleEarlyTick(nextLinkTickDelayMs)
         } finally {
             wakeupHelper.tickInProgress = false
-            wakeupHelper.scheduleWakeLockRelease(LinkManager.hasPendingMqttPing())
+            wakeupHelper.scheduleWakeLockRelease(
+                hasPendingPing = LinkManager.hasPendingMqttPing(),
+                hasPendingWakeup = hasPendingWakeupWork(),
+            )
         }
     }
 
     fun doTriggerTick() {
         if (!ForwardService.isRunning) return
-        val now = System.currentTimeMillis()
+        val now = MonotonicClock.elapsedRealtimeMs()
         val elapsed = now - lastTickTime
-        if (elapsed < MIN_TICK_INTERVAL_MS) {
+        if (lastTickTime > 0L && elapsed in 0 until MIN_TICK_INTERVAL_MS) {
             val remainingMs = (MIN_TICK_INTERVAL_MS - elapsed).coerceAtLeast(100L)
             // 节流窗口内合并预约延迟 tick 而非直接丢弃，避免 WiFi onLost → 1s 后 4G onAvailable 被吞掉
             synchronized(triggerTickGuard) {
@@ -341,6 +384,8 @@ internal class ForwardServiceTickController(
                                 {
                                     synchronized(triggerTickGuard) { deferredTriggerTickFuture = null }
                                     if (ForwardService.isRunning) {
+                                        // 触发前刷新 8s WakeLock，防止节流等待 + onTick + PINGRESP 宽限累计超 8s 被强释
+                                        wakeupHelper.acquireWakeLock()
                                         tickScheduler.request()
                                     } else {
                                         wakeupHelper.releaseWakeLock()
@@ -350,7 +395,7 @@ internal class ForwardServiceTickController(
                                 TimeUnit.MILLISECONDS,
                             )
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
-                        if (!wakeupHelper.tickInProgress) {
+                        if (!wakeupHelper.tickInProgress && !hasPendingWakeupWork()) {
                             wakeupHelper.releaseWakeLock()
                         }
                     }
@@ -379,7 +424,7 @@ internal class ForwardServiceTickController(
                     false
                 }
             }
-        if (changed) start()
+        if (changed) restartPeriodicTicker()
         doTriggerTick()
     }
 
@@ -400,7 +445,7 @@ internal class ForwardServiceTickController(
                 }
             }
         if (newIntervalToStart != null) {
-            start()
+            restartPeriodicTicker()
             LogManager.logDebug("CONFIG", "Tick interval updated to ${newIntervalToStart}ms (charging=$isCharging)")
         }
     }

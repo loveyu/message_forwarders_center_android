@@ -8,6 +8,7 @@ import info.loveyu.mfca.link.tcp.TcpProtocolFactory
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.CertResolver
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,7 +82,8 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     @Volatile internal var lastConnectAttempt = 0L
 
     private var maxLength: Int = 1048576
-    private var readTimeoutMs: Long = 30_000L   // socket soTimeout
+    // 长连接默认不设读超时（0 = 无限等待），避免空闲 30s 无下行数据被 soTimeout 强拆
+    private var readTimeoutMs: Long = 0L
     private var writeTimeoutMs: Long = 10_000L  // coroutine timeout
     private val frameProtocol: TcpFrameProtocol
     private val splitDelimiterHex: String?
@@ -110,9 +112,9 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         host = uri.host ?: "127.0.0.1"
         port = if (uri.port > 0) uri.port else 6000
 
-        // Timeouts
-        readTimeoutMs = (params["readTimeout"]?.toLongOrNull() ?: 30) * 1000
-        writeTimeoutMs = (params["writeTimeout"]?.toLongOrNull() ?: 10) * 1000
+        // Timeouts（readTimeout 默认 0 不超时，防负值导致 Socket.setSoTimeout 抛 IllegalArgumentException）
+        readTimeoutMs = (params["readTimeout"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1000L
+        writeTimeoutMs = (params["writeTimeout"]?.toLongOrNull() ?: 10L).coerceAtLeast(0L) * 1000L
 
         // Protocol
         maxLength = params["maxLength"]?.toIntOrNull() ?: 1048576
@@ -149,12 +151,13 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                     LogManager.logWarn("TCP", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
                     return false
                 }
-                val now = System.currentTimeMillis()
+                val now = MonotonicClock.elapsedRealtimeMs()
                 val currentInterval = minOf(
                     retryIntervalMs * (1L shl minOf(consecutiveFailures, 10)),
                     maxReconnectDelay * 1000
                 )
-                if (now - lastConnectAttempt < currentInterval) {
+                val elapsedSinceLast = now - lastConnectAttempt
+                if (lastConnectAttempt > 0L && elapsedSinceLast in 0 until currentInterval) {
                     return false
                 }
                 lastConnectAttempt = now
@@ -217,7 +220,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 }
                 socket = activeSocket
                 connected.set(true)
-                shouldNotify = hadMaxFailure && consecutiveFailures > 0
+                shouldNotify = hadMaxFailure
                 consecutiveFailures = 0
                 hadMaxFailure = false
                 resolvedIp = (activeSocket.remoteSocketAddress as? java.net.InetSocketAddress)?.address?.hostAddress
@@ -250,7 +253,8 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             if (invokeMaxFailure) {
                 maxFailureCallback?.invoke()
             }
-            LogManager.logError("TCP", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e.message}")
+            val causeDetail = e.cause?.let { " (cause=${it::class.java.simpleName}: ${it.message})" } ?: ""
+            LogManager.logError("TCP", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e::class.java.simpleName}: ${e.message}$causeDetail")
             errorListener?.invoke(e)
             return false
         } finally {
@@ -370,12 +374,13 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 LogManager.logDebug("TCP", "Server closed connection for $id")
             } catch (e: SocketException) {
                 if (connected.get()) {
-                    LogManager.logError("TCP", "Read error for $id: ${e.message}")
+                    LogManager.logError("TCP", "Read error for $id: ${e::class.java.simpleName}: ${e.message}")
                     errorListener?.invoke(e)
                 }
             } catch (e: Exception) {
                 if (connected.get()) {
-                    LogManager.logError("TCP", "Read error for $id: ${e.message}")
+                    val causeDetail = e.cause?.let { " (cause=${it::class.java.simpleName}: ${it.message})" } ?: ""
+                    LogManager.logError("TCP", "Read error for $id: ${e::class.java.simpleName}: ${e.message}$causeDetail")
                     errorListener?.invoke(e)
                 }
             } finally {

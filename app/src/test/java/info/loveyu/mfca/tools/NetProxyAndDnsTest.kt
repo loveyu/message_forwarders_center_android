@@ -1,6 +1,7 @@
 package info.loveyu.mfca.tools
 
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.net.DatagramPacket
@@ -51,18 +52,22 @@ class NetProxyAndDnsTest {
                 Thread {
                     runCatching {
                         server.accept().use { client ->
-                            val inp = client.getInputStream()
+                            val inp = DataInputStream(client.getInputStream())
                             val out = client.getOutputStream()
-                            // 读取客户端问候 [0x05, 0x01, 0x00]
+                            // 完整读取客户端问候 [0x05, 0x01, 0x00]
                             val greeting = ByteArray(3)
-                            inp.read(greeting)
+                            inp.readFully(greeting)
                             out.write(byteArrayOf(0x05, 0x00))
                             out.flush()
-                            // 读取目标连接请求后，返回 atyp=0x03 但截断域名长度字节
-                            val reqBuf = ByteArray(64)
-                            inp.read(reqBuf)
+                            // 完整读取目标连接请求（5B 头 + 11B 域名 + 2B 端口），避免关闭时残留未读字节触发 TCP RST
+                            val reqHeader = ByteArray(5)
+                            inp.readFully(reqHeader)
+                            val domainLen = reqHeader[4].toInt() and 0xFF
+                            val reqTail = ByteArray(domainLen + 2)
+                            inp.readFully(reqTail)
                             out.write(byteArrayOf(0x05, 0x00, 0x00, 0x03))
                             out.flush()
+                            client.shutdownOutput()
                         }
                     }
                 }.apply {

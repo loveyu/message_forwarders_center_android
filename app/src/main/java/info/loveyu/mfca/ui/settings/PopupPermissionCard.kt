@@ -123,6 +123,17 @@ fun PopupPermissionCard() {
                     }
                 }
             }
+            if (!canNotify) {
+                OutlinedButton(
+                    onClick = {
+                        info.loveyu.mfca.ui.notification.NotificationSettingsNavigator
+                            .openAppNotificationSettings(context)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("开启通知兜底权限")
+                }
+            }
         }
     }
 }

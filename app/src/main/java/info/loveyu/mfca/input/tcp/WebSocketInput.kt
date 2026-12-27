@@ -72,7 +72,7 @@ class WebSocketInput(
 
         if (!running || lifecycleGen != myGen) return
         if (!link.isConnected()) {
-            link.connect()
+            LinkManager.requestConnectAsync(link)
         }
 
         LogManager.logDebug("WS", "WebSocket input started: $inputName")

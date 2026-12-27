@@ -73,7 +73,11 @@ class MainActivity : ComponentActivity() {
         if (ForwardService.isServiceAlive()) LinkManager.refreshNetworkState()
     }
 
+    private var backgroundLocationPrompted = false
+    private var deferNextResumePrompts = false
+
     private fun requestBackgroundLocationIfNeeded() {
+        if (backgroundLocationPrompted) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED
@@ -83,6 +87,7 @@ class MainActivity : ComponentActivity() {
                 )
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                backgroundLocationPrompted = true
                 backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             }
         }
@@ -106,16 +111,19 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
-                runCatching {
-                    startActivity(
-                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                            data = android.net.Uri.parse("package:$packageName")
-                        },
-                    )
-                }.onFailure {
+                val launched =
                     runCatching {
-                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                    }
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                data = android.net.Uri.parse("package:$packageName")
+                            },
+                        )
+                    }.isSuccess ||
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }.isSuccess
+                if (launched) {
+                    deferNextResumePrompts = true
                 }
             }
         }
@@ -136,8 +144,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ensureServiceRunning()
-        promptBatteryOptimization()
-        requestMissingConfigPermissions()
+        if (deferNextResumePrompts) {
+            deferNextResumePrompts = false
+            return
+        }
+        if (!promptBatteryOptimization()) {
+            requestMissingConfigPermissions()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -57,10 +57,9 @@ internal class TickDrivenMqttAsyncClient(
         tickPingSender.schedule(keepAliveMs)
     }
 
-    fun triggerImmediateProbe(): Boolean {
-        tickPingSender.forceCheckSoon()
-        return onTick(timer.currentTimeMillis())
-    }
+    /** 立即发送一次探活 PINGREQ（绕过 checkForActivity 的 keepAlive 间隔阈值，适用于 ACK 超时与切网探活）。 */
+    fun triggerImmediateProbe(nowMs: Long = timer.currentTimeMillis()): Boolean =
+        tickPingSender.sendImmediatePing(nowMs)
 
     /**
      * 当同次唤醒已有其他链路发出心跳且本链路距离下次心跳不足半个 keepAlive 时，
@@ -88,6 +87,7 @@ internal class TickDrivenMqttPingSender(
     private val keepAliveProvider: (ClientComms?) -> Long = { c -> c?.keepAlive ?: 0L },
     private val onPingIdle: (() -> Unit)? = null,
 ) : MqttPingSender {
+    private val pingLock = Any()
     private var comms: ClientComms? = null
 
     @Volatile private var started = false
@@ -101,26 +101,40 @@ internal class TickDrivenMqttPingSender(
     }
 
     override fun start() {
-        started = true
-        schedule(comms?.keepAlive ?: 0L)
+        synchronized(pingLock) {
+            started = true
+            scheduleLocked(keepAliveProvider(comms))
+        }
     }
 
     override fun stop() {
-        started = false
-        nextCheckAtMs = null
-        if (pendingPingCount.getAndSet(0) > 0) {
+        val shouldNotifyIdle =
+            synchronized(pingLock) {
+                started = false
+                nextCheckAtMs = null
+                pendingPingCount.getAndSet(0) > 0
+            }
+        if (shouldNotifyIdle) {
             onPingIdle?.invoke()
         }
     }
 
     override fun schedule(delayInMilliseconds: Long) {
+        synchronized(pingLock) {
+            scheduleLocked(delayInMilliseconds)
+        }
+    }
+
+    private fun scheduleLocked(delayInMilliseconds: Long) {
         if (!started) return
         nextCheckAtMs = clockMs() + delayInMilliseconds.coerceAtLeast(1L)
     }
 
     fun forceCheckSoon() {
-        if (!started) return
-        nextCheckAtMs = clockMs()
+        synchronized(pingLock) {
+            if (!started) return
+            nextCheckAtMs = clockMs()
+        }
     }
 
     fun hasPendingPing(): Boolean = pendingPingCount.get() > 0
@@ -149,54 +163,74 @@ internal class TickDrivenMqttPingSender(
     }
 
     /**
-     * 执行一次保活检查。
+     * 执行一次保活检查（串行互斥，防止并发覆盖 Paho `CommsTokenStore["Ping"]` 导致计数泄漏）。
      *
      * 返回 true 表示本次已发出在途 PINGREQ，调用方可据此保持唤醒锁直到收到 PINGRESP 或达到超时宽限。
      */
     fun onTick(nowMs: Long = clockMs()): Boolean {
-        val dueAt = nextCheckAtMs ?: return false
-        if (!started || nowMs < dueAt) return false
-
-        val tracked = AtomicBoolean(true)
-        pendingPingCount.incrementAndGet()
-        val listener = createPingCompletionListener(tracked)
-
-        val token =
-            try {
-                checkActivityAction(comms, listener)
-            } catch (t: Throwable) {
-                if (nextCheckAtMs == dueAt) {
-                    nextCheckAtMs = null
-                }
-                rollbackPendingPing(tracked)
-                throw t
+        synchronized(pingLock) {
+            val dueAt = nextCheckAtMs ?: return false
+            if (!started || nowMs < dueAt) return false
+            // 若已有在途 ping，仅当超过一个 keepAlive 周期后才交由 checkForActivity 判超时，避免覆盖在途 token
+            if (pendingPingCount.get() > 0) {
+                val keepAliveMs = keepAliveProvider(comms).coerceAtLeast(1_000L)
+                if (nowMs - dueAt < keepAliveMs) return false
             }
 
-        // 若 Paho 未重新调用 schedule()（例如 quiescing 返回 null），清空过期 dueAt 防止 0ms 空转
-        if (nextCheckAtMs == dueAt) {
-            nextCheckAtMs = null
-        }
+            val tracked = AtomicBoolean(true)
+            pendingPingCount.incrementAndGet()
+            val listener = createPingCompletionListener(tracked)
 
-        if (token == null) {
-            rollbackPendingPing(tracked)
-            return false
+            val token =
+                try {
+                    checkActivityAction(comms, listener)
+                } catch (t: Throwable) {
+                    if (nextCheckAtMs == dueAt) {
+                        nextCheckAtMs = null
+                    }
+                    rollbackPendingPing(tracked)
+                    throw t
+                }
+
+            // 若 Paho 未重新调用 schedule()（例如 quiescing 返回 null），清空过期 dueAt 防止 0ms 空转
+            if (nextCheckAtMs == dueAt) {
+                nextCheckAtMs = null
+            }
+
+            if (token == null) {
+                rollbackPendingPing(tracked)
+                return false
+            }
+            return true
         }
-        return true
     }
+
+    /** 立即主动发出一次探活 PINGREQ（跳过 keepAlive 间隔检查，已有在途 ping 时直接跳过防覆盖）。 */
+    fun sendImmediatePing(nowMs: Long = clockMs()): Boolean =
+        synchronized(pingLock) {
+            if (!started || pendingPingCount.get() > 0) return false
+            val keepAliveMs = keepAliveProvider(comms)
+            if (keepAliveMs <= 0L) return false
+            sendEarlyPingLocked(nowMs, keepAliveMs)
+        }
 
     /**
      * 当同次唤醒已有其他链路触发心跳且本链路剩余时间处于半个 keepAlive 对齐窗口内时，
      * 主动提前发一次 PINGREQ 并将下次检查对齐到 `nowMs + keepAliveMs`，收敛多链路唤醒相位。
      */
-    fun sendCoalescedPingIfWithinWindow(nowMs: Long = clockMs()): Boolean {
-        if (!started || pendingPingCount.get() > 0) return false
-        val dueAt = nextCheckAtMs ?: return false
-        val remainingMs = dueAt - nowMs
-        val keepAliveMs = keepAliveProvider(comms)
-        if (keepAliveMs <= 0L) return false
-        val windowMs = keepAliveMs / 2L
-        if (remainingMs <= 0L || remainingMs > windowMs) return false
+    fun sendCoalescedPingIfWithinWindow(nowMs: Long = clockMs()): Boolean =
+        synchronized(pingLock) {
+            if (!started || pendingPingCount.get() > 0) return false
+            val dueAt = nextCheckAtMs ?: return false
+            val remainingMs = dueAt - nowMs
+            val keepAliveMs = keepAliveProvider(comms)
+            if (keepAliveMs <= 0L) return false
+            val windowMs = keepAliveMs / 2L
+            if (remainingMs <= 0L || remainingMs > windowMs) return false
+            sendEarlyPingLocked(nowMs, keepAliveMs)
+        }
 
+    private fun sendEarlyPingLocked(nowMs: Long, keepAliveMs: Long): Boolean {
         val tracked = AtomicBoolean(true)
         pendingPingCount.incrementAndGet()
         val listener = createPingCompletionListener(tracked)

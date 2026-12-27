@@ -313,19 +313,29 @@ internal object NetProxyResolver {
             if (ver < 0 || method < 0) throw EOFException("SOCKS5 握手响应提前结束")
             if (ver != 0x05 || method == 0xFF) throw IOException("SOCKS5 握手失败")
             if (method == 0x02) {
-                out.write(byteArrayOf(0x01, u.size.toByte()))
-                out.write(u)
-                out.write(byteArrayOf(p.size.toByte()))
-                out.write(p)
+                val authFrame = ByteArray(3 + u.size + p.size)
+                authFrame[0] = 0x01
+                authFrame[1] = u.size.toByte()
+                u.copyInto(authFrame, 2)
+                authFrame[2 + u.size] = p.size.toByte()
+                p.copyInto(authFrame, 3 + u.size)
+                out.write(authFrame)
                 out.flush()
                 val authVer = inp.read()
                 val authStatus = inp.read()
                 if (authVer < 0 || authStatus < 0) throw EOFException("SOCKS5 认证响应提前结束")
                 if (authVer != 0x01 || authStatus != 0x00) throw IOException("SOCKS5 认证失败")
             }
-            out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()))
-            out.write(hostBytes)
-            out.write(byteArrayOf(((port shr 8) and 0xFF).toByte(), (port and 0xFF).toByte()))
+            val connectFrame = ByteArray(7 + hostBytes.size)
+            connectFrame[0] = 0x05
+            connectFrame[1] = 0x01
+            connectFrame[2] = 0x00
+            connectFrame[3] = 0x03
+            connectFrame[4] = hostBytes.size.toByte()
+            hostBytes.copyInto(connectFrame, 5)
+            connectFrame[5 + hostBytes.size] = ((port shr 8) and 0xFF).toByte()
+            connectFrame[6 + hostBytes.size] = (port and 0xFF).toByte()
+            out.write(connectFrame)
             out.flush()
             val rVer = inp.read()
             val rRep = inp.read()

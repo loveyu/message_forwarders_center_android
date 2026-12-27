@@ -59,7 +59,7 @@ class TcpInput(
 
         if (!running || lifecycleGen != myGen) return
         if (!link.isConnected()) {
-            link.connect()
+            LinkManager.requestConnectAsync(link)
         }
 
         LogManager.logDebug("TCP", "TCP input started: $inputName")

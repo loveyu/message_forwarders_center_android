@@ -271,6 +271,8 @@ internal class ForwardServiceConfigManager(
             service.wifiLockTimeoutMs = config.scheduler.wifiLockTimeout.millis
 
             ForwardService.isRunning = true
+            // 补登记在 isRunning=false 窗口内已完成建连的 MQTT/WS 链路 Doze 保活闹钟
+            tickController.refreshLinkWakeup()
             service.resetTickCount()
             ForwardService.refreshStats()
             service.saveStatus()

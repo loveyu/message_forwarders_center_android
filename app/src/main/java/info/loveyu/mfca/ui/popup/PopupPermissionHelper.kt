@@ -14,9 +14,9 @@ internal object PopupPermissionHelper {
     /** 检查是否已授予悬浮窗权限（原生 Android 及部分 ROM 的后台启动豁免条件）。 */
     fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
 
-    /** 检查是否属于常见带独立「后台弹出界面」开关的国产 ROM。 */
+    /** 检查是否属于常见带独立「后台弹出界面」开关的国产 ROM（同时比对 manufacturer 与 brand）。 */
     fun hasCustomBackgroundPopupSetting(): Boolean {
-        val m = Build.MANUFACTURER.lowercase()
+        val m = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
         return m.contains("xiaomi") ||
             m.contains("redmi") ||
             m.contains("poco") ||
@@ -41,7 +41,7 @@ internal object PopupPermissionHelper {
 
     /** 尽量跳转国产 ROM 的「后台弹出界面 / 应用权限」页面，失败则回退到应用详情页。 */
     fun openBackgroundPopupSettings(context: Context) {
-        val m = Build.MANUFACTURER.lowercase()
+        val m = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
         val candidates = mutableListOf<Intent>()
 
         if (m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")) {

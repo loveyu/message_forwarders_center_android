@@ -99,16 +99,21 @@ class ClipboardCaptureActivity : ComponentActivity() {
         intent?.action == ACTION_SEND_IMAGE || intent?.getStringExtra(EXTRA_MODE) == MODE_LATEST_IMAGE
 
     private fun ensureMediaPermissionAndDispatch() {
-        val perm =
+        val fullPerm =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 Manifest.permission.READ_MEDIA_IMAGES
             } else {
                 Manifest.permission.READ_EXTERNAL_STORAGE
             }
-        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+        val hasFullAccess = ContextCompat.checkSelfPermission(this, fullPerm) == PackageManager.PERMISSION_GRANTED
+        val hasPartialAccess =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED
+        if (hasFullAccess || hasPartialAccess) {
             dispatchLatestImage()
         } else {
-            mediaPermissionLauncher.launch(perm)
+            mediaPermissionLauncher.launch(fullPerm)
         }
     }
 

@@ -58,13 +58,16 @@ fun MainActivity.ensureServiceRunning() {
     }
 }
 
-fun MainActivity.promptBatteryOptimization() {
+fun MainActivity.promptBatteryOptimization(): Boolean {
     val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-    if (pm.isIgnoringBatteryOptimizations(packageName)) return
+    if (pm.isIgnoringBatteryOptimizations(packageName)) return false
     val prefs = Preferences(this)
-    if (prefs.batteryOptPrompted) return
-    prefs.batteryOptPrompted = true
-    info.loveyu.mfca.ui.settings.requestIgnoreBatteryOptimization(this, showToastOnFailure = false)
+    if (prefs.batteryOptPrompted) return false
+    val launched = info.loveyu.mfca.ui.settings.requestIgnoreBatteryOptimization(this, showToastOnFailure = false)
+    if (launched) {
+        prefs.batteryOptPrompted = true
+    }
+    return launched
 }
 
 @Composable
