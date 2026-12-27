@@ -12,7 +12,6 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.config.models.AppConfig
-import info.loveyu.mfca.input.notification.NotificationCaptureService
 
 /**
  * 按当前配置动态计算所需运行时权限与引导说明，避免后台 Service 缺权却无法弹窗的问题。
@@ -62,17 +61,26 @@ internal object ConfigPermissionHelper {
     }
 
     fun missingRuntimePermissions(context: Context, config: AppConfig?): List<String> =
-        requiredRuntimePermissions(config).filter { perm ->
-            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
-        }
+        filterMissingPermissions(
+            required = requiredRuntimePermissions(config),
+            isGranted = { perm ->
+                ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+            },
+            sdkInt = Build.VERSION.SDK_INT,
+        )
 
-    fun needsNotificationAccess(context: Context, config: AppConfig?): Boolean =
-        config != null &&
-            (config.inputs.notification.isNotEmpty() ||
-                config.inputs.appMonitor.any { mon ->
-                    mon.enabled && mon.targets.any { it.enabled && it.checkNotification && it.packageName.isNotBlank() }
-                }) &&
-            !NotificationCaptureService.isNotificationAccessEnabled(context)
+    /** 过滤缺失权限；Android 14+ 下选择性照片授权 `READ_MEDIA_VISUAL_USER_SELECTED` 视为已满足相册读取需求。 */
+    internal fun filterMissingPermissions(
+        required: List<String>,
+        isGranted: (String) -> Boolean,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): List<String> =
+        required.filterNot { perm ->
+            isGranted(perm) ||
+                (perm == Manifest.permission.READ_MEDIA_IMAGES &&
+                    sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    isGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+        }
 
     fun permissionDisplayName(permission: String): String =
         when (permission) {

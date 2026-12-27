@@ -151,15 +151,6 @@ object NetworkChecker {
     ): Pair<android.net.Network?, NetworkCapabilities?> {
         val active = cm.activeNetwork
         val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
-        if (
-            activeCaps != null &&
-                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-        ) {
-            return active to activeCaps
-        }
         if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
             return active to activeCaps
         }
@@ -279,7 +270,7 @@ object NetworkChecker {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val ni = interfaces.nextElement()
-                if (!ni.isUp || ni.isLoopback) continue
+                if (!ni.isUp || ni.isLoopback || isVirtualTunnelInterface(ni.name)) continue
                 val inetAddresses = ni.inetAddresses
                 while (inetAddresses.hasMoreElements()) {
                     val address = inetAddresses.nextElement()

@@ -82,7 +82,7 @@ internal class ForwardServiceTickController(
     }
 
     private fun hasPendingWakeupWork(): Boolean {
-        if (pendingRefreshWakeups.get() > 0) return true
+        if (wakeupHelper.wakeupPending || pendingRefreshWakeups.get() > 0) return true
         return synchronized(triggerTickGuard) {
             val f = deferredTriggerTickFuture
             f != null && !f.isDone
@@ -95,6 +95,7 @@ internal class ForwardServiceTickController(
         cancelEarlyTick()
         cancelDeferredTriggerTick()
         cancelM2mDebounceRecheck()
+        wakeupHelper.wakeupPending = false
         wakeupHelper.unregisterReceiver()
         wakeupHelper.releaseWakeLock()
     }
@@ -214,10 +215,12 @@ internal class ForwardServiceTickController(
         cancelEarlyTick()
         cancelDeferredTriggerTick()
         if (!ForwardService.isRunning) {
+            wakeupHelper.wakeupPending = false
             wakeupHelper.releaseWakeLock()
             return
         }
         wakeupHelper.tickInProgress = true
+        wakeupHelper.wakeupPending = false
         try {
             val now = MonotonicClock.elapsedRealtimeMs()
             lastTickTime = now
@@ -384,10 +387,12 @@ internal class ForwardServiceTickController(
                                 {
                                     synchronized(triggerTickGuard) { deferredTriggerTickFuture = null }
                                     if (ForwardService.isRunning) {
-                                        // 触发前刷新 8s WakeLock，防止节流等待 + onTick + PINGRESP 宽限累计超 8s 被强释
+                                        // 先标 wakeupPending 并刷新 8s WakeLock，堵住投递到 onTick() 启动间的提前释放间隙
+                                        wakeupHelper.wakeupPending = true
                                         wakeupHelper.acquireWakeLock()
                                         tickScheduler.request()
                                     } else {
+                                        wakeupHelper.wakeupPending = false
                                         wakeupHelper.releaseWakeLock()
                                     }
                                 },
@@ -405,6 +410,7 @@ internal class ForwardServiceTickController(
         }
         cancelDeferredTriggerTick()
         LogManager.logDebug("SERVICE", "TriggerTick: event-driven early tick (last was ${elapsed}ms ago)")
+        wakeupHelper.wakeupPending = true
         wakeupHelper.acquireWakeLock()
         tickScheduler.request()
     }

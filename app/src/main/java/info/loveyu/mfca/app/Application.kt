@@ -52,7 +52,7 @@ class Application : Application() {
                 if (ForwardService.isServiceAlive()) {
                     LinkManager.refreshNetworkState()
                 }
-                if (!DebugApiManager.expireIfNeeded() && DebugApiManager.state.value.isRunning) {
+                if (!DebugApiManager.expireIfNeeded(stopDelayMs = 0L) && DebugApiManager.state.value.isRunning) {
                     DebugApiManager.refreshNetworkAddresses()
                 }
                 // 任意 Activity 回到前台时触发 tick，确保状态最新

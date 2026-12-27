@@ -27,13 +27,19 @@ internal class ElapsedRealtimeHighResolutionTimer(
     fun currentTimeMillis(): Long = clockNanos() / 1_000_000L
 }
 
+private val JVM_FALLBACK_BASE_NANOS: Long = System.nanoTime()
+private const val JVM_FALLBACK_OFFSET_NANOS: Long = 1_000_000_000L
+
 private fun defaultElapsedRealtimeNanos(): Long {
-    return try {
-        SystemClock.elapsedRealtimeNanos()
-    } catch (_: Throwable) {
-        // 纯 JVM 单元测试环境中 Android SystemClock 不可用时回退
-        System.nanoTime()
-    }
+    val androidNanos =
+        try {
+            SystemClock.elapsedRealtimeNanos()
+        } catch (_: Throwable) {
+            0L
+        }
+    if (androidNanos > 0L) return androidNanos
+    // 纯 JVM 单元测试（含 isReturnDefaultValues=true 返回 0L）时回退正单调纳秒时钟
+    return (System.nanoTime() - JVM_FALLBACK_BASE_NANOS).coerceAtLeast(0L) + JVM_FALLBACK_OFFSET_NANOS
 }
 
 /** Tick-driven MQTT async client that delegates keep-alive to a tick-driven ping sender */
@@ -94,6 +100,8 @@ internal class TickDrivenMqttPingSender(
 
     @Volatile private var nextCheckAtMs: Long? = null
 
+    @Volatile private var lastPingSentAtMs: Long = 0L
+
     private val pendingPingCount = AtomicInteger(0)
 
     override fun init(comms: ClientComms) {
@@ -112,6 +120,7 @@ internal class TickDrivenMqttPingSender(
             synchronized(pingLock) {
                 started = false
                 nextCheckAtMs = null
+                lastPingSentAtMs = 0L
                 pendingPingCount.getAndSet(0) > 0
             }
         if (shouldNotifyIdle) {
@@ -171,10 +180,15 @@ internal class TickDrivenMqttPingSender(
         synchronized(pingLock) {
             val dueAt = nextCheckAtMs ?: return false
             if (!started || nowMs < dueAt) return false
-            // 若已有在途 ping，仅当超过一个 keepAlive 周期后才交由 checkForActivity 判超时，避免覆盖在途 token
-            if (pendingPingCount.get() > 0) {
+            // 若已有在途 ping：在满一个 keepAlive 超时期前仅对齐下次检查时间不重复发包，防覆盖 CommsTokenStore["Ping"] 与 1ms 空转；
+            // 一旦满一个 keepAlive 仍无 PINGRESP，正常放行至 checkForActivity() 触发超时断连。
+            if (pendingPingCount.get() > 0 && lastPingSentAtMs > 0L) {
                 val keepAliveMs = keepAliveProvider(comms).coerceAtLeast(1_000L)
-                if (nowMs - dueAt < keepAliveMs) return false
+                val timeoutAt = lastPingSentAtMs + keepAliveMs
+                if (nowMs < timeoutAt) {
+                    nextCheckAtMs = timeoutAt
+                    return false
+                }
             }
 
             val tracked = AtomicBoolean(true)
@@ -201,6 +215,7 @@ internal class TickDrivenMqttPingSender(
                 rollbackPendingPing(tracked)
                 return false
             }
+            lastPingSentAtMs = nowMs
             return true
         }
     }
@@ -245,12 +260,20 @@ internal class TickDrivenMqttPingSender(
             rollbackPendingPing(tracked)
             return false
         }
+        lastPingSentAtMs = nowMs
         nextCheckAtMs = nowMs + keepAliveMs.coerceAtLeast(1L)
         return true
     }
 
     fun getDelayUntilNextCheck(nowMs: Long = clockMs()): Long? {
         val dueAt = nextCheckAtMs ?: return null
-        return (dueAt - nowMs).coerceAtLeast(0L)
+        val effectiveDueAt =
+            if (pendingPingCount.get() > 0 && lastPingSentAtMs > 0L) {
+                val keepAliveMs = keepAliveProvider(comms).coerceAtLeast(1_000L)
+                maxOf(dueAt, lastPingSentAtMs + keepAliveMs)
+            } else {
+                dueAt
+            }
+        return (effectiveDueAt - nowMs).coerceAtLeast(0L)
     }
 }

@@ -20,10 +20,14 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 
-/** WebSocket 连接实现（由 LinkManager 驱动重连，支持 Gotify `/stream` 协议与 Doze 唤醒保活）。 */
+/**
+ * WebSocket 连接实现（由 LinkManager 驱动重连，支持 Gotify `/stream` 协议）。
+ *
+ * 注：OkHttp `RealWebSocket` 内置 `pingInterval` 基于 `System.nanoTime()` 且不暴露手动 `sendPing()` API，
+ * 因此不向 AlarmManager 登记 30s 周期精确闹钟，避免 Doze 期间无效空唤醒耗电。
+ */
 class WebSocketLink(override val config: LinkConfig) : Link {
 
-    private var isGotifyProtocol = false
     private var context: Context? = null
 
     override val id: String = config.id
@@ -40,11 +44,12 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     private val connectionLock = Any()
     private val connectEpoch = AtomicLong(0L)
 
-    private var params: Map<String, String> = emptyMap()
-    private var autoReconnect = true
-    private var retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS
-    private var maxReconnectDelay = 60L
-    private var pingIntervalSeconds = 30L
+    private val cleanUrl: String
+    private val params: Map<String, String>
+    private val isGotifyProtocol: Boolean
+    private val autoReconnect: Boolean
+    private val retryIntervalMs: Long
+    private val maxReconnectDelay: Long
 
     // Reconnection state (MQTT-consistent model)
     @Volatile private var consecutiveFailures = 0
@@ -72,18 +77,17 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         if (type != LinkType.websocket) {
             throw IllegalArgumentException("WebSocketLink requires ws:// or wss:// DSN")
         }
-        config.dsn?.let { urlStr ->
-            val (_, parsedParams) = parseWebSocketUrlParams(urlStr)
-            params = parsedParams
-            isGotifyProtocol = parsedParams["protocol"] == "gotify"
-            autoReconnect = parsedParams["automaticReconnect"]?.toBoolean()
-                ?: (config.reconnect?.enabled ?: true)
-            retryIntervalMs = parsedParams["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
-                ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
-            maxReconnectDelay = parsedParams["reconnectMaxInterval"]?.toLongOrNull()
-                ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
-            pingIntervalSeconds = (parsedParams["pingInterval"]?.toLongOrNull() ?: 30L).coerceAtLeast(0L)
-        }
+        val (parsedCleanUrl, parsedParams) =
+            config.dsn?.let { parseWebSocketUrlParams(it) } ?: ("" to emptyMap())
+        cleanUrl = parsedCleanUrl
+        params = parsedParams
+        isGotifyProtocol = parsedParams["protocol"] == "gotify"
+        autoReconnect = parsedParams["automaticReconnect"]?.toBoolean()
+            ?: (config.reconnect?.enabled ?: true)
+        retryIntervalMs = parsedParams["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
+            ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
+        maxReconnectDelay = parsedParams["reconnectMaxInterval"]?.toLongOrNull()
+            ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
     }
 
     fun setContext(ctx: Context) {
@@ -95,7 +99,6 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         if (connecting) return false
 
         val myEpoch: Long
-        val urlStr: String
         val prevWebSocket: WebSocket?
         synchronized(connectionLock) {
             if (connected || connecting) return connected
@@ -116,7 +119,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
             if (lastConnectAttempt > 0L && elapsedSinceLast in 0 until currentInterval) {
                 return false
             }
-            urlStr = config.dsn ?: return false
+            if (cleanUrl.isBlank()) return false
             lastConnectAttempt = now
             prevWebSocket = webSocket
             webSocket = null
@@ -128,24 +131,10 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         runCatching { prevWebSocket?.close(1000, null) }
 
         try {
-            val (cleanUrl, parsedParams) = parseWebSocketUrlParams(urlStr)
-            params = parsedParams
-            isGotifyProtocol = params["protocol"] == "gotify"
-            autoReconnect = params["automaticReconnect"]?.toBoolean()
-                ?: (config.reconnect?.enabled ?: true)
-            retryIntervalMs = params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
-                ?: (config.reconnect?.interval?.millis ?: DEFAULT_RETRY_INTERVAL_MS)
-            maxReconnectDelay = params["reconnectMaxInterval"]?.toLongOrNull()
-                ?: (config.reconnect?.maxInterval?.millis?.let { it / 1000 } ?: 60L)
-            pingIntervalSeconds = (params["pingInterval"]?.toLongOrNull() ?: 30L).coerceAtLeast(0L)
-
             LogManager.logDebug("WS", "Connecting to ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(cleanUrl)} for $id (gotify=$isGotifyProtocol)")
 
             val client = buildOkHttpClient()
             if (connectEpoch.get() != myEpoch) {
-                synchronized(connectionLock) {
-                    if (connectEpoch.get() == myEpoch) connecting = false
-                }
                 return false
             }
 
@@ -177,14 +166,14 @@ class WebSocketLink(override val config: LinkConfig) : Link {
 
             val request = requestBuilder.build()
             val ws = client.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(wsInstance: WebSocket, response: Response) {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
                     val shouldNotifyRecovered: Boolean
                     synchronized(connectionLock) {
                         if (connectEpoch.get() != myEpoch) {
-                            runCatching { wsInstance.close(1000, null) }
+                            runCatching { webSocket.close(1000, null) }
                             return
                         }
-                        webSocket = wsInstance
+                        this@WebSocketLink.webSocket = webSocket
                         connected = true
                         connecting = false
                         shouldNotifyRecovered = hadMaxFailure
@@ -195,47 +184,48 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                     if (shouldNotifyRecovered) {
                         recoveredCallback?.invoke()
                     }
-                    LinkManager.notifyLinkStateChanged(id, connected = true)
-                    ForwardService.refreshLinkWakeup()
+                    if (connectEpoch.get() == myEpoch) {
+                        LinkManager.notifyLinkStateChanged(id, connected = true)
+                    }
                     LogManager.logInfo("WS", "Connected: $id")
                 }
 
-                override fun onMessage(wsInstance: WebSocket, text: String) {
+                override fun onMessage(webSocket: WebSocket, text: String) {
                     if (connectEpoch.get() != myEpoch) return
                     dispatchMessage(text.toByteArray())
                     LogManager.logDebug("WS", "Message received for $id: ${text.take(100)}")
                 }
 
-                override fun onMessage(wsInstance: WebSocket, bytes: ByteString) {
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (connectEpoch.get() != myEpoch) return
                     dispatchMessage(bytes.toByteArray())
                     LogManager.logDebug("WS", "Message received for $id: ${bytes.size} bytes")
                 }
 
-                override fun onClosing(wsInstance: WebSocket, code: Int, reason: String) {
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     LogManager.logDebug("WS", "Closing for $id: $code $reason")
-                    wsInstance.close(1000, null)
+                    webSocket.close(1000, null)
                 }
 
-                override fun onClosed(wsInstance: WebSocket, code: Int, reason: String) {
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     synchronized(connectionLock) {
                         if (connectEpoch.get() != myEpoch) return
                         connected = false
                         connecting = false
-                        if (webSocket === wsInstance) webSocket = null
+                        if (this@WebSocketLink.webSocket === webSocket) this@WebSocketLink.webSocket = null
                     }
                     LinkManager.notifyLinkStateChanged(id, connected = false)
                     ForwardService.triggerTick()
                     LogManager.logDebug("WS", "Closed for $id: $code $reason")
                 }
 
-                override fun onFailure(wsInstance: WebSocket, t: Throwable, response: Response?) {
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     val shouldNotify: Boolean
                     synchronized(connectionLock) {
                         if (connectEpoch.get() != myEpoch) return
                         connected = false
                         connecting = false
-                        if (webSocket === wsInstance) webSocket = null
+                        if (this@WebSocketLink.webSocket === webSocket) this@WebSocketLink.webSocket = null
                         consecutiveFailures++
                         shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
                         if (shouldNotify) hadMaxFailure = true
@@ -280,10 +270,6 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         }
     }
 
-    /** 返回已连接 WebSocket 链路在 Doze 期需要纳入 AlarmManager 唤醒的心跳周期（毫秒）。 */
-    internal fun getKeepAliveWakeupDelayMs(): Long? =
-        if (connected && pingIntervalSeconds > 0L) pingIntervalSeconds * 1000L else null
-
     private fun buildOkHttpClient(): OkHttpClient =
         buildWebSocketOkHttpClient(
             id = id,
@@ -295,10 +281,10 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         )
 
     override fun disconnect() {
-        connectEpoch.incrementAndGet()
         val toClose: WebSocket?
         val wasConnected: Boolean
         synchronized(connectionLock) {
+            connectEpoch.incrementAndGet()
             wasConnected = connected
             connecting = false
             consecutiveFailures = 0

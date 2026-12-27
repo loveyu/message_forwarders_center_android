@@ -42,12 +42,16 @@ internal class TickWakeupHelper(
     @Volatile
     var tickInProgress: Boolean = false
 
+    @Volatile
+    var wakeupPending: Boolean = false
+
     fun registerReceiverIfNeeded(onWakeup: () -> Unit) {
         if (wakeupReceiver != null) return
         val receiver =
             object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     if (intent?.action != wakeupAction || !ForwardService.isRunning) return
+                    wakeupPending = true
                     acquireWakeLock()
                     onWakeup()
                 }
@@ -137,7 +141,7 @@ internal class TickWakeupHelper(
     fun scheduleWakeLockRelease(hasPendingPing: Boolean, hasPendingWakeup: Boolean = false) {
         synchronized(wakeLockGuard) {
             if (wakeupWakeLock?.isHeld != true) return
-            if (hasPendingWakeup) return
+            if (wakeupPending || hasPendingWakeup) return
             wakeLockReleaseFuture?.cancel(false)
             // 在途存在 PINGREQ 时给予足够宽限等待 PINGRESP，避免夜间基带/WiFi PSM 提前休眠
             val graceMs = if (hasPendingPing) TICK_WAKEUP_PING_GRACE_MS else TICK_WAKEUP_RELEASE_GRACE_MS
@@ -158,7 +162,7 @@ internal class TickWakeupHelper(
         hasPendingPing: () -> Boolean,
         hasPendingWakeup: () -> Boolean = { false },
     ) {
-        if (tickInProgress || hasPendingPing() || hasPendingWakeup()) return
+        if (tickInProgress || wakeupPending || hasPendingPing() || hasPendingWakeup()) return
         releaseWakeLock()
     }
 

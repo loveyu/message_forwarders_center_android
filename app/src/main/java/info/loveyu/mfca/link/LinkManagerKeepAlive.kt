@@ -22,16 +22,12 @@ internal fun runMqttKeepAliveTick(links: Collection<Link>): Long? {
     return computeNextLinkWakeupDelayMs(links)
 }
 
-/** 计算所有已连接 MQTT/WS 链路距离下次保活唤醒的最短延迟（不触发实际 PINGREQ）。 */
+/** 计算所有已连接 MQTT 链路距离下次保活唤醒的最短延迟（不触发实际 PINGREQ）。 */
 internal fun computeNextLinkWakeupDelayMs(links: Collection<Link>): Long? {
     var nextDelayMs: Long? = null
     links.forEach { link ->
-        val delayMs =
-            when (link) {
-                is MqttLink -> link.getDelayUntilNextKeepAliveCheck()
-                is WebSocketLink -> link.getKeepAliveWakeupDelayMs()
-                else -> null
-            }
+        if (link !is MqttLink) return@forEach
+        val delayMs = link.getDelayUntilNextKeepAliveCheck()
         if (delayMs != null) {
             nextDelayMs = nextDelayMs?.let { minOf(it, delayMs) } ?: delayMs
         }

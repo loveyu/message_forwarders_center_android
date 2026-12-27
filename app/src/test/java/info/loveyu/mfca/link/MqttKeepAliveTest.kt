@@ -287,17 +287,39 @@ class MqttKeepAliveTest {
         assertTrue(sender.hasPendingPing())
         assertEquals(90_000L, sender.getDelayUntilNextCheck(nowMs))
 
-        // 在途 ping 未完成时，重复立即探活与未超期的 onTick 都不应覆盖 CommsTokenStore["Ping"]
+        // 在途 ping 未完成时，重复立即探活与未超期的 onTick 都不应覆盖 CommsTokenStore["Ping"]，
+        // 且 forceCheckSoon() 后 onTick 会把下次检查重新对齐到超时期，避免 1ms 忙轮询。
         assertFalse(sender.sendImmediatePing(nowMs))
         sender.forceCheckSoon()
+        assertEquals(90_000L, sender.getDelayUntilNextCheck(nowMs))
         assertFalse(sender.onTick(nowMs))
+        assertEquals(90_000L, sender.getDelayUntilNextCheck(nowMs))
         assertEquals(0, checkActivityCount.get())
 
-        // 回包后恢复，可再次探活
+        // 满一个 keepAlive 周期仍无 PINGRESP（半开黑洞）时，onTick 必须放行至 checkForActivity 判超时，
+        // 且若 checkForActivity 未重新 schedule，应清空 dueAt 避免 0ms 忙轮询
+        nowMs += 90_000L
+        assertTrue(sender.onTick(nowMs))
+        assertEquals(1, checkActivityCount.get())
+        assertNull(sender.getDelayUntilNextCheck(nowMs))
+
+        // 重新测试正常回包恢复路径
+        val sender2 =
+            TickDrivenMqttPingSender(
+                clockMs = { nowMs },
+                sendEarlyPingAction = { _, cb ->
+                    capturedListener = cb
+                    earlyPingCount.incrementAndGet()
+                    true
+                },
+                keepAliveProvider = { 90_000L },
+            )
+        sender2.start()
+        assertTrue(sender2.sendImmediatePing(nowMs))
         capturedListener!!.onSuccess(null)
-        assertFalse(sender.hasPendingPing())
-        assertTrue(sender.sendImmediatePing(nowMs + 1_000L))
-        assertEquals(2, earlyPingCount.get())
+        assertFalse(sender2.hasPendingPing())
+        assertTrue(sender2.sendImmediatePing(nowMs + 1_000L))
+        assertEquals(3, earlyPingCount.get())
     }
 
     @Test
@@ -320,7 +342,6 @@ class MqttKeepAliveTest {
 
         assertFalse(mqttNoAuto.shouldAutoReconnect())
         assertFalse(wsNoAuto.shouldAutoReconnect())
-        assertNull(wsNoAuto.getKeepAliveWakeupDelayMs()) // 未连接时返回 null
         assertTrue(tcpNegTimeout.shouldAutoReconnect())
     }
 }

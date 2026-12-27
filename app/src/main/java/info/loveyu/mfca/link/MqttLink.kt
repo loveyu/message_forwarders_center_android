@@ -194,7 +194,9 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             }
 
             if (committed) {
-                LinkManager.notifyLinkStateChanged(id, connected = true)
+                if (connectEpoch.get() == myEpoch) {
+                    LinkManager.notifyLinkStateChanged(id, connected = true)
+                }
                 val shouldNotify = hadMaxFailure
                 consecutiveFailures = 0
                 hadMaxFailure = false
@@ -274,15 +276,24 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
     @WorkerThread
     override fun disconnect() {
-        connectEpoch.incrementAndGet()
-        consecutiveFailures = 0
-        consecutiveAckTimeouts.set(0)
-        cleanupClient(expectedEpoch = null)
+        val toClose =
+            synchronized(clientLock) {
+                connectEpoch.incrementAndGet()
+                consecutiveFailures = 0
+                consecutiveAckTimeouts.set(0)
+                val current = client
+                client = null
+                connected = false
+                current
+            }
+        if (toClose != null) {
+            closeMqttClientQuietly(id, toClose)
+        }
         LinkManager.notifyLinkStateChanged(id, connected = false)
         LogManager.logDebug("MQTT", "Disconnected: $id")
     }
 
-    private fun cleanupClient(expectedEpoch: Long?, notifyStateChange: Boolean = true) {
+    private fun cleanupClient(expectedEpoch: Long?) {
         var wasConnected = false
         val toClose = synchronized(clientLock) {
             if (expectedEpoch != null && connectEpoch.get() != expectedEpoch) {
@@ -294,7 +305,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             connected = false
             current
         }
-        if (wasConnected && notifyStateChange) {
+        if (wasConnected) {
             LinkManager.notifyLinkStateChanged(id, connected = false)
         }
         if (toClose != null) {

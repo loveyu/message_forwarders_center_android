@@ -120,6 +120,7 @@ object DebugApiManager {
     private var server: DebugApiServer? = null
     private var autoStopFuture: ScheduledFuture<*>? = null
     private var pendingDisableFuture: ScheduledFuture<*>? = null
+    private var pendingDisableEpoch: Long = 0L
     private var sessionEpoch: Long = 0L
 
     @Volatile private var expiresAtElapsedMs: Long = 0L
@@ -208,14 +209,36 @@ object DebugApiManager {
     fun disableAsync(delayMs: Long = 150L, reason: String = "api_request") {
         synchronized(lock) {
             val expectedEpoch = sessionEpoch
-            pendingDisableFuture?.cancel(false)
-            pendingDisableFuture =
+            scheduleDisableLocked(expectedEpoch, delayMs.coerceAtLeast(10L), reason, replaceExisting = true)
+        }
+    }
+
+    private fun scheduleDisableLocked(
+        expectedEpoch: Long,
+        delayMs: Long,
+        reason: String,
+        replaceExisting: Boolean,
+    ) {
+        val existing = pendingDisableFuture
+        if (!replaceExisting && pendingDisableEpoch == expectedEpoch && existing != null && !existing.isDone) {
+            return
+        }
+        existing?.cancel(false)
+        pendingDisableEpoch = expectedEpoch
+        pendingDisableFuture =
+            if (delayMs <= 0L) {
                 scheduler.schedule(
                     { disableIfEpochMatches(expectedEpoch = expectedEpoch, reason = reason) },
-                    delayMs.coerceAtLeast(10L),
+                    0L,
                     TimeUnit.MILLISECONDS,
                 )
-        }
+            } else {
+                scheduler.schedule(
+                    { disableIfEpochMatches(expectedEpoch = expectedEpoch, reason = reason) },
+                    delayMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            }
     }
 
     /** 将自动关闭时间重置为当前时间起 [durationMs]（默认 1 小时）。 */
@@ -348,21 +371,38 @@ object DebugApiManager {
     /**
      * 基于单调时钟核查调试 API 是否已过期（弥补 Doze 期 ScheduledExecutorService 暂停计数）。
      *
-     * @return true 表示会话已到期并已触发关闭；false 表示仍在有效期内或未开启。
+     * 检测到过期时立即将内存运行态切为关闭，并把实际停服（含 NanoHTTPD socket 关闭与线程 join）
+     * 派发到后台定时器线程执行：
+     * - HTTP 请求入口传 `stopDelayMs > 0`（如 150ms），保证当前请求的 503 JSON 完整写回客户端后再停服；
+     * - 主线程 `onActivityResumed` 与 tick 线程传 `stopDelayMs = 0L`，立即异步关服且不阻塞主线程/触发 StrictMode。
+     *
+     * @return true 表示会话已到期并已安排关闭；false 表示仍在有效期内或未开启。
      */
-    fun expireIfNeeded(nowElapsedMs: Long = MonotonicClock.elapsedRealtimeMs()): Boolean {
+    fun expireIfNeeded(
+        nowElapsedMs: Long = MonotonicClock.elapsedRealtimeMs(),
+        stopDelayMs: Long = 0L,
+    ): Boolean {
         val deadline = expiresAtElapsedMs
         if (deadline <= 0L || nowElapsedMs < deadline) return false
-        val expiredEpoch =
-            synchronized(lock) {
-                val currentDeadline = expiresAtElapsedMs
-                if (server == null || currentDeadline <= 0L || nowElapsedMs < currentDeadline) {
-                    return false
-                }
-                sessionEpoch
+        synchronized(lock) {
+            val currentDeadline = expiresAtElapsedMs
+            if (server == null || currentDeadline <= 0L || nowElapsedMs < currentDeadline) {
+                return false
             }
-        disableIfEpochMatches(expectedEpoch = expiredEpoch, reason = "timeout")
-        return true
+            val expectedEpoch = sessionEpoch
+            // 保留 expiresAtElapsedMs 直至 stopServerLocked，确保异步停服窗口内的并发请求继续命中过期拒绝
+            if (_state.value.isRunning) {
+                _state.value = _state.value.copy(isRunning = false, expiresAtMs = 0L)
+            }
+            // 同代次已排程异步停服时不重复推迟，防止高频过期请求把停服时间无限后延
+            scheduleDisableLocked(
+                expectedEpoch = expectedEpoch,
+                delayMs = stopDelayMs.coerceAtLeast(0L),
+                reason = "timeout",
+                replaceExisting = false,
+            )
+            return true
+        }
     }
 
     private fun scheduleAutoStopLocked(delayMs: Long) {
@@ -371,6 +411,7 @@ object DebugApiManager {
         expiresAtElapsedMs = MonotonicClock.elapsedRealtimeMs() + safeDelayMs
         pendingDisableFuture?.cancel(false)
         pendingDisableFuture = null
+        pendingDisableEpoch = 0L
         autoStopFuture?.cancel(false)
         autoStopFuture =
             scheduler.schedule(
@@ -385,6 +426,7 @@ object DebugApiManager {
         expiresAtElapsedMs = 0L
         pendingDisableFuture?.cancel(false)
         pendingDisableFuture = null
+        pendingDisableEpoch = 0L
         autoStopFuture?.cancel(false)
         autoStopFuture = null
         try {

@@ -26,6 +26,27 @@ internal class LinkNetworkMonitor(
     private val isInitialized: () -> Boolean,
     private val onRunAsync: (() -> Unit) -> Unit,
 ) {
+    companion object {
+        /**
+         * 判断 onAvailable 回调是否代表真实底层物理网络切换（用于决定是否停 udp2raw 与重连活跃长连接）。
+         * 仅在物理网络句柄或传输类型发生变化时返回 true，避免 VPN TUN 启停导致的假切网误拆连接。
+         */
+        internal fun shouldReconnectOnAvailable(
+            prevPhysicalHandle: Long?,
+            newPhysicalHandle: Long?,
+            prevTransport: LinkManager.NetworkType,
+            newTransport: LinkManager.NetworkType,
+        ): Boolean {
+            val switchedPhysicalHandle =
+                prevPhysicalHandle != null && newPhysicalHandle != null && prevPhysicalHandle != newPhysicalHandle
+            val switchedTransport =
+                prevTransport != LinkManager.NetworkType.UNKNOWN &&
+                    newTransport != LinkManager.NetworkType.UNKNOWN &&
+                    prevTransport != newTransport
+            return switchedPhysicalHandle || switchedTransport
+        }
+    }
+
     @Volatile
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val networkEventEpoch = AtomicLong(0L)
@@ -67,15 +88,25 @@ internal class LinkNetworkMonitor(
                 override fun onAvailable(network: Network) {
                     if (networkCallback !== this) return
                     val eventEpoch = networkEventEpoch.incrementAndGet()
-                    val (_, effectiveCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+                    val (physicalNet, effectiveCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+                    val isVpnCallback =
+                        connectivityManager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
                     val caps = effectiveCaps ?: connectivityManager.getNetworkCapabilities(network)
                     val transport = resolveTransportType(caps)
-                    val prevHandle = lastActiveNetworkHandle
-                    val prevTransport = lastTransportType
-                    val switchedActiveNetwork = prevHandle != null && prevHandle != network.networkHandle
-                    val switchedTransport = prevTransport != LinkManager.NetworkType.UNKNOWN && prevTransport != transport
-                    lastActiveNetworkHandle = network.networkHandle
-                    LogManager.logInfo("LINK", "Network available (net=$network, type=$transport)")
+                    val effectiveHandle =
+                        physicalNet?.networkHandle
+                            ?: if (isVpnCallback) lastActiveNetworkHandle else network.networkHandle
+                    val shouldReconnect =
+                        shouldReconnectOnAvailable(
+                            prevPhysicalHandle = lastActiveNetworkHandle,
+                            newPhysicalHandle = effectiveHandle,
+                            prevTransport = lastTransportType,
+                            newTransport = transport,
+                        )
+                    if (effectiveHandle != null) {
+                        lastActiveNetworkHandle = effectiveHandle
+                    }
+                    LogManager.logInfo("LINK", "Network available (net=$network, vpn=$isVpnCallback, type=$transport, switched=$shouldReconnect)")
                     isNetworkAvailable = true
                     onResetAllFailureCounts()
                     NetworkChecker.invalidateCache()
@@ -84,9 +115,9 @@ internal class LinkNetworkMonitor(
                         ctx = ctx,
                         eventEpoch = eventEpoch,
                         force = true,
-                        evictHttpPool = true,
-                        stopUdp2Raw = switchedActiveNetwork || switchedTransport,
-                        reconnectActiveLinks = switchedActiveNetwork || switchedTransport,
+                        evictHttpPool = !isVpnCallback || shouldReconnect,
+                        stopUdp2Raw = shouldReconnect,
+                        reconnectActiveLinks = shouldReconnect,
                     )
                     ForwardService.triggerTick()
                 }
@@ -104,6 +135,10 @@ internal class LinkNetworkMonitor(
                         lastWifiBssid = null
                         lastActiveNetworkHandle = null
                         lastIpv4Signature = null
+                    } else {
+                        // 仍有活跃网络时同步刷新为当前物理网络句柄（例如 VPN 断开但底层 WiFi 仍在），防后续 onAvailable 误判切网
+                        lastActiveNetworkHandle =
+                            NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager).first?.networkHandle
                     }
                     // 断连清理由 updateNetworkType 在单队列中按 epoch 复核后执行一次，避免双投递与复网竞态
                     updateNetworkType(ctx, eventEpoch = eventEpoch, force = true, evictHttpPool = true)
@@ -177,6 +212,10 @@ internal class LinkNetworkMonitor(
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
                     if (networkCallback !== this) return
+                    // 忽略 VPN 虚拟网卡（如 tun0 172.19.0.1）的属性变化，避免污染物理 IPv4 签名与误触发缓存失效
+                    if (connectivityManager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                        return
+                    }
                     // 仅当 IPv4 地址签名变化时刷新缓存并触发 tick，忽略 IPv6 隐私地址轮换抖动
                     val sig =
                         linkProperties.linkAddresses
@@ -198,8 +237,8 @@ internal class LinkNetworkMonitor(
             connectivityManager.registerDefaultNetworkCallback(callback)
             val activeNetwork = connectivityManager.activeNetwork
             isNetworkAvailable = activeNetwork != null
-            lastActiveNetworkHandle = activeNetwork?.networkHandle
-            val (_, activeCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+            val (physicalNet, activeCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+            lastActiveNetworkHandle = physicalNet?.networkHandle
             lastWifiBssid = extractWifiBssid(activeCaps)
             updateNetworkType(ctx)
         } catch (e: Exception) {

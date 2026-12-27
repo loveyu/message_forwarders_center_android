@@ -270,24 +270,25 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     }
 
     override fun disconnect() {
-        connectEpoch.incrementAndGet()
-        // 先关闭在途握手 socket，立即解除 connect()/startHandshake() 阻塞
-        val pending = inFlightSocket
-        inFlightSocket = null
-        closeSocketQuietly(pending)
+        val pending: Socket?
+        val current: Socket?
         synchronized(connectionLock) {
+            connectEpoch.incrementAndGet()
+            pending = inFlightSocket
+            inFlightSocket = null
             consecutiveFailures = 0
             readerJob?.cancel()
             readerJob = null
-            try {
-                connected.set(false)
-                closeSocketQuietly(socket)
-                socket = null
-                LogManager.logDebug("TCP", "Disconnected: $id")
-            } catch (e: Exception) {
-                LogManager.logWarn("TCP", "Disconnect error for $id: ${e.message}")
-            }
+            connected.set(false)
+            current = socket
+            socket = null
         }
+        // 在锁外关闭在途握手与已建连 socket，立即解除 connect()/startHandshake() 阻塞且避免持锁 I/O
+        closeSocketQuietly(pending)
+        if (current !== pending) {
+            closeSocketQuietly(current)
+        }
+        LogManager.logDebug("TCP", "Disconnected: $id")
         LinkManager.notifyLinkStateChanged(id, connected = false)
     }
 
