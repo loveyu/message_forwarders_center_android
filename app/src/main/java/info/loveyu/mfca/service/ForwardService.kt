@@ -47,6 +47,11 @@ class ForwardService : Service() {
             serviceInstance?.doTriggerTick()
         }
 
+        /** 异步链路建连完成后立即按最短保活延迟刷新 Doze 唤醒闹钟，避免命中 5s tick 节流丢失保活。 */
+        fun refreshLinkWakeup() {
+            serviceInstance?.tickController?.refreshLinkWakeup()
+        }
+
         // 进程级配置应用串行锁，避免 onDestroy 自重启时新旧 ForwardService 实例并发篡改全局单例
         internal val configApplyLock = Any()
 

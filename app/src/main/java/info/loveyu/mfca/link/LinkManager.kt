@@ -143,18 +143,21 @@ object LinkManager {
 
         checkAllLinkConditions()
 
-        var nextDelayMs: Long? = null
-
-        // MQTT 心跳日志
-        links.values.forEach { link ->
-            if (link is MqttLink) {
-                link.onTick()?.let { delayMs ->
-                    nextDelayMs = nextDelayMs?.let { minOf(it, delayMs) } ?: delayMs
-                }
-                link.collectHeartbeatStatus()?.let { LogManager.logDebug("MQTT", it) }
+        // MQTT 保活检查：若本轮已有链路发出心跳，顺手对半个周期内即将到期的其他链路合批对齐唤醒相位
+        val mqttLinks = links.values.filterIsInstance<MqttLink>()
+        val pingSentIds = mutableSetOf<String>()
+        mqttLinks.forEach { link ->
+            if (link.onTick()) pingSentIds.add(link.id)
+        }
+        if (pingSentIds.isNotEmpty()) {
+            mqttLinks.forEach { link ->
+                if (link.id !in pingSentIds) link.coalesceKeepAliveIfWithinWindow()
             }
         }
-        return nextDelayMs
+        mqttLinks.forEach { link ->
+            link.collectHeartbeatStatus()?.let { LogManager.logDebug("MQTT", it) }
+        }
+        return getNextMqttTickDelayMs()
     }
 
     /**
@@ -454,6 +457,19 @@ object LinkManager {
 
     internal fun hasPendingMqttPing(): Boolean =
         links.values.any { it is MqttLink && it.hasPendingPing() }
+
+    /** 计算所有已连接 MQTT 链路距离下次保活检查的最短延迟（不触发实际 PINGREQ）。 */
+    internal fun getNextMqttTickDelayMs(): Long? {
+        var nextDelayMs: Long? = null
+        links.values.forEach { link ->
+            if (link is MqttLink) {
+                link.getDelayUntilNextKeepAliveCheck()?.let { delayMs ->
+                    nextDelayMs = nextDelayMs?.let { minOf(it, delayMs) } ?: delayMs
+                }
+            }
+        }
+        return nextDelayMs
+    }
 
     internal fun setOnMqttPingIdleListener(listener: (() -> Unit)?) {
         onMqttPingIdleListener = listener

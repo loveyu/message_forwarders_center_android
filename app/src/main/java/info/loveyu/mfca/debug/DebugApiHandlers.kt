@@ -1,6 +1,8 @@
 package info.loveyu.mfca.debug
 
+import android.app.AlarmManager
 import android.content.Context
+import android.os.PowerManager
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import info.loveyu.mfca.BuildConfig
 import info.loveyu.mfca.m2m.core.M2mManager
@@ -87,10 +89,14 @@ internal class DebugApiHandlers(private val context: Context) {
                 put(
                     "runtime",
                     JSONObject().apply {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
                         put("logLevel", LogManager.getLogLevel().name)
                         put("lastLogId", lastLogId)
                         put("bufferedLogCount", logs.size)
                         put("screenOn", ScreenStateTracker.isScreenOn)
+                        put("batteryOptimizationIgnored", pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+                        put("exactAlarmAllowed", am?.canScheduleExactAlarms() == true)
                         put(
                             "currentActivity",
                             DebugScreenshotHelper.currentActivityName() ?: JSONObject.NULL,

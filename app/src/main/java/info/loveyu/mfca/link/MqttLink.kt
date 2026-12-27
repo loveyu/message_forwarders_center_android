@@ -11,7 +11,6 @@ import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -22,21 +21,21 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
     override val id: String = config.id
 
-    private val clientLock = Any()
+    internal val clientLock = Any()
     private val connectingEpoch = AtomicLong(0L)
-    private val connectEpoch = AtomicLong(0L)
+    internal val connectEpoch = AtomicLong(0L)
 
-    @Volatile private var client: MqttAsyncClient? = null
-    @Volatile private var connected = false
+    @Volatile internal var client: MqttAsyncClient? = null
+    @Volatile internal var connected = false
     private val mqttMessageListeners = ConcurrentHashMap<String, (String, MqttMessage) -> Unit>()
-    @Volatile private var errorListener: ((Exception) -> Unit)? = null
+    @Volatile internal var errorListener: ((Exception) -> Unit)? = null
 
-    private val topics = ConcurrentHashMap<String, Int>() // topic -> qos
+    internal val topics = ConcurrentHashMap<String, Int>() // topic -> qos
 
     @Volatile private var consecutiveFailures = 0
     @Volatile private var hadMaxFailure = false
     @Volatile internal var lastConnectAttempt = 0L
-    private val consecutiveAckTimeouts = AtomicInteger(0)
+    internal val consecutiveAckTimeouts = AtomicInteger(0)
     private var retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS
     private var autoReconnect = true
     private var maxReconnectDelay = 60L  // seconds
@@ -48,7 +47,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     // Heartbeat monitoring
     private var effectiveKeepAliveSeconds = DEFAULT_KEEP_ALIVE_SECONDS
     @Volatile private var connectedAt = 0L
-    @Volatile private var lastOutboundActivity = 0L
+    @Volatile internal var lastOutboundActivity = 0L
 
     init {
         // Validate DSN protocol is mqtt or mqtts
@@ -60,9 +59,9 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
     companion object {
         private const val MAX_CONSECUTIVE_FAILURES = 5
-        private const val MAX_CONSECUTIVE_ACK_TIMEOUTS = 2
+        internal const val MAX_CONSECUTIVE_ACK_TIMEOUTS = 2
         private const val DEFAULT_RETRY_INTERVAL_MS = 10_000L // 10 seconds
-        private const val DEFAULT_KEEP_ALIVE_SECONDS = 60
+        private const val DEFAULT_KEEP_ALIVE_SECONDS = 90
         private const val MIN_KEEP_ALIVE_SECONDS = 10
         private const val MAX_KEEP_ALIVE_SECONDS = 600
         private const val DEFAULT_LISTENER_KEY = "__default__"
@@ -199,6 +198,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 LogManager.logInfo("MQTT", "Connected successfully for $id (keepAlive=${effectiveKeepAliveSeconds}s)")
                 connectedAt = System.currentTimeMillis()
                 lastOutboundActivity = connectedAt
+                ForwardService.refreshLinkWakeup()
                 ForwardService.triggerTick()
                 if (shouldNotify) recoveredCallback?.invoke()
                 if (topics.isNotEmpty()) {
@@ -235,7 +235,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         LogManager.logWarn(
             "MQTT",
             "Connection lost for $id after ${uptime}s (keepAlive=${effectiveKeepAliveSeconds}s): " +
-                "${cause?.javaClass?.simpleName}: ${cause?.message}",
+                formatMqttExceptionDetail(cause),
         )
         if (cause != null) {
             val trace = cause.stackTraceToString().lines().take(5).joinToString(" | ")
@@ -294,17 +294,32 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         return "Heartbeat[$id]: uptime=${uptimeSec}s, idle=${idleSec}s, keepAlive=${effectiveKeepAliveSeconds}s, pingExpected=${idleSec >= effectiveKeepAliveSeconds}"
     }
 
-    fun onTick(): Long? {
-        if (!connected) return null
-        val mqttClient = client as? TickDrivenMqttAsyncClient ?: return null
+    fun onTick(): Boolean {
+        if (!connected) return false
+        val mqttClient = client as? TickDrivenMqttAsyncClient ?: return false
         return try {
             mqttClient.onTick()
-            mqttClient.getDelayUntilNextCheck()
         } catch (e: Exception) {
             LogManager.logWarn("MQTT", "KeepAlive tick failed for $id: ${e.message}")
-            null
+            false
         }
     }
+
+    internal fun coalesceKeepAliveIfWithinWindow(): Boolean {
+        if (!connected) return false
+        val mqttClient = client as? TickDrivenMqttAsyncClient ?: return false
+        return try {
+            mqttClient.sendCoalescedPingIfWithinWindow().also { sent ->
+                if (sent) LogManager.logDebug("MQTT", "Coalesced keepAlive ping for $id (keepAlive=${effectiveKeepAliveSeconds}s)")
+            }
+        } catch (e: Exception) {
+            LogManager.logWarn("MQTT", "Coalesced keepAlive ping failed for $id: ${e.message}")
+            false
+        }
+    }
+
+    fun getDelayUntilNextKeepAliveCheck(): Long? =
+        if (!connected) null else (client as? TickDrivenMqttAsyncClient)?.getDelayUntilNextCheck()
 
     fun hasPendingPing(): Boolean =
         connected && (client as? TickDrivenMqttAsyncClient)?.hasPendingPing() == true
@@ -354,93 +369,12 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
         qos: Int = 1,
         retain: Boolean = false,
         timeoutMs: Long = 10_000L,
-    ): Boolean {
-        val currentClient = client
-        if (!connected || currentClient == null) {
-            LogManager.logWarn("MQTT", "Cannot send to topic for $id: not connected")
-            return false
-        }
-        return try {
-            val message = MqttMessage(data).apply {
-                this.qos = qos
-                isRetained = retain
-            }
-            lastOutboundActivity = System.currentTimeMillis()
-            val publishEpoch = connectEpoch.get()
-            val (ok, err) = publishMqttMessageAwait(currentClient, topic, message, timeoutMs)
-            if (!ok) {
-                LogManager.logWarn("MQTT", "Publish ACK failed for $id on $topic: ${err?.message}")
-                if (err is TimeoutException) {
-                    val timeouts = consecutiveAckTimeouts.incrementAndGet()
-                    triggerImmediateKeepAliveProbe("publish_ack_timeout")
-                    if (timeouts >= MAX_CONSECUTIVE_ACK_TIMEOUTS) {
-                        consecutiveAckTimeouts.set(0)
-                        LogManager.logWarn("MQTT", "Publish ACK timed out $timeouts times for $id, forcing reconnect")
-                        runMqttAsync {
-                            if (connectEpoch.get() == publishEpoch) {
-                                disconnect()
-                                ForwardService.triggerTick()
-                            }
-                        }
-                    }
-                }
-                if (err is Exception) errorListener?.invoke(err)
-            } else {
-                consecutiveAckTimeouts.set(0)
-                LogManager.logDebug("MQTT", "Published to $topic for $id: ${data.size} bytes (qos=$qos)")
-            }
-            ok
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            LogManager.logError("MQTT", "Publish error for $id: ${e.message}")
-            errorListener?.invoke(e)
-            false
-        }
-    }
+    ): Boolean = sendToTopicAwaitInternal(topic, data, qos, retain, timeoutMs)
 
-    fun sendToTopic(topic: String, data: ByteArray, qos: Int = 1, retain: Boolean = false): Boolean {
-        if (!connected || client == null) {
-            LogManager.logWarn("MQTT", "Cannot send to topic for $id: not connected")
-            return false
-        }
+    fun sendToTopic(topic: String, data: ByteArray, qos: Int = 1, retain: Boolean = false): Boolean =
+        sendToTopicInternal(topic, data, qos, retain)
 
-        return try {
-            val message = MqttMessage(data)
-            message.qos = qos
-            message.isRetained = retain
-            lastOutboundActivity = System.currentTimeMillis()
-            val token = client?.publish(topic, message)
-            // Fire-and-forget: 不再 waitForCompletion，避免阻塞 RuleEngine worker 线程
-            // 发布失败通过 connectionLost 回调感知
-            LogManager.logDebug("MQTT", "Published to $topic for $id: ${data.size} bytes")
-            token != null
-        } catch (e: Exception) {
-            LogManager.logError("MQTT", "Publish error for $id: ${e.message}")
-            errorListener?.invoke(e)
-            false
-        }
-    }
-
-    fun subscribe(topic: String, qos: Int = 1): Boolean {
-        topics[topic] = qos
-        val currentClient = synchronized(clientLock) { if (connected) client else null }
-        if (currentClient == null) {
-            LogManager.logDebug("MQTT", "Deferred subscribe to $topic for $id (not connected)")
-            return false
-        }
-
-        return try {
-            currentClient.subscribe(topic, qos)
-            lastOutboundActivity = System.currentTimeMillis()
-            LogManager.logDebug("MQTT", "Subscribed to $topic for $id (QoS $qos)")
-            true
-        } catch (e: Exception) {
-            LogManager.logError("MQTT", "Subscribe error for $id: ${e.message}")
-            errorListener?.invoke(e)
-            false
-        }
-    }
+    fun subscribe(topic: String, qos: Int = 1): Boolean = subscribeInternal(topic, qos)
 
     override fun send(text: String): Boolean = send(text.toByteArray())
 

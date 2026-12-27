@@ -158,12 +158,14 @@ internal fun buildMqttConnectOptions(
     }
 
 /** 格式化连接异常详情（区分 Paho [MqttException] 与普通异常）。 */
-internal fun formatMqttExceptionDetail(e: Exception): String =
-    if (e is org.eclipse.paho.client.mqttv3.MqttException) {
-        val causeInfo = e.cause?.let { "${it::class.java.simpleName}: ${it.message}" } ?: "none"
-        "reasonCode=${e.reasonCode}, message=${e.message}, cause=$causeInfo"
-    } else {
-        "${e::class.java.simpleName}: ${e.message}"
+internal fun formatMqttExceptionDetail(e: Throwable?): String =
+    when (e) {
+        null -> "unknown"
+        is org.eclipse.paho.client.mqttv3.MqttException -> {
+            val causeInfo = e.cause?.let { "${it::class.java.simpleName}: ${it.message}" } ?: "none"
+            "reasonCode=${e.reasonCode}, message=${e.message}, cause=$causeInfo"
+        }
+        else -> "${e::class.java.simpleName}: ${e.message}"
     }
 
 /**

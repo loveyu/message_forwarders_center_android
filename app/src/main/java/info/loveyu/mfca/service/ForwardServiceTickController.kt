@@ -129,6 +129,31 @@ internal class ForwardServiceTickController(
         wakeupHelper.cancelAlarm()
     }
 
+    /** 按所有已连接 MQTT 链路的最短剩余保活时间刷新唤醒闹钟（用于异步建连完成后立即登记保活）。 */
+    fun refreshLinkWakeup() {
+        if (!ForwardService.isRunning) return
+        wakeupHelper.acquireWakeLock()
+        try {
+            appScheduler.execute {
+                try {
+                    if (!ForwardService.isRunning || wakeupHelper.tickInProgress) return@execute
+                    val nextDelayMs = LinkManager.getNextMqttTickDelayMs()
+                    if (nextDelayMs != null) {
+                        scheduleEarlyTick(nextDelayMs)
+                    }
+                } finally {
+                    if (!wakeupHelper.tickInProgress) {
+                        wakeupHelper.scheduleWakeLockRelease(LinkManager.hasPendingMqttPing())
+                    }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            if (!wakeupHelper.tickInProgress) {
+                wakeupHelper.releaseWakeLock()
+            }
+        }
+    }
+
     private fun scheduleEarlyTick(delayMs: Long?) {
         cancelEarlyTick()
         if (!ForwardService.isRunning || delayMs == null) return
@@ -298,6 +323,7 @@ internal class ForwardServiceTickController(
     }
 
     fun doTriggerTick() {
+        if (!ForwardService.isRunning) return
         val now = System.currentTimeMillis()
         val elapsed = now - lastTickTime
         if (elapsed < MIN_TICK_INTERVAL_MS) {
@@ -308,18 +334,25 @@ internal class ForwardServiceTickController(
                 if (existing == null || existing.isDone) {
                     LogManager.logDebug("SERVICE", "TriggerTick throttled (${elapsed}ms < ${MIN_TICK_INTERVAL_MS}ms), coalescing in ${remainingMs}ms")
                     try {
+                        // 持短时 WakeLock 护航节流等待，防止熄屏期 CPU 在 5s 窗口内休眠导致延迟 tick 冻结
+                        wakeupHelper.acquireWakeLock()
                         deferredTriggerTickFuture =
                             appScheduler.schedule(
                                 {
                                     synchronized(triggerTickGuard) { deferredTriggerTickFuture = null }
                                     if (ForwardService.isRunning) {
                                         tickScheduler.request()
+                                    } else {
+                                        wakeupHelper.releaseWakeLock()
                                     }
                                 },
                                 remainingMs,
                                 TimeUnit.MILLISECONDS,
                             )
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        if (!wakeupHelper.tickInProgress) {
+                            wakeupHelper.releaseWakeLock()
+                        }
                     }
                 }
             }
@@ -327,6 +360,7 @@ internal class ForwardServiceTickController(
         }
         cancelDeferredTriggerTick()
         LogManager.logDebug("SERVICE", "TriggerTick: event-driven early tick (last was ${elapsed}ms ago)")
+        wakeupHelper.acquireWakeLock()
         tickScheduler.request()
     }
 

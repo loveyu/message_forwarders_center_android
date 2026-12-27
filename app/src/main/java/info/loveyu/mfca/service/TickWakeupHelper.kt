@@ -12,6 +12,7 @@ import info.loveyu.mfca.util.LogManager
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 负责 Doze 唤醒闹钟与短时 WakeLock 生命周期管理。
@@ -32,6 +33,7 @@ internal class TickWakeupHelper(
 
     private val wakeupAction: String = "${service.packageName}.ACTION_TICK_WAKEUP"
     private val wakeLockGuard = Any()
+    private val inexactAlarmWarned = AtomicBoolean(false)
     private var wakeLockReleaseFuture: ScheduledFuture<*>? = null
     private var wakeupReceiver: BroadcastReceiver? = null
     private var wakeupPendingIntent: PendingIntent? = null
@@ -83,12 +85,19 @@ internal class TickWakeupHelper(
         val triggerAtMs = SystemClock.elapsedRealtime() + delayMs
         try {
             if (alarmManager.canScheduleExactAlarms()) {
+                inexactAlarmWarned.set(false)
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     triggerAtMs,
                     pendingIntent,
                 )
             } else {
+                if (inexactAlarmWarned.compareAndSet(false, true)) {
+                    LogManager.logWarn(
+                        "SERVICE",
+                        "精确闹钟未授权且未加入系统原生电池优化白名单，MQTT 休眠保活已降级为非精确闹钟（易被系统对齐推迟导致断连）",
+                    )
+                }
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     triggerAtMs,

@@ -7,8 +7,10 @@ import org.eclipse.paho.client.mqttv3.IMqttActionListener
 import org.eclipse.paho.client.mqttv3.IMqttToken
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
 import org.eclipse.paho.client.mqttv3.MqttPingSender
+import org.eclipse.paho.client.mqttv3.MqttToken
 import org.eclipse.paho.client.mqttv3.internal.ClientComms
 import org.eclipse.paho.client.mqttv3.internal.HighResolutionTimer
+import org.eclipse.paho.client.mqttv3.internal.wire.MqttPingReq
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 
 /**
@@ -50,14 +52,22 @@ internal class TickDrivenMqttAsyncClient(
         tickPingSender.getDelayUntilNextCheck(nowMs)
 
     fun applyKeepAliveSeconds(seconds: Int) {
-        comms.getClientState().setKeepAliveInterval(seconds * 1000L)
-        tickPingSender.forceCheckSoon()
+        val keepAliveMs = seconds * 1000L
+        comms.getClientState().setKeepAliveInterval(keepAliveMs)
+        tickPingSender.schedule(keepAliveMs)
     }
 
     fun triggerImmediateProbe(): Boolean {
         tickPingSender.forceCheckSoon()
         return onTick(timer.currentTimeMillis())
     }
+
+    /**
+     * 当同次唤醒已有其他链路发出心跳且本链路距离下次心跳不足半个 keepAlive 时，
+     * 提前合批发送 PINGREQ 以将多条链路的唤醒相位收敛对齐，减少 CPU 唤醒次数。
+     */
+    fun sendCoalescedPingIfWithinWindow(nowMs: Long = timer.currentTimeMillis()): Boolean =
+        tickPingSender.sendCoalescedPingIfWithinWindow(nowMs)
 }
 
 /** Tick-driven MQTT ping sender that replaces the default scheduler thread */
@@ -66,6 +76,16 @@ internal class TickDrivenMqttPingSender(
     private val checkActivityAction: (ClientComms?, IMqttActionListener) -> IMqttToken? = { c, cb ->
         c?.checkForActivity(cb)
     },
+    private val sendEarlyPingAction: (ClientComms?, IMqttActionListener) -> Boolean = { c, cb ->
+        if (c == null || !c.isConnected) {
+            false
+        } else {
+            val token = MqttToken(c.client?.clientId).apply { actionCallback = cb }
+            c.sendNoWait(MqttPingReq(), token)
+            true
+        }
+    },
+    private val keepAliveProvider: (ClientComms?) -> Long = { c -> c?.keepAlive ?: 0L },
     private val onPingIdle: (() -> Unit)? = null,
 ) : MqttPingSender {
     private var comms: ClientComms? = null
@@ -105,6 +125,29 @@ internal class TickDrivenMqttPingSender(
 
     fun hasPendingPing(): Boolean = pendingPingCount.get() > 0
 
+    private fun createPingCompletionListener(tracked: AtomicBoolean): IMqttActionListener =
+        object : IMqttActionListener {
+            override fun onSuccess(asyncActionToken: IMqttToken?) = onPingCompleted()
+
+            override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) = onPingCompleted()
+
+            private fun onPingCompleted() {
+                if (tracked.compareAndSet(true, false)) {
+                    if (pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) {
+                        onPingIdle?.invoke()
+                    }
+                }
+            }
+        }
+
+    private fun rollbackPendingPing(tracked: AtomicBoolean) {
+        if (tracked.compareAndSet(true, false)) {
+            if (pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) {
+                onPingIdle?.invoke()
+            }
+        }
+    }
+
     /**
      * 执行一次保活检查。
      *
@@ -116,20 +159,7 @@ internal class TickDrivenMqttPingSender(
 
         val tracked = AtomicBoolean(true)
         pendingPingCount.incrementAndGet()
-        val listener =
-            object : IMqttActionListener {
-                override fun onSuccess(asyncActionToken: IMqttToken?) = onPingCompleted()
-
-                override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) = onPingCompleted()
-
-                private fun onPingCompleted() {
-                    if (tracked.compareAndSet(true, false)) {
-                        if (pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) {
-                            onPingIdle?.invoke()
-                        }
-                    }
-                }
-            }
+        val listener = createPingCompletionListener(tracked)
 
         val token =
             try {
@@ -138,9 +168,7 @@ internal class TickDrivenMqttPingSender(
                 if (nextCheckAtMs == dueAt) {
                     nextCheckAtMs = null
                 }
-                if (tracked.compareAndSet(true, false)) {
-                    pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) }
-                }
+                rollbackPendingPing(tracked)
                 throw t
             }
 
@@ -150,11 +178,40 @@ internal class TickDrivenMqttPingSender(
         }
 
         if (token == null) {
-            if (tracked.compareAndSet(true, false)) {
-                pendingPingCount.updateAndGet { (it - 1).coerceAtLeast(0) }
-            }
+            rollbackPendingPing(tracked)
             return false
         }
+        return true
+    }
+
+    /**
+     * 当同次唤醒已有其他链路触发心跳且本链路剩余时间处于半个 keepAlive 对齐窗口内时，
+     * 主动提前发一次 PINGREQ 并将下次检查对齐到 `nowMs + keepAliveMs`，收敛多链路唤醒相位。
+     */
+    fun sendCoalescedPingIfWithinWindow(nowMs: Long = clockMs()): Boolean {
+        if (!started || pendingPingCount.get() > 0) return false
+        val dueAt = nextCheckAtMs ?: return false
+        val remainingMs = dueAt - nowMs
+        val keepAliveMs = keepAliveProvider(comms)
+        if (keepAliveMs <= 0L) return false
+        val windowMs = keepAliveMs / 2L
+        if (remainingMs <= 0L || remainingMs > windowMs) return false
+
+        val tracked = AtomicBoolean(true)
+        pendingPingCount.incrementAndGet()
+        val listener = createPingCompletionListener(tracked)
+        val sent =
+            try {
+                sendEarlyPingAction(comms, listener)
+            } catch (t: Throwable) {
+                rollbackPendingPing(tracked)
+                throw t
+            }
+        if (!sent) {
+            rollbackPendingPing(tracked)
+            return false
+        }
+        nextCheckAtMs = nowMs + keepAliveMs.coerceAtLeast(1L)
         return true
     }
 

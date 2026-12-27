@@ -6,8 +6,10 @@ import info.loveyu.mfca.config.models.LinkInputConfig
 import info.loveyu.mfca.config.models.LinkRole
 import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.input.mqtt.MqttInput
+import java.io.EOFException
 import java.util.concurrent.atomic.AtomicInteger
 import org.eclipse.paho.client.mqttv3.IMqttActionListener
+import org.eclipse.paho.client.mqttv3.MqttException
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.MqttToken
 import org.junit.Assert.assertEquals
@@ -20,8 +22,8 @@ class MqttKeepAliveTest {
 
     @Test
     fun `resolveKeepAliveSeconds parses and bounds dsn parameter`() {
-        assertEquals(60, MqttLink.resolveKeepAliveSeconds(null))
-        assertEquals(60, MqttLink.resolveKeepAliveSeconds("abc"))
+        assertEquals(90, MqttLink.resolveKeepAliveSeconds(null))
+        assertEquals(90, MqttLink.resolveKeepAliveSeconds("abc"))
         assertEquals(30, MqttLink.resolveKeepAliveSeconds("30"))
         assertEquals(10, MqttLink.resolveKeepAliveSeconds("3"))
         assertEquals(600, MqttLink.resolveKeepAliveSeconds("3600"))
@@ -196,5 +198,61 @@ class MqttKeepAliveTest {
         assertEquals(0L, mqtt.lastConnectAttempt)
         assertEquals(0L, tcp.lastConnectAttempt)
         assertEquals(0L, ws.lastConnectAttempt)
+    }
+
+    @Test
+    fun `formatMqttExceptionDetail preserves reasonCode and root cause`() {
+        val eofLost = MqttException(MqttException.REASON_CODE_CONNECTION_LOST.toInt(), EOFException("peer closed"))
+        val detail = formatMqttExceptionDetail(eofLost)
+        assertTrue(detail.contains("reasonCode=32109"))
+        assertTrue(detail.contains("cause=EOFException: peer closed"))
+
+        assertEquals("unknown", formatMqttExceptionDetail(null))
+        assertEquals("IllegalStateException: boom", formatMqttExceptionDetail(IllegalStateException("boom")))
+    }
+
+    @Test
+    fun `coalesced ping aligns staggered links within half keepAlive window`() {
+        var nowMs = 100_000L
+        var capturedListener: IMqttActionListener? = null
+        val earlyPingCount = AtomicInteger(0)
+        val idleCount = AtomicInteger(0)
+
+        val sender =
+            TickDrivenMqttPingSender(
+                clockMs = { nowMs },
+                sendEarlyPingAction = { _, cb ->
+                    capturedListener = cb
+                    earlyPingCount.incrementAndGet()
+                    true
+                },
+                keepAliveProvider = { 90_000L },
+                onPingIdle = { idleCount.incrementAndGet() },
+            )
+
+        sender.start()
+        sender.schedule(90_000L) // dueAt = 190_000
+
+        // 仅过 30s，剩余 60s > 45s 窗口，不应提前发 ping
+        nowMs += 30_000L
+        assertFalse(sender.sendCoalescedPingIfWithinWindow(nowMs))
+        assertEquals(0, earlyPingCount.get())
+        assertEquals(60_000L, sender.getDelayUntilNextCheck(nowMs))
+
+        // 再过 20s，剩余 40s <= 45s 窗口，应顺手合批发送并将下次检查重置为 nowMs + 90s
+        nowMs += 20_000L
+        assertTrue(sender.sendCoalescedPingIfWithinWindow(nowMs))
+        assertEquals(1, earlyPingCount.get())
+        assertTrue(sender.hasPendingPing())
+        assertEquals(90_000L, sender.getDelayUntilNextCheck(nowMs))
+
+        // 在途 ping 未结束时不重复触发
+        assertFalse(sender.sendCoalescedPingIfWithinWindow(nowMs))
+        assertEquals(1, earlyPingCount.get())
+
+        // 收到 PINGRESP 后清除在途状态并触发 onPingIdle
+        capturedListener!!.onSuccess(null)
+        assertFalse(sender.hasPendingPing())
+        assertEquals(1, idleCount.get())
     }
 }

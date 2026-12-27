@@ -1,6 +1,7 @@
 package info.loveyu.mfca.ui.settings
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -41,11 +42,13 @@ fun AutoStartCard(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var batteryIgnored by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
+    var exactAlarmAllowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 batteryIgnored = isBatteryOptimizationIgnored(context)
+                exactAlarmAllowed = canScheduleExactAlarms(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -68,13 +71,28 @@ fun AutoStartCard(
                     Text(
                         text =
                             if (batteryIgnored) {
-                                "电池优化：已放行"
+                                "系统电池优化白名单：已放行"
                             } else {
-                                "电池优化：未放行（重启后易被系统拦截）"
+                                "系统电池优化白名单：未放行（重启及休眠保活易被拦截）"
                             },
                         style = MaterialTheme.typography.bodySmall,
                         color =
                             if (batteryIgnored) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                    )
+                    Text(
+                        text =
+                            if (exactAlarmAllowed) {
+                                "精确闹钟（休眠心跳）：已允许"
+                            } else {
+                                "精确闹钟（休眠心跳）：未允许（熄屏易被对齐延迟导致 MQTT 断连）"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color =
+                            if (exactAlarmAllowed) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.error
@@ -85,29 +103,41 @@ fun AutoStartCard(
             }
 
             Text(
-                text = "小米/华为/OPPO 等系统需在应用设置中同时允许「自启动」并将省电策略设为「无限制」。",
+                text =
+                    "小米/HyperOS 等系统的「省电策略无限制」不等同于 Android 原生电池优化白名单，建议同时放行原生白名单与「闹钟和提醒」权限。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!batteryIgnored) {
-                    OutlinedButton(
-                        onClick = { requestIgnoreBatteryOptimization(context) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("忽略电池优化")
+            if (!batteryIgnored || !exactAlarmAllowed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!batteryIgnored) {
+                        OutlinedButton(
+                            onClick = { requestIgnoreBatteryOptimization(context) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("忽略电池优化")
+                        }
+                    }
+                    if (!exactAlarmAllowed) {
+                        OutlinedButton(
+                            onClick = { requestExactAlarmPermission(context) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("允许精确闹钟")
+                        }
                     }
                 }
-                OutlinedButton(
-                    onClick = { openAppDetailsSettings(context) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("系统自启/省电设置")
-                }
+            }
+
+            OutlinedButton(
+                onClick = { openAppDetailsSettings(context) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("系统自启/省电设置")
             }
         }
     }
@@ -116,6 +146,11 @@ fun AutoStartCard(
 private fun isBatteryOptimizationIgnored(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun canScheduleExactAlarms(context: Context): Boolean {
+    val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+    return am.canScheduleExactAlarms()
 }
 
 @SuppressLint("BatteryLife")
@@ -131,6 +166,17 @@ private fun requestIgnoreBatteryOptimization(context: Context) {
             }.onFailure {
                 Toast.makeText(context, "无法打开电池优化设置，请手动在系统设置中放行", Toast.LENGTH_SHORT).show()
             }
+        }
+}
+
+private fun requestExactAlarmPermission(context: Context) {
+    val intent =
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+    runCatching { context.startActivity(intent) }
+        .onFailure {
+            openAppDetailsSettings(context)
         }
 }
 
