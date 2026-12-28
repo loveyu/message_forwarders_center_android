@@ -257,7 +257,7 @@ class FileOutput(
         private var outputStream: java.io.BufferedOutputStream? = null
         private var openedDev: Long = -1L
         private var openedIno: Long = -1L
-        var lastAccessMs: Long = System.currentTimeMillis()
+        @Volatile var lastAccessMs: Long = System.currentTimeMillis()
         var isDirty: Boolean = false
         private var closed: Boolean = false
         private val lock = Any()

@@ -53,6 +53,8 @@ class MultiOutput(
 
     override fun isAvailable(): Boolean = subOutputs.any { it.isAvailable() }
 
+    override fun canQueueWhenUnavailable(): Boolean = subOutputs.any { it.canQueueWhenUnavailable() }
+
     override fun unavailableReason(): String? {
         if (isAvailable()) return null
         val reasons = subOutputs.mapNotNull { sub -> sub.unavailableReason()?.let { "${sub.name}: $it" } }

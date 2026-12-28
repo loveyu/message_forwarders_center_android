@@ -123,6 +123,11 @@ class BroadcastOutput(
             callback?.invoke(false)
             return
         }
+        if (item.data.size > MAX_BINDER_BROADCAST_BYTES) {
+            LogManager.logWarn("INTERNAL", "Broadcast rejected ($name): payload ${item.data.size}B > ${MAX_BINDER_BROADCAST_BYTES}B Binder limit")
+            callback?.invoke(false)
+            return
+        }
         try {
             if (isExplicitMode()) {
                 val spec = parseExplicitSpec(item, config.options)
@@ -162,12 +167,6 @@ class BroadcastOutput(
 
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("BROADCAST", "send() - name=$name, channel=$channel, itemId=${item.id}, dataLen=${item.data.size}")
-            }
-
-            if (item.data.size > MAX_BINDER_BROADCAST_BYTES) {
-                LogManager.logWarn("INTERNAL", "Broadcast rejected ($name): payload ${item.data.size}B > ${MAX_BINDER_BROADCAST_BYTES}B Binder limit")
-                callback?.invoke(false)
-                return
             }
 
             val intent = Intent("info.loveyu.mfca.broadcast.$channel").apply {

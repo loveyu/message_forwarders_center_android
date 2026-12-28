@@ -44,13 +44,16 @@ class TcpOutput(
         get() = LinkManager.getLink(config.linkId) as? info.loveyu.mfca.link.TcpLink
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
-        sendAsync(item, callback)
+        sendWithResult(item) { result -> callback?.invoke(result is info.loveyu.mfca.output.OutputResult.Success) }
     }
 
-    internal fun sendAsync(item: QueueItem, callback: ((Boolean) -> Unit)?): Job {
+    internal fun sendWithResult(
+        item: QueueItem,
+        callback: ((info.loveyu.mfca.output.OutputResult) -> Unit)?,
+    ): Job {
         val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun deliverOnce(ok: Boolean) {
-            if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
+        fun deliverOnce(result: info.loveyu.mfca.output.OutputResult) {
+            if (delivered.compareAndSet(false, true)) callback?.invoke(result)
         }
         val job =
             scope.launch {
@@ -61,16 +64,21 @@ class TcpOutput(
                 while (attempt < maxAttempts) {
                     when (doSend(item)) {
                         SendResult.SUCCESS -> {
-                            deliverOnce(true)
+                            deliverOnce(info.loveyu.mfca.output.OutputResult.Success())
                             return@launch
                         }
                         SendResult.SKIP -> {
                             handleOnFailureQueue(item)
-                            deliverOnce(false)
+                            deliverOnce(info.loveyu.mfca.output.OutputResult.Unavailable)
                             return@launch
                         }
                         SendResult.FAIL_FAST -> {
-                            deliverOnce(false)
+                            deliverOnce(
+                                info.loveyu.mfca.output.OutputResult.Failure(
+                                    error = "TCP output [$name] permanent configuration error",
+                                    retryable = false,
+                                ),
+                            )
                             return@launch
                         }
                         SendResult.RETRY -> {}
@@ -87,9 +95,13 @@ class TcpOutput(
 
                 LogManager.logWarn("TCP", "[$name] Exhausted all $maxAttempts attempt(s)")
                 handleOnFailureQueue(item)
-                deliverOnce(false)
+                deliverOnce(info.loveyu.mfca.output.OutputResult.Failure("TCP send failed after $maxAttempts attempt(s)"))
             }
-        job.invokeOnCompletion { cause -> if (cause != null) deliverOnce(false) }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                deliverOnce(info.loveyu.mfca.output.OutputResult.Failure("TCP output cancelled"))
+            }
+        }
         return job
     }
 

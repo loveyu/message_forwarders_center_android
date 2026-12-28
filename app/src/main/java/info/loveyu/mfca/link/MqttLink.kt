@@ -15,6 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+internal data class MqttConnectionSnapshot(
+    val epoch: Long,
+    val client: MqttAsyncClient,
+    val publishSemaphore: kotlinx.coroutines.sync.Semaphore,
+)
+
 /**
  * MQTT 连接实现
  */
@@ -40,8 +46,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     internal val lastAckTimeoutAtMs = AtomicLong(0L)
     internal val reconnectTriggeredEpoch = AtomicLong(0L)
     @Volatile internal var effectiveMaxInflight = DEFAULT_MQTT_MAX_INFLIGHT
-    @Volatile internal var publishSemaphore =
-        kotlinx.coroutines.sync.Semaphore((DEFAULT_MQTT_MAX_INFLIGHT - 2).coerceAtLeast(1))
+    @Volatile internal var activeConnection: MqttConnectionSnapshot? = null
     private var retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS
     private var autoReconnect = true
     private var maxReconnectDelay = 60L  // seconds
@@ -68,7 +73,6 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             maxReconnectDelay = settings.maxReconnectDelay
             effectiveKeepAliveSeconds = settings.keepAliveSeconds
             effectiveMaxInflight = settings.maxInflight
-            publishSemaphore = kotlinx.coroutines.sync.Semaphore((settings.maxInflight - 2).coerceAtLeast(1))
         }
     }
 
@@ -195,9 +199,14 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             // 在锁内二次核对代次与客户端归属，防止 disconnect() 抢占后出现 connected=true 且 client=null 的假在线态
             val committed = synchronized(clientLock) {
                 if (connectEpoch.get() == myEpoch && client === localClient && localClient.isConnected) {
-                    // 每次成功建连重置并发发布背压信号量与超时窗口状态，回收旧连接残留槽位
-                    publishSemaphore =
-                        kotlinx.coroutines.sync.Semaphore((effectiveMaxInflight - 2).coerceAtLeast(1))
+                    // 原子绑定 (epoch, client, publishSemaphore) 连接快照，防止重连后旧信号量等待者越界写入新连接
+                    activeConnection =
+                        MqttConnectionSnapshot(
+                            epoch = myEpoch,
+                            client = localClient,
+                            publishSemaphore =
+                                kotlinx.coroutines.sync.Semaphore((effectiveMaxInflight - 2).coerceAtLeast(1)),
+                        )
                     lastAckTimeoutAtMs.set(0L)
                     connected = true
                     true
@@ -295,6 +304,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 consecutiveFailures = 0
                 consecutiveAckTimeouts.set(0)
                 lastAckTimeoutAtMs.set(0L)
+                activeConnection = null
                 val current = client
                 client = null
                 connected = false
@@ -316,6 +326,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             val current = client
             wasConnected = connected
             client = null
+            activeConnection = null
             connected = false
             current
         }

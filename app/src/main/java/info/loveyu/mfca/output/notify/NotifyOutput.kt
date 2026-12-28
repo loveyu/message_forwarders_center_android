@@ -102,10 +102,14 @@ class NotifyOutput(
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        sendAsync(item, callback)
+    }
+
+    internal fun sendAsync(item: QueueItem, callback: ((Boolean) -> Unit)?): kotlinx.coroutines.Job? {
         if (!isAvailable()) {
             LogManager.logDebug("NOTIFY", "[$name] Skipping: network conditions not met")
             callback?.invoke(false)
-            return
+            return null
         }
         try {
             val channelId = config.channel ?: "default"
@@ -151,7 +155,7 @@ class NotifyOutput(
             if (isDup) {
                 LogManager.logWarn("INTERNAL", "Notify skipped (duplicated): $name")
                 callback?.invoke(true)
-                return
+                return null
             }
 
             if (LogManager.isDebugEnabled()) {
@@ -194,9 +198,11 @@ class NotifyOutput(
                     }
                 }
             job.invokeOnCompletion { cause -> if (cause != null) deliverOnce(false) }
+            return job
         } catch (e: Exception) {
             LogManager.logError("INTERNAL", "Notify error: $name - ${e.message}")
             callback?.invoke(false)
+            return null
         }
     }
 

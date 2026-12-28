@@ -147,7 +147,7 @@ internal fun buildLinkInputStatus(
         name = if (includeLinkIdInName) "${config.name} · $linkId" else config.name,
         type = ComponentType.LINK_INPUT,
         isEnabled = isEnabled,
-        isRunning = input?.isRunning() ?: false,
+        isRunning = (input?.isRunning() == true) && linkConnected,
         notEnabledReason = notEnabledReason,
         details = details
     )

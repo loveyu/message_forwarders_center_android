@@ -103,6 +103,11 @@ internal class GotifyReplayClient(
                     .build(),
             )
         activeCall = call
+        if (!isRunning()) {
+            runCatching { call.cancel() }
+            if (activeCall === call) activeCall = null
+            return null
+        }
         return try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {

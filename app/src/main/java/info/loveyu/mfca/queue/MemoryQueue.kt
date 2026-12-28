@@ -207,6 +207,8 @@ class MemoryQueue(
         synchronized(lifecycleLock) {
             if (!started.compareAndSet(false, true)) return
             stopped = false
+            // 取消 start() 前可能挂在初始 scope 上的遗留延迟任务，避免脱离后续 stop() 控制
+            scope.cancel()
             val activeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             val activeSignal = Channel<Unit>(Channel.CONFLATED)
             scope = activeScope

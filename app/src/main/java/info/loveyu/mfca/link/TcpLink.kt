@@ -318,66 +318,67 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     // ---- Send ----
 
     override fun send(data: ByteArray): Boolean {
-        return synchronized(sendLock) {
-            val currentSocket = socket
-            if (!connected.get() || currentSocket == null) {
-                LogManager.logDebug("TCP", "Cannot send for $id: not connected")
-                return@synchronized false
-            }
-            val writeCompleted = AtomicBoolean(false)
-            val timeoutFuture =
-                if (writeTimeoutMs > 0L) {
-                    writeTimeoutScheduler.schedule(
-                        {
-                            if (writeCompleted.compareAndSet(false, true)) {
-                                LogManager.logWarn("TCP", "Write timeout for $id (${writeTimeoutMs}ms), closing socket")
-                                closeSocketQuietly(currentSocket)
-                            }
-                        },
-                        writeTimeoutMs,
-                        TimeUnit.MILLISECONDS,
-                    )
-                } else {
-                    null
-                }
-            var writeFailed = false
-            try {
-                val framed = frameProtocol.frame(data)
-                val os = currentSocket.outputStream
-                os.write(framed)
-                os.flush()
-                if (!writeCompleted.compareAndSet(false, true)) {
-                    // 超时器已并发触发关闭 socket，按失败处理以便上层重试
-                    writeFailed = true
+        var stateChanged = false
+        val sent =
+            synchronized(sendLock) {
+                val currentSocket = socket
+                if (!connected.get() || currentSocket == null) {
+                    LogManager.logDebug("TCP", "Cannot send for $id: not connected")
                     return@synchronized false
                 }
-                LogManager.logDebug("TCP", "Sent frame for $id: ${frameProtocol.name}, size=${framed.size}")
-                true
-            } catch (e: Exception) {
-                writeCompleted.set(true)
-                writeFailed = true
-                LogManager.logError("TCP", "Send error for $id: ${e::class.java.simpleName}: ${e.message}")
-                errorListener?.invoke(e)
-                false
-            } finally {
-                timeoutFuture?.cancel(false)
-                if (writeFailed) {
-                    // 写异常或超时可能已写出半截帧，立即关闭并下线该 socket 防止破坏后续 LB/TLV 帧边界
-                    closeSocketQuietly(currentSocket)
-                    var stateChanged = false
-                    synchronized(connectionLock) {
-                        if (socket === currentSocket) {
-                            socket = null
-                            stateChanged = connected.getAndSet(false)
-                        }
+                val writeCompleted = AtomicBoolean(false)
+                val timeoutFuture =
+                    if (writeTimeoutMs > 0L) {
+                        writeTimeoutScheduler.schedule(
+                            {
+                                if (writeCompleted.compareAndSet(false, true)) {
+                                    LogManager.logWarn("TCP", "Write timeout for $id (${writeTimeoutMs}ms), closing socket")
+                                    closeSocketQuietly(currentSocket)
+                                }
+                            },
+                            writeTimeoutMs,
+                            TimeUnit.MILLISECONDS,
+                        )
+                    } else {
+                        null
                     }
-                    if (stateChanged) {
-                        LinkManager.notifyLinkStateChanged(id, connected = false)
-                        ForwardService.triggerTick()
+                var writeFailed = false
+                try {
+                    val framed = frameProtocol.frame(data)
+                    val os = currentSocket.outputStream
+                    os.write(framed)
+                    os.flush()
+                    if (!writeCompleted.compareAndSet(false, true)) {
+                        writeFailed = true
+                        return@synchronized false
+                    }
+                    LogManager.logDebug("TCP", "Sent frame for $id: ${frameProtocol.name}, size=${framed.size}")
+                    true
+                } catch (e: Exception) {
+                    writeCompleted.set(true)
+                    writeFailed = true
+                    LogManager.logError("TCP", "Send error for $id: ${e::class.java.simpleName}: ${e.message}")
+                    errorListener?.invoke(e)
+                    false
+                } finally {
+                    timeoutFuture?.cancel(false)
+                    if (writeFailed) {
+                        // 写异常或超时可能已写出半截帧，立即关闭并下线该 socket 防止破坏后续 LB/TLV 帧边界
+                        closeSocketQuietly(currentSocket)
+                        synchronized(connectionLock) {
+                            if (socket === currentSocket) {
+                                socket = null
+                                stateChanged = connected.getAndSet(false)
+                            }
+                        }
                     }
                 }
             }
+        if (stateChanged) {
+            LinkManager.notifyLinkStateChanged(id, connected = false)
+            ForwardService.triggerTick()
         }
+        return sent
     }
 
     override fun send(text: String): Boolean = send(text.toByteArray())

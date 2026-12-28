@@ -115,17 +115,28 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
                         cacheUrl(cacheKey, uploaded)
                         return@withContext uploaded
                     }
-                    failureCooldownUntilMs[cacheKey] = MonotonicClock.elapsedRealtimeMs() + 30_000L
+                    recordFailureCooldown(cacheKey)
                     null
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failureCooldownUntilMs[cacheKey] = MonotonicClock.elapsedRealtimeMs() + 30_000L
+                recordFailureCooldown(cacheKey)
                 LogManager.logWarn("ENRICH", "iconUpload failed for md5=$iconMd5: ${e.message}")
                 null
             }
         }
+    }
+
+    private fun recordFailureCooldown(cacheKey: String) {
+        val now = MonotonicClock.elapsedRealtimeMs()
+        if (failureCooldownUntilMs.size >= 512) {
+            failureCooldownUntilMs.entries.removeIf { it.value <= now }
+            if (failureCooldownUntilMs.size >= 512) {
+                failureCooldownUntilMs.clear()
+            }
+        }
+        failureCooldownUntilMs[cacheKey] = now + 30_000L
     }
 
     private fun cacheMemoryOnly(md5: String, url: String) {
@@ -142,6 +153,7 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
 
     fun clearCache() {
         memoryCache.clear()
+        failureCooldownUntilMs.clear()
         dbHelper?.clear()
     }
 

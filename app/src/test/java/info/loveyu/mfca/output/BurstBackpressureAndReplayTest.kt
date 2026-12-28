@@ -149,4 +149,26 @@ class BurstBackpressureAndReplayTest {
         assertNull(filter.shouldDrop(makeEvent("com.example.app1")))
         assertEquals("deduped", filter.shouldDrop(makeEvent("com.example.app600")))
     }
+
+    @Test
+    fun `multi output delegates canQueueWhenUnavailable to sub outputs`() {
+        val unavailableNoQueue =
+            object : Output {
+                override val name = "sub1"
+                override val type = OutputType.mqtt
+                override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) = Unit
+                override fun isAvailable(): Boolean = false
+            }
+        val unavailableWithQueue =
+            object : Output {
+                override val name = "sub2"
+                override val type = OutputType.mqtt
+                override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) = Unit
+                override fun isAvailable(): Boolean = false
+                override fun canQueueWhenUnavailable(): Boolean = true
+            }
+
+        assertFalse(MultiOutput("m_none", listOf(unavailableNoQueue)).canQueueWhenUnavailable())
+        assertTrue(MultiOutput("m_any", listOf(unavailableNoQueue, unavailableWithQueue)).canQueueWhenUnavailable())
+    }
 }

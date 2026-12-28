@@ -213,6 +213,7 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
      */
     fun clearCache() {
         appIconCache.clear()
+        failureCooldownUntilMs.clear()
         LogManager.logDebug("ENRICH", "GotifyIconEnricher cache cleared")
     }
 

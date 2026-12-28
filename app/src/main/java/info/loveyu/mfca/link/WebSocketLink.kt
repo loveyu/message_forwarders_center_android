@@ -20,6 +20,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import okio.utf8Size
 
 /**
  * WebSocket 连接实现（由 LinkManager 驱动重连，支持 Gotify `/stream` 协议）。
@@ -344,7 +345,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
             LogManager.logWarn("WS", "Cannot send for $id: not connected")
             return false
         }
-        val payloadBytes = text.toByteArray(Charsets.UTF_8).size
+        val payloadBytes = text.utf8Size()
         val queued = ws.queueSize()
         if (queued + payloadBytes > MAX_SAFE_QUEUE_BYTES) {
             LogManager.logWarn("WS", "Send backpressure triggered for $id: queueSize=${queued}B + ${payloadBytes}B > ${MAX_SAFE_QUEUE_BYTES}B")

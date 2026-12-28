@@ -138,16 +138,23 @@ object OutputManager {
                     val markedItem = item.copy(metadata = item.metadata + ("_inQueue" to "true"))
                     val timeoutMs = 90_000L
                     when (target) {
-                        is HttpOutput -> {
+                        is HttpOutput, is MqttOutput, is TcpOutput, is WebSocketOutput -> {
                             val result = CompletableDeferred<OutputResult>()
-                            val sendJob = target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                            val sendJob =
+                                when (target) {
+                                    is HttpOutput -> target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                                    is MqttOutput -> target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                                    is TcpOutput -> target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                                    is WebSocketOutput -> target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                                    else -> null
+                                }
                             val outcome =
                                 try {
                                     kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() }
                                 } finally {
-                                    // 90s 超时或队列停机取消时主动中止在途 HTTP 请求与重试，防止与队列重投并行双发
+                                    // 90s 超时或队列停机取消时主动中止在途请求，防止与队列重投并行双发
                                     if (!result.isCompleted) {
-                                        sendJob.cancel()
+                                        sendJob?.cancel()
                                     }
                                 }
                             when (outcome) {
@@ -161,15 +168,9 @@ object OutputManager {
                                 OutputResult.Unavailable, null -> false
                             }
                         }
-                        is MqttOutput, is TcpOutput, is WebSocketOutput -> {
+                        is NotifyOutput -> {
                             val result = CompletableDeferred<Boolean>()
-                            val sendJob =
-                                when (target) {
-                                    is MqttOutput -> target.sendAsync(markedItem) { ok -> result.complete(ok) }
-                                    is TcpOutput -> target.sendAsync(markedItem) { ok -> result.complete(ok) }
-                                    is WebSocketOutput -> target.sendAsync(markedItem) { ok -> result.complete(ok) }
-                                    else -> null
-                                }
+                            val sendJob = target.sendAsync(markedItem) { ok -> result.complete(ok) }
                             try {
                                 kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() } ?: false
                             } finally {

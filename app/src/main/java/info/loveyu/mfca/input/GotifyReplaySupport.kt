@@ -51,6 +51,7 @@ internal class GotifyReplaySupport(
     private var stateLoaded = false
     private var syncInProgress = false
     private var resyncNeeded = false
+    private var pendingReconnectSync = false
     private var lifecycleEpoch = 0L
     private var lastSeenId = 0L
 
@@ -71,6 +72,7 @@ internal class GotifyReplaySupport(
             lifecycleEpoch++
             syncInProgress = false
             resyncNeeded = false
+            pendingReconnectSync = false
             // 启动前同步加载本地持久化水位，防止实时消息在 scheduleSync 前抢跑覆盖旧水位
             if (!stateLoaded && replayConfig.persistState && prefs.contains(stateKey)) {
                 lastSeenId = prefs.getLong(stateKey, 0L)
@@ -95,6 +97,7 @@ internal class GotifyReplaySupport(
                 lifecycleEpoch++
                 syncInProgress = false
                 resyncNeeded = false
+                pendingReconnectSync = false
                 pendingInputs.clear()
                 scope.also { scope = null }
             }
@@ -132,6 +135,9 @@ internal class GotifyReplaySupport(
                 if (!running || activeScope == null) return
                 if (syncInProgress) {
                     resyncNeeded = true
+                    if (reason == "connected") {
+                        pendingReconnectSync = true
+                    }
                     return
                 }
                 syncInProgress = true
@@ -144,6 +150,8 @@ internal class GotifyReplaySupport(
             var syncSucceeded = false
             try {
                 while (true) {
+                    // 每轮同步（含 coalesced_reconnect）均重置成功标志，防止前轮成功掩盖后轮失败误推水位
+                    syncSucceeded = false
                     ensureActive()
                     if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
                     if (!ForwardService.isReceivingEnabled) {
@@ -214,6 +222,7 @@ internal class GotifyReplaySupport(
                                 if (pendingInputs.isEmpty()) {
                                     if (resyncNeeded) {
                                         resyncNeeded = false
+                                        pendingReconnectSync = false
                                         currentReason = "coalesced_reconnect"
                                         null
                                     } else {
@@ -243,7 +252,9 @@ internal class GotifyReplaySupport(
             } catch (e: Exception) {
                 LogManager.logWarn("REPLAY", "Replay sync failed for ${config.name}: ${e.message}")
             } finally {
-                // 异常或失败退出时排空 pendingInputs，但 syncSucceeded=false 时绝不推进覆盖未追赶的旧水位
+                // 异常或失败退出时排空 pendingInputs，但 syncSucceeded=false 时绝不推进覆盖未追赶的旧水位；
+                // 若期间收到了新的外部 connected 事件，在退出后补发一次重同步避免漏拉
+                var triggerFollowUpReconnect = false
                 while (true) {
                     val batch: List<PendingInput> =
                         synchronized(lock) {
@@ -251,8 +262,12 @@ internal class GotifyReplaySupport(
                                 emptyList()
                             } else if (!running || pendingInputs.isEmpty()) {
                                 if (!running) pendingInputs.clear()
+                                if (running && pendingReconnectSync) {
+                                    triggerFollowUpReconnect = true
+                                }
                                 syncInProgress = false
                                 resyncNeeded = false
+                                pendingReconnectSync = false
                                 emptyList()
                             } else {
                                 val queued = pendingInputs.toList()
@@ -270,6 +285,9 @@ internal class GotifyReplaySupport(
                             advanceWatermark = syncSucceeded,
                         )
                     }
+                }
+                if (triggerFollowUpReconnect) {
+                    scheduleSync("coalesced_reconnect")
                 }
             }
         }

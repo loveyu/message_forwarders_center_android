@@ -101,6 +101,13 @@ class Udp2RawInput(
             }
             registry[config.name] = logFile
 
+            // 若前一次 stop() 正在锁外等待旧进程退出，此处先短等旧进程彻底退出再启动，防原生单实例库返回 -2
+            val waitOldEnd = System.currentTimeMillis() + 1500L
+            while (plugin.isRunning() && lifecycleEpoch.get() == myEpoch && System.currentTimeMillis() < waitOldEnd) {
+                Thread.sleep(100)
+            }
+            if (lifecycleEpoch.get() != myEpoch) return
+
             LogManager.logInfo("UDP2RAW", "Starting udp2raw '${config.name}': ${info.loveyu.mfca.util.SensitiveRedactor.redactCliArgs(resolvedArgs)}")
 
             val ret = plugin.start(resolvedArgs, logFile.absolutePath)
@@ -165,16 +172,16 @@ class Udp2RawInput(
     private var currentRunStopped: java.util.concurrent.atomic.AtomicBoolean? = null
 
     override fun stop() {
-        lifecycleEpoch.incrementAndGet()
+        val stopEpoch = lifecycleEpoch.incrementAndGet()
         synchronized(lock) {
             currentRunStopped?.set(true)
             running = false
             activeInstances.remove(config.name)
             plugin.stop()
         }
-        // 在锁外短等待进程退出，避免与 startInternal 持锁互斥阻塞 LinkNetworkMonitor 单线程切网队列
+        // 在锁外短等待进程退出，并按 lifecycleEpoch 守卫避免与并发重新 start() 撞车
         val deadline = System.currentTimeMillis() + 1500
-        while (plugin.isRunning() && System.currentTimeMillis() < deadline) {
+        while (lifecycleEpoch.get() == stopEpoch && plugin.isRunning() && System.currentTimeMillis() < deadline) {
             Thread.sleep(100)
         }
     }

@@ -245,7 +245,7 @@ class HttpOutput(
 
                     override fun onResponse(call: Call, response: Response) {
                         if (cont.isActive) {
-                            cont.resume(response)
+                            cont.resume(response) { _, value, _ -> runCatching { value.close() } }
                         } else {
                             runCatching { response.close() }
                         }
