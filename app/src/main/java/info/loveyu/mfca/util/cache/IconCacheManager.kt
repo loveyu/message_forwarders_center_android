@@ -3,6 +3,7 @@ package info.loveyu.mfca.util.cache
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.core.content.ContextCompat
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.SensitiveRedactor
@@ -25,6 +26,12 @@ class IconCacheManager private constructor(private val context: Context) {
         File(context.cacheDir, "icons").apply { mkdirs() }
     }
     private val downloadLocks = Array(16) { ReentrantLock() }
+
+    // 4MB 内存 Bitmap 缓存，避免突发通知并发重复从磁盘解码同一图标
+    private val memoryCache =
+        object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+        }
 
     private fun lockFor(key: String): ReentrantLock =
         downloadLocks[(key.hashCode() and Int.MAX_VALUE) % downloadLocks.size]
@@ -53,7 +60,12 @@ class IconCacheManager private constructor(private val context: Context) {
     suspend fun getIcon(iconUrl: String?, fixedIconId: String?): Bitmap? = withContext(Dispatchers.IO) {
         // 如果配置了固定图标，优先使用固定图标
         if (fixedIconId != null) {
-            getFixedIcon(fixedIconId)?.let { return@withContext it }
+            val fixedKey = "fixed:$fixedIconId"
+            memoryCache.get(fixedKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+            getFixedIcon(fixedIconId)?.let {
+                memoryCache.put(fixedKey, it)
+                return@withContext it
+            }
         }
 
         // 如果没有图标 URL，返回 null
@@ -61,22 +73,24 @@ class IconCacheManager private constructor(private val context: Context) {
             return@withContext null
         }
 
+        memoryCache.get(iconUrl)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+
         // 检查是否是 URL
         if (!iconUrl.startsWith("http://") && !iconUrl.startsWith("https://")) {
             // 假设是本地路径，尝试加载
-            return@withContext loadLocalIcon(iconUrl)
+            return@withContext loadLocalIcon(iconUrl)?.also { memoryCache.put(iconUrl, it) }
         }
 
         // 检查缓存
         dbHelper.getCache(iconUrl)?.let { cachedPath ->
             val file = File(cachedPath)
             if (file.exists()) {
-                return@withContext loadBitmapFromFile(file)
+                return@withContext loadBitmapFromFile(file)?.also { memoryCache.put(iconUrl, it) }
             }
         }
 
         // 下载图标
-        downloadAndCacheIcon(iconUrl)
+        downloadAndCacheIcon(iconUrl)?.also { memoryCache.put(iconUrl, it) }
     }
 
     /**
@@ -236,6 +250,7 @@ class IconCacheManager private constructor(private val context: Context) {
      * 清理所有缓存
      */
     fun clearAll() {
+        memoryCache.evictAll()
         // 删除缓存目录中的文件
         cacheDir.listFiles()?.forEach { it.delete() }
         // 清理数据库记录

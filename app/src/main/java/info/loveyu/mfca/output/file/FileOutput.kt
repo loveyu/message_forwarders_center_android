@@ -59,6 +59,11 @@ class FileOutput(
     @Volatile private var configuredMaxIdleMs: Long = 5 * 60 * 1000L // 默认 5 分钟
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        if (!isAvailable()) {
+            LogManager.logDebug("FILE", "[$name] Skipping: network conditions not met")
+            callback?.invoke(false)
+            return
+        }
         try {
             val basePath = StoragePathResolver.resolvePath(context, config.basePath ?: "data://output")
             val options = config.options ?: emptyMap()
@@ -127,9 +132,13 @@ class FileOutput(
                 var written = false
                 for (attempt in 0 until 3) {
                     if (closed) break
-                    val handle = handles.computeIfAbsent(resolvedPath) {
-                        BufferedFileHandle(resolvedPath, effectiveBufferSize, name)
-                    }
+                    val handle =
+                        handles[resolvedPath] ?: run {
+                            evictOldestHandleIfNeeded()
+                            handles.computeIfAbsent(resolvedPath) {
+                                BufferedFileHandle(resolvedPath, effectiveBufferSize, name)
+                            }
+                        }
                     if (closed) {
                         if (handles.remove(resolvedPath, handle)) {
                             handle.close()
@@ -181,10 +190,11 @@ class FileOutput(
             return expandVariables(configFileName, item)
         }
 
-        // 默认文件名：仅在此场景下 autoExtension 生效
+        // 默认文件名：追加单调自增序号避免同毫秒突发写入碰撞失败
         val timestamp = System.currentTimeMillis()
+        val seq = fileNameSequence.incrementAndGet()
         val extension = if (options["autoExtension"] == true) ".dat" else ""
-        return "msg_$timestamp$extension"
+        return "msg_${timestamp}_$seq$extension"
     }
 
     /**
@@ -378,7 +388,19 @@ class FileOutput(
         }
     }
 
+    private fun evictOldestHandleIfNeeded() {
+        while (handles.size >= MAX_OPEN_HANDLES) {
+            val oldest = handles.entries.minByOrNull { it.value.lastAccessMs } ?: return
+            if (handles.remove(oldest.key, oldest.value)) {
+                oldest.value.close()
+                LogManager.logDebug("FILE", "Evicted oldest open handle for $name: ${oldest.key}")
+            }
+        }
+    }
+
     companion object {
+        private const val MAX_OPEN_HANDLES = 64
+        private val fileNameSequence = java.util.concurrent.atomic.AtomicLong(0L)
         private val VARIABLE_REGEX = Regex("""\{(\w[\w.]*)\}""")
     }
 }

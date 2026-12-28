@@ -87,12 +87,24 @@ class ClipboardOutput(
         private val logHistoryLock = Any()
         private val logHistory = mutableMapOf<String, ArrayDeque<String>>()
         private const val MAX_LOG_ENTRIES = 3
+        // 低于 Android 1MB Binder 事务硬上限，防大剪贴板负载抛 TransactionTooLargeException
+        internal const val MAX_BINDER_CLIP_BYTES = 512 * 1024
 
         @Synchronized
         private fun sha1(text: String): String = ClipboardHistoryDbHelper.sha1(text)
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        if (!isAvailable()) {
+            LogManager.logDebug("CLIPBOARD", "[$name] Skipping: network conditions not met")
+            callback?.invoke(false)
+            return
+        }
+        if (item.data.size > MAX_BINDER_CLIP_BYTES) {
+            LogManager.logWarn("INTERNAL", "Clipboard write rejected ($name): payload ${item.data.size}B > ${MAX_BINDER_CLIP_BYTES}B Binder limit")
+            callback?.invoke(false)
+            return
+        }
         var reservedEntry: Pair<String, Long>? = null
         try {
             val text = item.text

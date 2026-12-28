@@ -246,7 +246,15 @@ internal class NotificationDedupPreFilter(
         val timestampMs: Long,
     )
 
-    private val lastByPackage = HashMap<String, CachedEntry>()
+    private val lastByPackage =
+        object : LinkedHashMap<String, CachedEntry>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
+                size > MAX_DEDUP_CACHE_SIZE
+        }
+
+    companion object {
+        private const val MAX_DEDUP_CACHE_SIZE = 500
+    }
 
     @Synchronized
     override fun shouldDrop(event: CapturedNotificationEvent): String? {
@@ -270,10 +278,6 @@ internal class NotificationDedupPreFilter(
         }
 
         lastByPackage[event.packageName] = CachedEntry(event.title, event.content, now)
-        if (lastByPackage.size > 500) {
-            val cutoff = now - windowMs * 2
-            lastByPackage.entries.removeAll { it.value.timestampMs < cutoff }
-        }
         return null
     }
 

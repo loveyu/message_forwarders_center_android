@@ -22,6 +22,12 @@ interface Output {
     val queueRef: QueueRefConfig?
         get() = null
 
+    /**
+     * 当常规 [isAvailable] 为 false（例如 Link 暂时未连接）但网络条件满足且已配置队列/失败队列时，
+     * 允许规则引擎放行进入队列或 onFailureQueue 异步补偿，避免断链重连窗口静默丢消息。
+     */
+    fun canQueueWhenUnavailable(): Boolean = false
+
     fun send(item: QueueItem, callback: ((Boolean) -> Unit)? = null)
     fun isAvailable(): Boolean
 
@@ -64,6 +70,31 @@ internal fun resolveLinkOutputUnavailableReason(
         return "link [$linkId] 未连接"
     }
     return null
+}
+
+/** 对退避延迟施加 ±20% 随机抖动，打散突发失败后的同步重试惊群。 */
+internal fun applyRetryJitterMs(
+    delayMs: Long,
+    jitterRatio: Double = 0.2,
+    randomUnit: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble(),
+): Long {
+    val safeDelay = delayMs.coerceAtLeast(100L)
+    val clampedRatio = jitterRatio.coerceIn(0.0, 0.5)
+    val factor = 1.0 - clampedRatio + (randomUnit.coerceIn(0.0, 1.0) * 2.0 * clampedRatio)
+    return (safeDelay * factor).toLong().coerceAtLeast(100L)
+}
+
+/** 轻度指数退避（最多放大 8 倍，上限 [maxBackoffMs]）并附加随机抖动。 */
+internal fun computeJitteredRetryDelayMs(
+    baseIntervalMs: Long,
+    attempt: Int,
+    maxBackoffMs: Long = 30_000L,
+): Long {
+    val safeBase = baseIntervalMs.coerceAtLeast(100L)
+    val shift = (attempt - 1).coerceIn(0, 3)
+    val mult = 1L shl shift
+    val baseBackoff = if (safeBase > maxBackoffMs / mult) maxBackoffMs else minOf(safeBase * mult, maxBackoffMs)
+    return applyRetryJitterMs(baseBackoff)
 }
 
 /**

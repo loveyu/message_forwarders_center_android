@@ -60,7 +60,16 @@ internal class SystemSmsCallCollector(
             workerThread = thread
             workerHandler = handler
             contactHelper = SystemCallContactHelper(context)
-            contactExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } }
+            contactExecutor =
+                ThreadPoolExecutor(
+                    1,
+                    1,
+                    0L,
+                    TimeUnit.MILLISECONDS,
+                    LinkedBlockingQueue(64),
+                    { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } },
+                    ThreadPoolExecutor.DiscardOldestPolicy(),
+                )
             smsEventExecutor =
                 ThreadPoolExecutor(
                     1,

@@ -171,10 +171,11 @@ class Udp2RawInput(
             running = false
             activeInstances.remove(config.name)
             plugin.stop()
-            val deadline = System.currentTimeMillis() + 1500
-            while (plugin.isRunning() && System.currentTimeMillis() < deadline) {
-                Thread.sleep(100)
-            }
+        }
+        // 在锁外短等待进程退出，避免与 startInternal 持锁互斥阻塞 LinkNetworkMonitor 单线程切网队列
+        val deadline = System.currentTimeMillis() + 1500
+        while (plugin.isRunning() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100)
         }
     }
 

@@ -5,40 +5,36 @@ import info.loveyu.mfca.config.models.LinkInputConfig
 import info.loveyu.mfca.config.models.ReplayConfig
 import info.loveyu.mfca.config.models.ReplayProvider
 import info.loveyu.mfca.link.LinkManager
+import info.loveyu.mfca.service.ForwardService
+import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.http.GotifyApiConfig
 import info.loveyu.mfca.util.http.GotifyApiSupport
-import info.loveyu.mfca.util.LogManager
+import java.util.ArrayDeque
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONObject
-import java.util.ArrayDeque
-import java.util.concurrent.TimeUnit
 
 internal class GotifyReplaySupport(
     context: Context,
     private val config: LinkInputConfig,
-    private val dispatchMessage: (InputMessage) -> Unit
+    private val dispatchMessage: (InputMessage) -> Unit,
 ) {
     private data class PendingInput(
         val data: ByteArray,
-        val headers: Map<String, String>
+        val headers: Map<String, String>,
     )
 
-    private data class ReplayPayload(
-        val id: Long,
-        val json: String
-    )
-
-    private data class MessagePage(
-        val messages: List<ReplayPayload>,
-        val nextSince: Long?
-    )
+    private enum class EnsureStateResult {
+        READY_TO_CATCH_UP,
+        INITIALIZED_BASELINE,
+        FAILED,
+    }
 
     private val replayConfig: ReplayConfig = config.replay!!
     private val prefs = context.getSharedPreferences("mfca_prefs", Context.MODE_PRIVATE)
@@ -51,8 +47,7 @@ internal class GotifyReplaySupport(
         }
     }
 
-    @Volatile
-    private var running = false
+    @Volatile private var running = false
     private var stateLoaded = false
     private var syncInProgress = false
     private var resyncNeeded = false
@@ -60,6 +55,13 @@ internal class GotifyReplaySupport(
     private var lastSeenId = 0L
 
     private val stateKey = "gotify_replay_last_seen:${config.name}:${config.linkId}"
+    private val replayClient =
+        GotifyReplayClient(
+            appContext = context.applicationContext,
+            config = config,
+            isRunning = { running },
+            extractIdFromJson = ::extractMessageId,
+        )
 
     fun start() {
         if (!isEnabled(config)) return
@@ -69,11 +71,18 @@ internal class GotifyReplaySupport(
             lifecycleEpoch++
             syncInProgress = false
             resyncNeeded = false
+            // 启动前同步加载本地持久化水位，防止实时消息在 scheduleSync 前抢跑覆盖旧水位
+            if (!stateLoaded && replayConfig.persistState && prefs.contains(stateKey)) {
+                lastSeenId = prefs.getLong(stateKey, 0L)
+                stateLoaded = true
+            }
             scope?.cancel()
             scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         }
         LinkManager.addLinkStateListener(linkStateListener)
-        if (LinkManager.getLink(config.linkId)?.isConnected() == true) {
+        val alreadyConnected = LinkManager.getLink(config.linkId)?.isConnected() == true
+        val alreadySyncing = synchronized(lock) { syncInProgress }
+        if (alreadyConnected && !alreadySyncing) {
             scheduleSync("startup")
         }
     }
@@ -89,6 +98,7 @@ internal class GotifyReplaySupport(
                 pendingInputs.clear()
                 scope.also { scope = null }
             }
+        replayClient.cancelActiveCall()
         scopeToCancel?.cancel()
         LinkManager.removeLinkStateListener(linkStateListener)
     }
@@ -112,7 +122,7 @@ internal class GotifyReplaySupport(
             }
         }
 
-        deliverRealtimeMessage(data.copyOf(), headers, messageId)
+        deliverRealtimeMessage(data.copyOf(), headers, messageId, advanceWatermark = true)
     }
 
     private fun scheduleSync(reason: String) {
@@ -131,29 +141,69 @@ internal class GotifyReplaySupport(
 
         activeScope.launch {
             var currentReason = reason
+            var syncSucceeded = false
             try {
                 while (true) {
+                    ensureActive()
                     if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
+                    if (!ForwardService.isReceivingEnabled) {
+                        LogManager.logDebug("REPLAY", "Global receiving paused, skipping Gotify replay for ${config.name}")
+                        return@launch
+                    }
                     val apiConfig = GotifyApiSupport.resolveApiConfig(config.linkId, replayConfig)
                     if (apiConfig == null) {
                         LogManager.logWarn("REPLAY", "No Gotify API config for ${config.name} (${config.linkId}), skipping replay")
                         return@launch
                     }
 
-                    val shouldCatchUp = ensureStateLoaded(apiConfig)
-                    if (shouldCatchUp) {
-                        val sinceId = synchronized(lock) { lastSeenId }
-                        val missingMessages = fetchMissingMessages(apiConfig, sinceId)
-                        if (missingMessages.isNotEmpty()) {
-                            LogManager.logInfo("REPLAY", "Replaying ${missingMessages.size} Gotify messages for ${config.name} after $currentReason")
+                    when (ensureStateLoaded(apiConfig)) {
+                        EnsureStateResult.FAILED -> {
+                            LogManager.logWarn("REPLAY", "Baseline init failed for ${config.name}, will retry on next reconnect")
+                            return@launch
                         }
-                        missingMessages.forEach { payload ->
-                            if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
-                            deliverReplayPayload(payload)
+                        EnsureStateResult.INITIALIZED_BASELINE -> {
+                            syncSucceeded = true
+                        }
+                        EnsureStateResult.READY_TO_CATCH_UP -> {
+                            val sinceId = synchronized(lock) { lastSeenId }
+                            val missingMessages =
+                                replayClient.fetchMissingMessages(
+                                    apiConfig = apiConfig,
+                                    lastProcessedId = sinceId,
+                                    rawPageSize = replayConfig.pageSize,
+                                    rawMaxPages = replayConfig.maxPages,
+                                    rawMaxMessages = replayConfig.maxMessages,
+                                )
+                            if (missingMessages == null) {
+                                LogManager.logWarn("REPLAY", "Replay fetch aborted mid-pagination for ${config.name}, preserving watermark id=$sinceId")
+                                return@launch
+                            }
+                            if (missingMessages.isNotEmpty()) {
+                                LogManager.logInfo("REPLAY", "Replaying ${missingMessages.size} Gotify messages for ${config.name} after $currentReason")
+                            }
+                            var persistedId: Long? = null
+                            try {
+                                missingMessages.forEachIndexed { idx, payload ->
+                                    ensureActive()
+                                    if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
+                                    if (!ForwardService.isReceivingEnabled) {
+                                        LogManager.logDebug("REPLAY", "Receiving paused mid-replay for ${config.name}, stopping at id=${persistedId ?: sinceId}")
+                                        return@launch
+                                    }
+                                    if (deliverReplayPayload(payload)) {
+                                        persistedId = payload.id
+                                    }
+                                    if (idx + 1 < missingMessages.size) {
+                                        delay(REPLAY_THROTTLE_MS)
+                                    }
+                                }
+                                syncSucceeded = true
+                            } finally {
+                                persistedId?.let { persistLastSeenId(it) }
+                            }
                         }
                     }
 
-                    // 先保持 syncInProgress=true 循环排空 pendingInputs，防止实时消息超车推进 lastSeenId 丢弃排队消息
                     while (true) {
                         val batch =
                             synchronized(lock) {
@@ -176,21 +226,24 @@ internal class GotifyReplaySupport(
                                     queued
                                 }
                             }
-                        if (batch == null) break // 触发补跑一轮重同步
+                        if (batch == null) break
                         batch.forEach { pendingInput ->
                             if (synchronized(lock) { !running || lifecycleEpoch != myEpoch }) return@launch
                             deliverRealtimeMessage(
                                 data = pendingInput.data,
                                 headers = pendingInput.headers,
                                 messageId = extractMessageId(pendingInput.data),
+                                advanceWatermark = true,
                             )
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LogManager.logWarn("REPLAY", "Replay sync failed for ${config.name}: ${e.message}")
             } finally {
-                // 异常退出路径兜底排空并按代次复位 syncInProgress
+                // 异常或失败退出时排空 pendingInputs，但 syncSucceeded=false 时绝不推进覆盖未追赶的旧水位
                 while (true) {
                     val batch: List<PendingInput> =
                         synchronized(lock) {
@@ -214,6 +267,7 @@ internal class GotifyReplaySupport(
                             data = pendingInput.data,
                             headers = pendingInput.headers,
                             messageId = extractMessageId(pendingInput.data),
+                            advanceWatermark = syncSucceeded,
                         )
                     }
                 }
@@ -221,9 +275,9 @@ internal class GotifyReplaySupport(
         }
     }
 
-    private fun ensureStateLoaded(apiConfig: GotifyApiConfig): Boolean {
+    private fun ensureStateLoaded(apiConfig: GotifyApiConfig): EnsureStateResult {
         synchronized(lock) {
-            if (stateLoaded) return true
+            if (stateLoaded) return EnsureStateResult.READY_TO_CATCH_UP
         }
 
         if (replayConfig.persistState && prefs.contains(stateKey)) {
@@ -233,124 +287,54 @@ internal class GotifyReplaySupport(
                 stateLoaded = true
             }
             LogManager.logDebug("REPLAY", "Loaded persisted Gotify replay state for ${config.name}: id=$persistedId")
-            return true
+            return EnsureStateResult.READY_TO_CATCH_UP
         }
 
-        val latestId = fetchLatestMessageId(apiConfig) ?: 0L
+        val page = replayClient.fetchPage(apiConfig, limit = 1, since = null) ?: return EnsureStateResult.FAILED
+        val latestId = page.messages.firstOrNull()?.id ?: 0L
         synchronized(lock) {
             lastSeenId = latestId
             stateLoaded = true
         }
         persistLastSeenId(latestId)
         LogManager.logInfo("REPLAY", "Initialized Gotify replay baseline for ${config.name}: id=$latestId")
-        return false
+        return EnsureStateResult.INITIALIZED_BASELINE
     }
 
-    private fun fetchLatestMessageId(apiConfig: GotifyApiConfig): Long? {
-        return fetchPage(apiConfig, limit = 1, since = null)?.messages?.firstOrNull()?.id
-    }
-
-    private fun fetchMissingMessages(apiConfig: GotifyApiConfig, lastProcessedId: Long): List<ReplayPayload> {
-        val result = mutableListOf<ReplayPayload>()
-        var since: Long? = null
-        var pageCount = 0
-
-        while (pageCount < replayConfig.maxPages && result.size < replayConfig.maxMessages) {
-            val page = fetchPage(apiConfig, replayConfig.pageSize, since) ?: break
-            if (page.messages.isEmpty()) break
-
-            val filtered = page.messages.filter { it.id > lastProcessedId }
-            if (filtered.isEmpty()) break
-
-            val remaining = replayConfig.maxMessages - result.size
-            result.addAll(filtered.take(remaining))
-            pageCount++
-
-            if (filtered.size != page.messages.size || page.nextSince == null) {
-                break
-            }
-            since = page.nextSince
-        }
-
-        return result.asReversed()
-    }
-
-    private fun fetchPage(apiConfig: GotifyApiConfig, limit: Int, since: Long?): MessagePage? {
-        val url = buildMessagesUrl(apiConfig, limit, since) ?: return null
-        return try {
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("X-Gotify-Key", apiConfig.token)
-                .get()
-                .build()
-            sharedClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    LogManager.logWarn("REPLAY", "Gotify API returned ${response.code} for ${url.encodedPath}")
-                    return null
-                }
-                val body = response.body?.string() ?: return null
-                parsePage(body)
-            }
-        } catch (e: Exception) {
-            LogManager.logWarn("REPLAY", "Failed to call Gotify API for ${config.name}: ${e.message}")
-            null
-        }
-    }
-
-    private fun buildMessagesUrl(apiConfig: GotifyApiConfig, limit: Int, since: Long?) =
-        apiConfig.baseUrl.toHttpUrlOrNull()?.newBuilder()?.apply {
-            apiConfig.applicationId?.let {
-                addPathSegment("application")
-                addPathSegment(it.toString())
-            }
-            addPathSegment("message")
-            addQueryParameter("limit", limit.toString())
-            if (since != null && since > 0L) {
-                addQueryParameter("since", since.toString())
-            }
-        }?.build()
-
-    private fun parsePage(body: String): MessagePage {
-        val root = JSONObject(body)
-        val messagesJson = root.optJSONArray("messages")
-        val messages = mutableListOf<ReplayPayload>()
-        if (messagesJson != null) {
-            for (index in 0 until messagesJson.length()) {
-                val message = messagesJson.optJSONObject(index) ?: continue
-                val id = extractMessageId(message) ?: continue
-                messages.add(ReplayPayload(id = id, json = message.toString()))
-            }
-        }
-
-        val paging = root.optJSONObject("paging")
-        val nextSince = if (paging != null && paging.optString("next").isNotBlank()) {
-            paging.optLong("since").takeIf { it > 0L }
-        } else {
-            null
-        }
-        return MessagePage(messages = messages, nextSince = nextSince)
-    }
-
-    private fun deliverReplayPayload(payload: ReplayPayload) {
-        if (!markSeenIfNew(payload.id)) return
-        val headers = mutableMapOf(
-            "gotify_replay" to "true",
-            "gotify_replay_source" to "gotifyApi",
-            "gotify_message_id" to payload.id.toString()
-        )
+    private fun deliverReplayPayload(payload: GotifyReplayPayload): Boolean {
+        if (!markSeenIfNew(payload.id, persistImmediately = false)) return false
+        val headers =
+            mutableMapOf(
+                "gotify_replay" to "true",
+                "gotify_replay_source" to "gotifyApi",
+                "gotify_message_id" to payload.id.toString(),
+            )
         dispatchMessage(
             InputMessage(
                 source = config.name,
                 data = payload.json.toByteArray(),
-                headers = headers
-            )
+                headers = headers,
+            ),
         )
+        return true
     }
 
-    private fun deliverRealtimeMessage(data: ByteArray, headers: Map<String, String>, messageId: Long?) {
-        if (messageId != null && !markSeenIfNew(messageId)) {
-            LogManager.logDebug("REPLAY", "Skipped duplicate Gotify message for ${config.name}: id=$messageId")
-            return
+    private fun deliverRealtimeMessage(
+        data: ByteArray,
+        headers: Map<String, String>,
+        messageId: Long?,
+        advanceWatermark: Boolean,
+    ) {
+        if (messageId != null) {
+            if (advanceWatermark) {
+                if (!markSeenIfNew(messageId, persistImmediately = true)) {
+                    LogManager.logDebug("REPLAY", "Skipped duplicate Gotify message for ${config.name}: id=$messageId")
+                    return
+                }
+            } else if (synchronized(lock) { stateLoaded && messageId <= lastSeenId }) {
+                LogManager.logDebug("REPLAY", "Skipped duplicate Gotify message for ${config.name}: id=$messageId")
+                return
+            }
         }
 
         val mergedHeaders = headers.toMutableMap()
@@ -360,7 +344,7 @@ internal class GotifyReplaySupport(
         dispatchMessage(InputMessage(source = config.name, data = data, headers = mergedHeaders))
     }
 
-    private fun markSeenIfNew(messageId: Long): Boolean {
+    private fun markSeenIfNew(messageId: Long, persistImmediately: Boolean): Boolean {
         synchronized(lock) {
             if (stateLoaded && messageId <= lastSeenId) {
                 return false
@@ -368,7 +352,9 @@ internal class GotifyReplaySupport(
             if (messageId > lastSeenId) {
                 lastSeenId = messageId
                 stateLoaded = true
-                persistLastSeenId(messageId)
+                if (persistImmediately) {
+                    persistLastSeenId(messageId)
+                }
             }
             return true
         }
@@ -379,13 +365,12 @@ internal class GotifyReplaySupport(
         prefs.edit().putLong(stateKey, messageId).apply()
     }
 
-    private fun extractMessageId(data: ByteArray): Long? {
-        return try {
+    private fun extractMessageId(data: ByteArray): Long? =
+        try {
             extractMessageId(JSONObject(String(data)))
         } catch (_: Exception) {
             null
         }
-    }
 
     private fun extractMessageId(json: JSONObject): Long? {
         val path = replayConfig.messageIdPath.split('.').filter { it.isNotBlank() }
@@ -393,10 +378,11 @@ internal class GotifyReplaySupport(
 
         var current: Any = json
         for (segment in path) {
-            current = when (current) {
-                is JSONObject -> if (current.has(segment)) current.get(segment) else return null
-                else -> return null
-            }
+            current =
+                when (current) {
+                    is JSONObject -> if (current.has(segment)) current.get(segment) else return null
+                    else -> return null
+                }
         }
 
         return when (current) {
@@ -408,14 +394,7 @@ internal class GotifyReplaySupport(
 
     companion object {
         private const val MAX_PENDING_INPUTS = 1000
-
-        private val sharedClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .callTimeout(20, TimeUnit.SECONDS)
-                .build()
-        }
+        private const val REPLAY_THROTTLE_MS = 25L
 
         fun isEnabled(config: LinkInputConfig): Boolean {
             val replay = config.replay ?: return false

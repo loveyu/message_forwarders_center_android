@@ -335,7 +335,7 @@ class PluginEngine(
             when (parseAction(output)) {
                 PluginAction.MODIFY -> {
                     slotStats[slot].modifyCount++
-                    result = applyResult(null, output)
+                    result = applyResult(result, output)
                 }
                 PluginAction.DROP -> {
                     slotStats[slot].dropCount++
@@ -397,7 +397,7 @@ class PluginEngine(
             when (parseAction(output)) {
                 PluginAction.MODIFY -> {
                     slotStats[slot].modifyCount++
-                    result = applyResult(null, output)
+                    result = applyResult(result, output)
                 }
                 PluginAction.PASS, PluginAction.DROP -> {
                     slotStats[slot].passCount++

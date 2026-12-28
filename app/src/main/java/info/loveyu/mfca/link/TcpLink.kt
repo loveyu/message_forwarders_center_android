@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.EOFException
 import java.net.Socket
@@ -22,6 +21,8 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -95,6 +96,12 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         private const val MAX_CONSECUTIVE_FAILURES = 5
         private const val DEFAULT_RETRY_INTERVAL_MS = 10_000L // 10 seconds
         private const val DEFAULT_LISTENER_KEY = "__default__"
+
+        // 独立轻量写超时调度器，避免与可能被阻塞写占满的 Dispatchers.IO 共享导致写超时器自身饿死
+        private val writeTimeoutScheduler =
+            Executors.newSingleThreadScheduledExecutor { runnable ->
+                Thread(runnable, "tcp-write-timeout").apply { isDaemon = true }
+            }
     }
 
     init {
@@ -230,6 +237,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             if (connectEpoch.get() == myEpoch) {
                 LinkManager.notifyLinkStateChanged(id, connected = true)
             }
+            ForwardService.triggerTick()
             LogManager.logInfo("TCP", "Connected: $id (${frameProtocol.name})")
             if (shouldNotify) {
                 recoveredCallback?.invoke()
@@ -310,40 +318,64 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     // ---- Send ----
 
     override fun send(data: ByteArray): Boolean {
-        val currentSocket = socket
-        if (!connected.get() || currentSocket == null) {
-            LogManager.logDebug("TCP", "Cannot send for $id: not connected")
-            return false
-        }
         return synchronized(sendLock) {
+            val currentSocket = socket
+            if (!connected.get() || currentSocket == null) {
+                LogManager.logDebug("TCP", "Cannot send for $id: not connected")
+                return@synchronized false
+            }
             val writeCompleted = AtomicBoolean(false)
-            val timeoutJob =
+            val timeoutFuture =
                 if (writeTimeoutMs > 0L) {
-                    scope.launch {
-                        delay(writeTimeoutMs)
-                        if (writeCompleted.compareAndSet(false, true)) {
-                            LogManager.logWarn("TCP", "Write timeout for $id (${writeTimeoutMs}ms), closing socket")
-                            closeSocketQuietly(currentSocket)
-                        }
-                    }
+                    writeTimeoutScheduler.schedule(
+                        {
+                            if (writeCompleted.compareAndSet(false, true)) {
+                                LogManager.logWarn("TCP", "Write timeout for $id (${writeTimeoutMs}ms), closing socket")
+                                closeSocketQuietly(currentSocket)
+                            }
+                        },
+                        writeTimeoutMs,
+                        TimeUnit.MILLISECONDS,
+                    )
                 } else {
                     null
                 }
+            var writeFailed = false
             try {
                 val framed = frameProtocol.frame(data)
                 val os = currentSocket.outputStream
                 os.write(framed)
                 os.flush()
-                writeCompleted.set(true)
+                if (!writeCompleted.compareAndSet(false, true)) {
+                    // 超时器已并发触发关闭 socket，按失败处理以便上层重试
+                    writeFailed = true
+                    return@synchronized false
+                }
                 LogManager.logDebug("TCP", "Sent frame for $id: ${frameProtocol.name}, size=${framed.size}")
                 true
             } catch (e: Exception) {
                 writeCompleted.set(true)
-                LogManager.logError("TCP", "Send error for $id: ${e.message}")
+                writeFailed = true
+                LogManager.logError("TCP", "Send error for $id: ${e::class.java.simpleName}: ${e.message}")
                 errorListener?.invoke(e)
                 false
             } finally {
-                timeoutJob?.cancel()
+                timeoutFuture?.cancel(false)
+                if (writeFailed) {
+                    // 写异常或超时可能已写出半截帧，立即关闭并下线该 socket 防止破坏后续 LB/TLV 帧边界
+                    closeSocketQuietly(currentSocket)
+                    var stateChanged = false
+                    synchronized(connectionLock) {
+                        if (socket === currentSocket) {
+                            socket = null
+                            stateChanged = connected.getAndSet(false)
+                        }
+                    }
+                    if (stateChanged) {
+                        LinkManager.notifyLinkStateChanged(id, connected = false)
+                        ForwardService.triggerTick()
+                    }
+                }
             }
         }
     }

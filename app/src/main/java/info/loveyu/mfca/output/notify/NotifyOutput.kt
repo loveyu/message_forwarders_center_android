@@ -29,10 +29,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -51,6 +47,7 @@ class NotifyOutput(
     override val queueRef get() = config.queue
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val throttle = NotifyThrottleCoordinator()
     private val iconCacheManager = IconCacheManager.getInstance(context)
     private val historyDbHelper = NotifyHistoryDbHelper.getInstance(context)
 
@@ -70,9 +67,6 @@ class NotifyOutput(
 
         // 全局序列号生成器 (0-999 循环)
         private val sequence = AtomicInteger(0)
-
-        // 模板变量正则: {variable} 或 {date:format}（预编译）
-        private val TEMPLATE_REGEX = Regex("\\{(\\w+(?:\\.[\\w.]+)?|date:[^}]+)\\}")
     }
 
     init {
@@ -108,6 +102,11 @@ class NotifyOutput(
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        if (!isAvailable()) {
+            LogManager.logDebug("NOTIFY", "[$name] Skipping: network conditions not met")
+            callback?.invoke(false)
+            return
+        }
         try {
             val channelId = config.channel ?: "default"
             val text = item.text
@@ -118,7 +117,7 @@ class NotifyOutput(
             }
 
             // 解析通知选项
-            val notifyOptions = parseNotifyOptions(item, channelId)
+            val notifyOptions = NotifyOutputParser.parseNotifyOptions(item, config.options)
             val title = notifyOptions.title ?: "新消息"
             val content = notifyOptions.message ?: text
             val iconUrl = notifyOptions.icon
@@ -169,7 +168,10 @@ class NotifyOutput(
                 scope.launch {
                     try {
                         val iconBitmap = iconCacheManager.getIcon(iconUrl, fixedIconId)
-                        val sent = showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
+                        val sent =
+                            throttle.withRateLimit {
+                                showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
+                            }
                         if (!sent) {
                             deliverOnce(false)
                             return@launch
@@ -263,139 +265,15 @@ class NotifyOutput(
         }
     }
 
-    /**
-     * 展开模板字符串
-     *
-     * 支持的变量:
-     * - {channel} - 输出配置的 channel
-     * - {name} - 输出配置的 name
-     * - {seq} - 递增序列号 (0-999 循环)
-     * - {timestamp} - 秒级时间戳 (10位)
-     * - {unix} - 毫秒级时间戳 (13位)
-     * - {date:format} - 格式化日期，如 {date:yyyyMMddHHmmss}
-     * - {data} - 原始数据内容 (UTF-8 解码)
-     * - {data.path} - JSON 路径提取 (当 data 为 JSON 时)
-     * - {meta.key} - metadata 字段
-     */
-    fun expandTemplate(template: String, item: QueueItem, channelId: String): String {
-        val dataStr = String(item.data, Charsets.UTF_8)
-        val sdfCache = mutableMapOf<String, SimpleDateFormat>()
-
-        return template.replace(TEMPLATE_REGEX) { match ->
-            val key = match.groupValues[1]
-            when {
-                key == "channel" -> channelId
-                key == "name" -> name
-                key == "seq" -> (sequence.incrementAndGet() % 1000).toString()
-                key == "timestamp" -> (System.currentTimeMillis() / 1000).toString()
-                key == "unix" -> System.currentTimeMillis().toString()
-                key.startsWith("date:") -> {
-                    val format = key.removePrefix("date:")
-                    sdfCache.getOrPut(format) { SimpleDateFormat(format, Locale.ROOT) }
-                        .format(Date())
-                }
-                key == "data" -> dataStr
-                key.startsWith("data.") -> {
-                    // JSON 路径提取，如 data.field.subfield
-                    val jsonPath = key.removePrefix("data.")
-                    extractJsonPath(dataStr, jsonPath)
-                }
-                key.startsWith("meta.") -> {
-                    val metaKey = key.removePrefix("meta.")
-                    item.metadata[metaKey] ?: ""
-                }
-                else -> match.value
-            }
-        }
-    }
-
-    /**
-     * 从 JSON 字符串中提取路径
-     */
-    private fun extractJsonPath(jsonStr: String, path: String): String {
-        try {
-            if (!jsonStr.startsWith("{")) return ""
-            val json = JSONObject(jsonStr)
-            val parts = path.split(".")
-            var current: Any = json
-            for (part in parts) {
-                current = when (current) {
-                    is JSONObject -> current.opt(part) ?: return ""
-                    is String -> JSONObject(current).opt(part) ?: return ""
-                    else -> return ""
-                }
-            }
-            return when (current) {
-                is String -> current
-                is Number -> current.toString()
-                is Boolean -> current.toString()
-                else -> current.toString()
-            }
-        } catch (e: Exception) {
-            return ""
-        }
-    }
-
-    /**
-     * 解析通知选项
-     * 支持从 item.metadata、item.data JSON 或 config.options 中获取配置
-     */
-    private fun parseNotifyOptions(item: QueueItem, channelId: String): NotifyOptions {
-        val options = NotifyOptions()
-
-        // 先尝试从 metadata 获取 (运行时覆盖优先级最高)
-        item.metadata["notify_title"]?.let { options.title = it }
-        item.metadata["notify_icon"]?.let { options.icon = it }
-        item.metadata["notify_fixed_icon"]?.let { options.fixedIcon = it }
-        item.metadata["notify_popup"]?.let { options.popup = it.toBoolean() }
-        item.metadata["notify_persistent"]?.let { options.persistent = it.toBoolean() }
-        item.metadata["notify_tag"]?.let { options.tag = it }
-        item.metadata["notify_group"]?.let { options.group = it }
-        item.metadata["notify_id"]?.let { options.id = it }
-
-        // 尝试解析 data 中的 JSON 对象 (次优先级)
-        // 内容字段 (title/message/icon/fixedIcon) 直接从 data 读取
-        // 控制字段 (tag/group/id/popup/persistent) 使用 notify 前缀避免与消息业务数据冲突
-        try {
-            val dataStr = item.text
-            if (dataStr.startsWith("{")) {
-                val json = JSONObject(dataStr)
-                fun optNonNullString(key: String): String? =
-                    if (!json.has(key) || json.isNull(key)) null else json.optString(key, "").takeIf { it.isNotEmpty() }
-                fun optNonNullBoolean(key: String): Boolean? =
-                    if (!json.has(key) || json.isNull(key)) null else when (val v = json.opt(key)) {
-                        is Boolean -> v
-                        is String -> v.toBooleanStrictOrNull()
-                        else -> null
-                    }
-                if (options.title == null) options.title = optNonNullString("title")
-                if (options.message == null) options.message = optNonNullString("message")
-                if (options.icon == null) options.icon = optNonNullString("icon")
-                if (options.fixedIcon == null) options.fixedIcon = optNonNullString("fixedIcon")
-                if (options.tag == null) options.tag = optNonNullString("notifyTag")
-                if (options.group == null) options.group = optNonNullString("notifyGroup")
-                if (options.id == null) options.id = optNonNullString("notifyId")
-                if (options.popup == null) options.popup = optNonNullBoolean("notifyPopup")
-                if (options.persistent == null) options.persistent = optNonNullBoolean("notifyPersistent")
-            }
-        } catch (e: Exception) {
-            // 不是 JSON 格式，忽略
-        }
-
-        // 应用配置中的默认值 (最低优先级)
-        config.options?.let { configOptions ->
-            if (options.title == null) configOptions["title"]?.toString()?.let { options.title = it }
-            if (options.icon == null) configOptions["icon"]?.toString()?.let { options.icon = it }
-            if (options.fixedIcon == null) configOptions["fixedIcon"]?.toString()?.let { options.fixedIcon = it }
-            if (options.popup == null) configOptions["popup"]?.let { options.popup = it as? Boolean ?: it.toString().toBoolean() }
-            if (options.persistent == null) configOptions["persistent"]?.let { options.persistent = it as? Boolean ?: it.toString().toBoolean() }
-            if (options.tag == null) configOptions["tag"]?.toString()?.let { options.tag = it }
-            if (options.group == null) configOptions["group"]?.toString()?.let { options.group = it }
-            if (options.id == null) configOptions["id"]?.toString()?.let { options.id = it }
-        }
-
-        return options
-    }
+    /** 展开模板字符串，保持既有公开签名兼容。 */
+    fun expandTemplate(template: String, item: QueueItem, channelId: String): String =
+        NotifyOutputParser.expandTemplate(
+            template = template,
+            item = item,
+            channelId = channelId,
+            outputName = name,
+            nextSeq = { sequence.incrementAndGet() },
+        )
 
     /**
      * 显示通知，返回主通知是否发送成功。
@@ -468,6 +346,9 @@ class NotifyOutput(
                 .onFailure { e -> LogManager.logError("INTERNAL", "Main notify failed ($name): ${e.message}") }
                 .isSuccess
         if (!mainSent) return false
+
+        // 分组摘要通知使用去抖合并，避免突发场景每条双发 nm.notify() 触发 Android 5/s 限流静默丢弃
+        if (!throttle.shouldEmitSummary(group)) return true
 
         // 分组摘要通知使用独立 tag/ID 并附带 selfExtras，失败不影响主通知结果
         val summaryId = SUMMARY_ID_BASE + ((group.hashCode() and 0x7fffffff) % SUMMARY_ID_SPAN)

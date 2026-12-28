@@ -175,7 +175,7 @@ private suspend inline fun RuleEngine.runPipelineLoop(
                 if (LogManager.isDebugEnabled()) {
                     LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> PASS, json=${truncateForLog(currentJson?.toString())}, data=${truncateForLog(String(currentData))}")
                 }
-                if (transform.filter!!.contains("clipboardUpdateBefore")) {
+                if (transform.filter!!.contains("clipboardUpdateBefore") || transform.filter!!.contains("clipboardNew")) {
                     ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
                 }
             }
@@ -249,7 +249,7 @@ private fun RuleEngine.dispatchStepOutputs(
                 )
                 return@forEach
             }
-            if (!output.isAvailable()) {
+            if (!output.isAvailable() && !output.canQueueWhenUnavailable()) {
                 val reason = output.unavailableReason() ?: "output unavailable"
                 LogManager.logInfo("RULE", "Rule [${rule.name}] output -> $outputName: SKIPPED, $reason")
                 collector?.recordOutputSkipped(

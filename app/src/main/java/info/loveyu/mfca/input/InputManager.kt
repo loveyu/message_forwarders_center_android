@@ -284,8 +284,10 @@ object InputManager {
                 }
                 val link = LinkManager.getLink(config.linkId)
                 if (link == null || !link.isConnected()) {
-                    // Skip stopping if link is still connecting (startup phase)
-                    if (link?.isConnecting() == true) return@forEach
+                    // 链路正在建连或网络条件满足且开启自动重连时，保留已挂载监听器避免断链重连期间 0~40s 丢消息空窗
+                    if (link != null && (link.isConnecting() || link.shouldAutoReconnect())) {
+                        return@forEach
+                    }
                     if (input.isRunning()) {
                         LogManager.logDebug("INPUT", "Stopping ${config.name}: link ${config.linkId} not connected")
                         input.stop()

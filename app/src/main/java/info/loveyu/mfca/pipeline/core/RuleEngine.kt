@@ -202,12 +202,17 @@ class RuleEngine(
                 triggerType = RuleTraceRecord.TRIGGER_DEAD_LETTER,
             )
         val collector = traceSession?.let { RuleLiveTraceCollector(it, 0, syntheticRule.name) }
-        try {
-            executeRulePipelineSync(syntheticRule, message, collector)
-            collector?.finishRule()
-        } catch (e: Exception) {
-            LogManager.logWarn("RULE", "Dead letter pipeline error: ${e.message}")
-            collector?.finishRule(e.message ?: e::class.java.simpleName)
+        // 异步执行死信流水线，避免在队列消费协程内 runBlocking 阻塞后续消息或忽视停机取消
+        scope.launch {
+            try {
+                executeRulePipeline(syntheticRule, message, collector)
+                collector?.finishRule()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogManager.logWarn("RULE", "Dead letter pipeline error: ${e.message}")
+                collector?.finishRule(e.message ?: e::class.java.simpleName)
+            }
         }
     }
 

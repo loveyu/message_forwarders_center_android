@@ -384,6 +384,18 @@ object LinkManager {
                 LogManager.logWarn("LINK", "Link state listener failed for $linkId: ${e.message}")
             }
         }
+        // 链路重连成功时立刻异步恢复此前因全断网而停用的 Link Input，消除等待下个 tick 的空窗
+        if (connected && ForwardService.isRunning) {
+            refreshExecutor.execute {
+                try {
+                    if (ForwardService.isRunning) {
+                        InputManager.checkAllInputConditions()
+                    }
+                } catch (e: Exception) {
+                    LogManager.logWarn("LINK", "Async input restore after link connect failed: ${e.message}")
+                }
+            }
+        }
     }
 
     fun addLinkStateListener(listener: (String, Boolean) -> Unit) {

@@ -27,13 +27,15 @@ enum class QueueType {
     memory, sqlite
 }
 
+private val queueItemIdGenerator = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() * 1000L)
+
 /**
  * 队列项
  *
  * isDeadLetter: 死信标记。标记为 true 的消息不允许再次入队，队列消费时也会跳过 queue/onFailureQueue 逻辑。
  */
 data class QueueItem(
-    val id: Long = System.currentTimeMillis(),
+    val id: Long = queueItemIdGenerator.incrementAndGet(),
     val data: ByteArray,
     val priority: Int = 0,
     val metadata: Map<String, String> = emptyMap(),

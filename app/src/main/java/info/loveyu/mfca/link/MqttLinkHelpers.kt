@@ -132,13 +132,22 @@ internal fun buildMqttDeviceId(): String {
         .toString(16)
 }
 
-/** 构建 Paho [MqttConnectOptions]（含凭据、keepAlive、超时与 TLS 配置）。 */
+internal const val DEFAULT_MQTT_MAX_INFLIGHT = 64
+internal const val MIN_MQTT_MAX_INFLIGHT = 16
+internal const val MAX_MQTT_MAX_INFLIGHT = 1024
+
+internal fun resolveMqttMaxInflight(rawValue: String?): Int =
+    rawValue?.toIntOrNull()?.coerceIn(MIN_MQTT_MAX_INFLIGHT, MAX_MQTT_MAX_INFLIGHT)
+        ?: DEFAULT_MQTT_MAX_INFLIGHT
+
+/** 构建 Paho [MqttConnectOptions]（含凭据、keepAlive、maxInflight、超时与 TLS 配置）。 */
 internal fun buildMqttConnectOptions(
     context: Context,
     rawBroker: String,
     params: Map<String, String>,
     tlsConfig: TlsConfig?,
     keepAliveSeconds: Int,
+    maxInflight: Int = DEFAULT_MQTT_MAX_INFLIGHT,
     onPeerCertificates: (List<X509Certificate>) -> Unit,
 ): MqttConnectOptions =
     MqttConnectOptions().apply {
@@ -146,6 +155,7 @@ internal fun buildMqttConnectOptions(
         isAutomaticReconnect = false
         connectionTimeout = params["connectTimeout"]?.toIntOrNull() ?: 10
         keepAliveInterval = keepAliveSeconds
+        this.maxInflight = maxInflight.coerceIn(MIN_MQTT_MAX_INFLIGHT, MAX_MQTT_MAX_INFLIGHT)
         params["username"]?.let { userName = it }
         params["password"]?.let { password = it.toCharArray() }
         val isMqtts = rawBroker.startsWith("mqtts://")
@@ -171,33 +181,56 @@ internal fun formatMqttExceptionDetail(e: Throwable?): String =
 /**
  * 以挂起方式发布 MQTT 消息并等待 QoS>=1 的 broker ACK（QoS 0 发出即返回成功）。
  *
- * 不会阻塞调用线程，超时或发布失败时返回失败结果及异常，便于上层触发重试或进入 onFailureQueue。
+ * [onSlotReleased] 严格绑定 Paho 实际完成回调（`onSuccess`/`onFailure`）或同步入队异常，
+ * 避免 `withTimeoutOrNull` 超时返回时过早释放并发背压槽位导致与 Paho 内部 `actualInFlight` 漂移。
  */
 internal suspend fun publishMqttMessageAwait(
     client: MqttAsyncClient,
     topic: String,
     message: MqttMessage,
     timeoutMs: Long,
+    onSlotReleased: () -> Unit = {},
 ): Pair<Boolean, Throwable?> {
     if (message.qos <= 0) {
-        client.publish(topic, message)
-        return true to null
+        try {
+            client.publish(
+                topic,
+                message,
+                null,
+                object : IMqttActionListener {
+                    override fun onSuccess(asyncActionToken: IMqttToken?) = onSlotReleased()
+
+                    override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) = onSlotReleased()
+                },
+            )
+            return true to null
+        } catch (t: Throwable) {
+            onSlotReleased()
+            throw t
+        }
     }
     val deferred = CompletableDeferred<Pair<Boolean, Throwable?>>()
-    client.publish(
-        topic,
-        message,
-        null,
-        object : IMqttActionListener {
-            override fun onSuccess(asyncActionToken: IMqttToken?) {
-                deferred.complete(true to null)
-            }
+    try {
+        client.publish(
+            topic,
+            message,
+            null,
+            object : IMqttActionListener {
+                override fun onSuccess(asyncActionToken: IMqttToken?) {
+                    onSlotReleased()
+                    deferred.complete(true to null)
+                }
 
-            override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
-                deferred.complete(false to exception)
-            }
-        },
-    )
+                override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
+                    onSlotReleased()
+                    deferred.complete(false to exception)
+                }
+            },
+        )
+    } catch (t: Throwable) {
+        onSlotReleased()
+        throw t
+    }
     return withTimeoutOrNull(timeoutMs) { deferred.await() }
         ?: (false to java.util.concurrent.TimeoutException("MQTT publish ACK timeout after ${timeoutMs}ms"))
 }
@@ -263,6 +296,7 @@ internal data class MqttResolvedSettings(
     val params: Map<String, String>,
     val clientId: String,
     val keepAliveSeconds: Int,
+    val maxInflight: Int,
     val retryIntervalMs: Long,
     val autoReconnect: Boolean,
     val maxReconnectDelay: Long,
@@ -280,6 +314,7 @@ internal fun resolveMqttRuntimeSettings(
         params = params,
         clientId = params["clientId"] ?: config.clientId ?: buildMqttDeviceId(),
         keepAliveSeconds = MqttLink.resolveKeepAliveSeconds(params["keepAliveInterval"]),
+        maxInflight = resolveMqttMaxInflight(params["maxInflight"]),
         retryIntervalMs =
             params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
                 ?: (config.reconnect?.interval?.millis ?: defaultRetryIntervalMs),

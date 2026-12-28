@@ -84,12 +84,18 @@ internal class ShellOutput(
             )
         }
 
+        internal const val MAX_ENV_DATA_CHARS = 32 * 1024
+        internal const val MAX_ENV_HEADER_CHARS = 4 * 1024
+
         internal fun buildMessageEnv(
             baseEnv: Map<String, String>,
             item: QueueItem,
         ): Map<String, String> {
             val merged = linkedMapOf<String, String>()
-            merged["FG_DATA"] = String(item.data, Charsets.UTF_8)
+            // Linux 单条环境变量上限 128KB (MAX_ARG_STRLEN)，超限截断以防 E2BIG，大负载请通过 stdin 传递
+            val rawText = String(item.data, Charsets.UTF_8)
+            merged["FG_DATA"] =
+                if (rawText.length > MAX_ENV_DATA_CHARS) rawText.take(MAX_ENV_DATA_CHARS) else rawText
             if (item.tag.isNotBlank()) merged["FG_TAG"] = item.tag
             item.metadata["source"]?.let { merged["FG_SOURCE"] = it }
             item.metadata["rule"]?.let { merged["FG_RULE"] = it }
@@ -97,7 +103,8 @@ internal class ShellOutput(
                 val normalized =
                     k.uppercase().replace(Regex("[^A-Z0-9_]"), "_").trim('_')
                 if (normalized.isNotEmpty()) {
-                    merged["FG_HEADER_$normalized"] = v
+                    merged["FG_HEADER_$normalized"] =
+                        if (v.length > MAX_ENV_HEADER_CHARS) v.take(MAX_ENV_HEADER_CHARS) else v
                 }
             }
             merged.putAll(baseEnv)

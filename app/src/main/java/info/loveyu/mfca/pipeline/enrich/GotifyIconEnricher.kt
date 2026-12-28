@@ -7,7 +7,10 @@ import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.util.http.GotifyApiConfig
 import info.loveyu.mfca.util.http.GotifyApiSupport
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,13 +40,16 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
 
     // 内存缓存: linkId -> (appid -> iconUrl)
     private val appIconCache = ConcurrentHashMap<String, Pair<Long, Map<Int, String>>>()
-    private val fetchLocks = Array(16) { java.util.concurrent.locks.ReentrantLock() }
+    // 失败冷却负缓存：避免 Gotify 接口不可用时突发消息串行超时雪崩
+    private val failureCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val fetchLocks = Array(16) { Mutex() }
 
-    private fun lockFor(key: String): java.util.concurrent.locks.ReentrantLock =
+    private fun lockFor(key: String): Mutex =
         fetchLocks[(key.hashCode() and Int.MAX_VALUE) % fetchLocks.size]
 
     companion object {
         private const val CACHE_TTL_MS = 24 * 60 * 60 * 1000L // 24 hours
+        private const val FAILURE_COOLDOWN_MS = 30_000L
     }
 
     override suspend fun enrich(json: JSONObject, parameter: String): JSONObject? {
@@ -94,26 +100,30 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
      */
     private suspend fun fetchAppIcons(parameter: String): Map<Int, String>? {
         val apiConfig = resolveApiConfig(parameter) ?: return null
+        if ((failureCooldownUntilMs[parameter] ?: 0L) > MonotonicClock.elapsedRealtimeMs()) {
+            return null
+        }
 
         return try {
-            withContext(Dispatchers.IO) {
-                val lock = lockFor(parameter)
-                lock.lock()
-                try {
-                    // 锁内双重检查缓存，防止并发击穿 /application 接口
-                    appIconCache[parameter]?.let { (cachedAt, iconMap) ->
-                        if (System.currentTimeMillis() - cachedAt < CACHE_TTL_MS) {
-                            return@withContext iconMap
-                        }
+            lockFor(parameter).withLock {
+                // 锁内双重检查缓存与失败冷却，使用协程 Mutex 挂起不占 Dispatchers.IO 线程
+                appIconCache[parameter]?.let { (cachedAt, iconMap) ->
+                    if (System.currentTimeMillis() - cachedAt < CACHE_TTL_MS) {
+                        return@withLock iconMap
                     }
-                    val url = "${apiConfig.baseUrl}/application"
-                    val request = Request.Builder()
-                        .url(url)
-                        .addHeader("X-Gotify-Key", apiConfig.token)
-                        .get()
-                        .build()
-
-                    val parsed =
+                }
+                if ((failureCooldownUntilMs[parameter] ?: 0L) > MonotonicClock.elapsedRealtimeMs()) {
+                    return@withLock null
+                }
+                val parsed =
+                    withContext(Dispatchers.IO) {
+                        val url = "${apiConfig.baseUrl}/application"
+                        val request =
+                            Request.Builder()
+                                .url(url)
+                                .addHeader("X-Gotify-Key", apiConfig.token)
+                                .get()
+                                .build()
                         client.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) {
                                 LogManager.logWarn(
@@ -129,18 +139,20 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
                             if (truncated) return@use null
                             parseAppList(apiConfig.baseUrl, bytes.toString(Charsets.UTF_8))
                         }
-                    if (parsed != null) {
-                        appIconCache[parameter] = System.currentTimeMillis() to parsed
-                        LogManager.logDebug("ENRICH", "Cached ${parsed.size} app icons for parameter=$parameter")
                     }
-                    parsed
-                } finally {
-                    lock.unlock()
+                if (parsed != null) {
+                    failureCooldownUntilMs.remove(parameter)
+                    appIconCache[parameter] = System.currentTimeMillis() to parsed
+                    LogManager.logDebug("ENRICH", "Cached ${parsed.size} app icons for parameter=$parameter")
+                } else {
+                    failureCooldownUntilMs[parameter] = MonotonicClock.elapsedRealtimeMs() + FAILURE_COOLDOWN_MS
                 }
+                parsed
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            failureCooldownUntilMs[parameter] = MonotonicClock.elapsedRealtimeMs() + FAILURE_COOLDOWN_MS
             LogManager.logWarn("ENRICH", "Failed to fetch Gotify apps: ${e.message}")
             null
         }

@@ -41,8 +41,13 @@ class BroadcastOutput(
             broadcastReceivers.remove(channel)
         }
 
+        private const val MAX_BINDER_BROADCAST_BYTES = 512 * 1024
+
         fun sendBroadcast(channel: String, intent: Intent) {
-            broadcastReceivers[channel]?.invoke(intent)
+            broadcastReceivers[channel]?.let { receiver ->
+                runCatching { receiver(intent) }
+                    .onFailure { e -> LogManager.logWarn("BROADCAST", "Local receiver failed on $channel: ${e.message}") }
+            }
         }
 
         /**
@@ -113,6 +118,11 @@ class BroadcastOutput(
     }
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        if (!isAvailable()) {
+            LogManager.logDebug("BROADCAST", "[$name] Skipping: network conditions not met")
+            callback?.invoke(false)
+            return
+        }
         try {
             if (isExplicitMode()) {
                 val spec = parseExplicitSpec(item, config.options)
@@ -152,6 +162,12 @@ class BroadcastOutput(
 
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("BROADCAST", "send() - name=$name, channel=$channel, itemId=${item.id}, dataLen=${item.data.size}")
+            }
+
+            if (item.data.size > MAX_BINDER_BROADCAST_BYTES) {
+                LogManager.logWarn("INTERNAL", "Broadcast rejected ($name): payload ${item.data.size}B > ${MAX_BINDER_BROADCAST_BYTES}B Binder limit")
+                callback?.invoke(false)
+                return
             }
 
             val intent = Intent("info.loveyu.mfca.broadcast.$channel").apply {

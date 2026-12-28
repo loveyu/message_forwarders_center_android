@@ -22,15 +22,21 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.IOException
 import java.net.MalformedURLException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * HTTP 输出（OkHttp 连接池复用）
@@ -50,10 +56,13 @@ class HttpOutput(
 
     // 从共享基础客户端派生，全局复用 ConnectionPool 与 Dispatcher，避免多实例/热重载泄漏线程池
     private val client by lazy {
+        val timeoutMs = config.timeout.millis
+        val callTimeoutMs = maxOf(timeoutMs * 3L, timeoutMs + 5_000L)
         sharedBaseClient.newBuilder()
-            .connectTimeout(config.timeout.millis, TimeUnit.MILLISECONDS)
-            .readTimeout(config.timeout.millis, TimeUnit.MILLISECONDS)
-            .writeTimeout(config.timeout.millis, TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
             .addNetworkInterceptor(OkHttpLoggingInterceptor(name))
             .build()
     }
@@ -128,7 +137,8 @@ class HttpOutput(
         val job =
             scope.launch {
                 var attempt = 0
-                val maxAttempts = config.retry?.maxAttempts ?: 1
+                val fromQueue = item.metadata["_inQueue"] == "true"
+                val maxAttempts = if (fromQueue) 1 else (config.retry?.maxAttempts ?: 1).coerceAtLeast(1)
                 var lastFailure = OutputResult.Failure("Unknown error")
 
                 if (LogManager.isDebugEnabled()) {
@@ -168,7 +178,10 @@ class HttpOutput(
                     attempt++
                     if (attempt < maxAttempts) {
                         val baseInterval = config.retry?.interval?.millis ?: 1000L
-                        val retryDelayMs = computeRetryDelayMs(baseInterval, attempt)
+                        val retryDelayMs =
+                            info.loveyu.mfca.output.applyRetryJitterMs(
+                                computeRetryDelayMs(baseInterval, attempt),
+                            )
                         if (LogManager.isDebugEnabled()) {
                             LogManager.logDebug("HTTP", "[$name] Retry $attempt/$maxAttempts after ${retryDelayMs}ms")
                         }
@@ -221,7 +234,31 @@ class HttpOutput(
     }
 
 
+    private suspend fun awaitCall(call: Call): Response =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response)
+                        } else {
+                            runCatching { response.close() }
+                        }
+                    }
+                },
+            )
+        }
+
     private suspend fun doSend(item: QueueItem): OutputResult {
+        if (!isAvailable()) {
+            LogManager.logDebug("HTTP", "[$name] Skipping: network conditions not met")
+            return OutputResult.Unavailable
+        }
         return try {
             val prepared = prepareRequest(item)
             val body =
@@ -240,48 +277,41 @@ class HttpOutput(
                 .method(prepared.method, body)
                 .build()
 
+            // 使用 OkHttp 异步 enqueue 享受 Dispatcher.maxRequestsPerHost 控流，避免同步 execute 占满 Dispatchers.IO
             val call = client.newCall(request)
-            val cancelHandle =
-                coroutineContext[Job]?.invokeOnCompletion { cause ->
-                    if (cause != null) call.cancel()
-                }
-            try {
-                call.execute().use { response ->
-                    val responseCode = response.code
-                    if (responseCode !in 200..299) {
-                        val errBody =
-                            runCatching {
-                                response.body?.byteStream()?.use { stream ->
-                                    info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 8 * 1024)
-                                        .first
-                                        .toString(Charsets.UTF_8)
-                                }
-                            }.getOrNull()
-                        return OutputResult.Failure(
-                            error = formatHttpError(responseCode, errBody),
-                            retryable = isRetryableHttpStatus(responseCode),
-                        )
-                    }
-                    val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
-                    if (successExpr != null) {
-                        val (respBytes, truncated) =
+            awaitCall(call).use { response ->
+                val responseCode = response.code
+                if (responseCode !in 200..299) {
+                    val errBody =
+                        runCatching {
                             response.body?.byteStream()?.use { stream ->
-                                info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 4 * 1024 * 1024)
-                            } ?: (ByteArray(0) to false)
-                        if (truncated) {
-                            return OutputResult.Failure("HTTP $responseCode response body exceeded 4MB limit")
-                        }
-                        val respHeaders =
-                            response.headers.names().associateWith { h -> response.headers[h] ?: "" }
-                        if (!verifyResponseSuccess(successExpr, respBytes, respHeaders)) {
-                            val preview = String(respBytes, Charsets.UTF_8).take(200)
-                            return OutputResult.Failure("HTTP $responseCode response check failed: $preview")
-                        }
-                    }
-                    OutputResult.Success(responseCode)
+                                info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 8 * 1024)
+                                    .first
+                                    .toString(Charsets.UTF_8)
+                            }
+                        }.getOrNull()
+                    return OutputResult.Failure(
+                        error = formatHttpError(responseCode, errBody),
+                        retryable = isRetryableHttpStatus(responseCode),
+                    )
                 }
-            } finally {
-                cancelHandle?.dispose()
+                val successExpr = config.successExpr?.takeIf { it.isNotBlank() }
+                if (successExpr != null) {
+                    val (respBytes, truncated) =
+                        response.body?.byteStream()?.use { stream ->
+                            info.loveyu.mfca.tools.NetProxyResolver.readCappedBytes(stream, 4 * 1024 * 1024)
+                        } ?: (ByteArray(0) to false)
+                    if (truncated) {
+                        return OutputResult.Failure("HTTP $responseCode response body exceeded 4MB limit")
+                    }
+                    val respHeaders =
+                        response.headers.names().associateWith { h -> response.headers[h] ?: "" }
+                    if (!verifyResponseSuccess(successExpr, respBytes, respHeaders)) {
+                        val preview = String(respBytes, Charsets.UTF_8).take(200)
+                        return OutputResult.Failure("HTTP $responseCode response check failed: $preview")
+                    }
+                }
+                OutputResult.Success(responseCode)
             }
         } catch (e: CancellationException) {
             throw e

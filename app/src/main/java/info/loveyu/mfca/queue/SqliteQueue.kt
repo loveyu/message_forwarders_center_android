@@ -38,6 +38,7 @@ class SqliteQueue(
     @Volatile private var consumer: QueueConsumer? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     @Volatile private var lastProcessTime = 0L
+    @Volatile private var lastCleanupTime = 0L
 
     companion object {
         // 须大于 OutputManager 队列消费者 90s 超时，防止慢消费期间租约提前过期被重复认领
@@ -45,6 +46,8 @@ class SqliteQueue(
         private const val MAX_QUEUE_ITEMS = 50_000
         // 低于 Android 2MB CursorWindow 硬上限，防止大 BLOB 毒丸卡死队头查询
         private const val MAX_ITEM_DATA_BYTES = 1_500_000
+        private const val CLEANUP_INTERVAL_MS = 5 * 60 * 1000L
+        private const val MAX_CONSECUTIVE_OUTPUT_FAILURES_PER_BATCH = 2
     }
 
     init {
@@ -128,41 +131,14 @@ class SqliteQueue(
 
     private fun dequeueReady(now: Long): QueueItem? = synchronized(dbLifecycleLock) {
         if (stopped.get() || dbClosed.get()) return null
-        val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
-            val item =
-                try {
-                    db.query(
-                        "queue_items",
-                        null,
-                        "next_attempt_at <= ? AND inflight_until <= ?",
-                        arrayOf(now.toString(), now.toString()),
-                        null,
-                        null,
-                        "priority DESC, next_attempt_at ASC, enqueued_at ASC",
-                        "1",
-                    ).use { cursor ->
-                        if (cursor.moveToFirst()) cursorToItem(cursor) else null
-                    }
-                } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
-                    evictOversizedHeadItem(db, now)
-                    db.setTransactionSuccessful()
-                    return null
-                } ?: run {
-                    db.setTransactionSuccessful()
-                    return null
-                }
-            val deleted = db.delete("queue_items", "id = ?", arrayOf(item.id.toString()))
-            db.setTransactionSuccessful()
-            if (deleted > 0) {
-                counter.updateAndGet { (it - 1).coerceAtLeast(0) }
-                return item
-            }
-            return null
-        } finally {
-            db.endTransaction()
-        }
+        SqliteQueueCodec.popReadyItem(
+            db = dbHelper.writableDatabase,
+            queueName = name,
+            selection = "next_attempt_at <= ? AND inflight_until <= ?",
+            selectionArgs = arrayOf(now.toString(), now.toString()),
+            orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+            onRemoved = { counter.updateAndGet { (it - 1).coerceAtLeast(0) } },
+        )
     }
 
     /** 事务内原子认领一条到期且未被占用的消息，并授予租约；遇超限 BLOB 毒丸自动摘除防队列卡死。 */
@@ -171,22 +147,20 @@ class SqliteQueue(
             if (stopped.get() || dbClosed.get()) return null
             val now = System.currentTimeMillis()
             val db = dbHelper.writableDatabase
+            val selection = "next_attempt_at <= ? AND inflight_until <= ?"
+            val args = arrayOf(now.toString(), now.toString())
+            val orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC"
             db.beginTransaction()
             try {
                 val item =
                     try {
-                        db.query(
-                            "queue_items",
-                            null,
-                            "next_attempt_at <= ? AND inflight_until <= ?",
-                            arrayOf(now.toString(), now.toString()),
-                            null,
-                            null,
-                            "priority DESC, next_attempt_at ASC, enqueued_at ASC",
-                            "1",
-                        ).use { cursor -> if (cursor.moveToFirst()) cursorToItem(cursor) else null }
-                    } catch (e: android.database.sqlite.SQLiteBlobTooBigException) {
-                        evictOversizedHeadItem(db, now)
+                        db.query("queue_items", null, selection, args, null, null, orderBy, "1").use { c ->
+                            if (c.moveToFirst()) cursorToItem(c) else null
+                        }
+                    } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
+                        if (SqliteQueueCodec.evictOversizedItem(db, name, selection, args, orderBy)) {
+                            counter.updateAndGet { (it - 1).coerceAtLeast(0) }
+                        }
                         db.setTransactionSuccessful()
                         return null
                     } ?: run {
@@ -200,39 +174,6 @@ class SqliteQueue(
             } finally {
                 db.endTransaction()
             }
-        }
-    }
-
-    private fun evictOversizedHeadItem(db: SQLiteDatabase, now: Long) {
-        evictOversizedItem(
-            db = db,
-            selection = "next_attempt_at <= ? AND inflight_until <= ?",
-            selectionArgs = arrayOf(now.toString(), now.toString()),
-            orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC",
-        )
-    }
-
-    private fun evictOversizedItem(
-        db: SQLiteDatabase,
-        selection: String?,
-        selectionArgs: Array<String>?,
-        orderBy: String,
-    ) {
-        val badId =
-            db.query(
-                "queue_items",
-                arrayOf("id"),
-                selection,
-                selectionArgs,
-                null,
-                null,
-                orderBy,
-                "1",
-            ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
-        if (badId != null) {
-            val deleted = db.delete("queue_items", "id = ?", arrayOf(badId.toString()))
-            if (deleted > 0) counter.updateAndGet { (it - 1).coerceAtLeast(0) }
-            LogManager.logError("QUEUE", "SQLite queue $name evicted oversized poison item id=$badId (>2MB CursorWindow)")
         }
     }
 
@@ -284,12 +225,16 @@ class SqliteQueue(
                 if (cursor.moveToFirst()) cursorToItem(cursor) else null
             }
         } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
-            evictOversizedItem(
-                db = dbHelper.writableDatabase,
-                selection = null,
-                selectionArgs = null,
-                orderBy = "priority DESC, enqueued_at ASC",
-            )
+            if (SqliteQueueCodec.evictOversizedItem(
+                    db = dbHelper.writableDatabase,
+                    queueName = name,
+                    selection = null,
+                    selectionArgs = null,
+                    orderBy = "priority DESC, enqueued_at ASC",
+                )
+            ) {
+                counter.updateAndGet { (it - 1).coerceAtLeast(0) }
+            }
             null
         }
     }
@@ -371,71 +316,60 @@ class SqliteQueue(
         return synchronized(dbLifecycleLock) {
             if (stopped.get() || dbClosed.get()) return null
             val now = System.currentTimeMillis()
-            val db = dbHelper.writableDatabase
             val placeholders = tags.joinToString(",") { "?" }
             val args = (tags + listOf(now.toString(), now.toString())).toTypedArray()
-            db.beginTransaction()
-            try {
-                val item =
-                    try {
-                        db.rawQuery(
-                            "SELECT * FROM queue_items WHERE tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ? " +
-                                "ORDER BY priority DESC, next_attempt_at ASC, enqueued_at ASC LIMIT 1",
-                            args,
-                        ).use { cursor ->
-                            if (cursor.moveToFirst()) cursorToItem(cursor) else null
-                        }
-                    } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
-                        evictOversizedItem(
-                            db = db,
-                            selection = "tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ?",
-                            selectionArgs = args,
-                            orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC",
-                        )
-                        db.setTransactionSuccessful()
-                        return null
-                    } ?: run {
-                        db.setTransactionSuccessful()
-                        return null
-                    }
-                val deleted = db.delete("queue_items", "id = ?", arrayOf(item.id.toString()))
-                db.setTransactionSuccessful()
-                if (deleted > 0) {
-                    counter.updateAndGet { (it - 1).coerceAtLeast(0) }
-                    item
-                } else {
-                    null
-                }
-            } finally {
-                db.endTransaction()
-            }
+            SqliteQueueCodec.popReadyItem(
+                db = dbHelper.writableDatabase,
+                queueName = name,
+                selection = "tag IN ($placeholders) AND next_attempt_at <= ? AND inflight_until <= ?",
+                selectionArgs = args,
+                orderBy = "priority DESC, next_attempt_at ASC, enqueued_at ASC",
+                onRemoved = { counter.updateAndGet { (it - 1).coerceAtLeast(0) } },
+            )
         }
     }
 
     private suspend fun processBatch() {
+        val activeConsumer = consumer ?: return
         val batchLimit = config.batchSize.coerceAtLeast(1)
-        repeat(batchLimit) {
-            if (stopped.get()) return
-            val item = claimReady() ?: return
-
-            try {
-                val success = consumer?.invoke(item) ?: false
-                if (success) {
-                    ackItem(item.id)
-                } else {
-                    handleRetry(item, "Consumer returned false")
+        val outputFailures = mutableMapOf<String, Int>()
+        val skippedDeferred = mutableListOf<QueueItem>()
+        try {
+            repeat(batchLimit) {
+                if (stopped.get()) return
+                val item = claimReady() ?: return
+                val outName = item.metadata["outputName"]
+                if (outName != null && (outputFailures[outName] ?: 0) >= MAX_CONSECUTIVE_OUTPUT_FAILURES_PER_BATCH) {
+                    // 同目标在本批内连续失败，避免继续对同一故障目标串行空转 20 次超时锁死整条队列
+                    skippedDeferred.add(item)
+                    return@repeat
                 }
-            } catch (e: CancellationException) {
-                // 停机/取消时不误递增重试次数，立即归还租约并中止本批处理
-                releaseLease(item.id)
-                throw e
-            } catch (e: NonRetryableQueueException) {
-                ackItem(item.id)
-                finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
-            } catch (e: Exception) {
-                LogManager.logWarn("QUEUE", "Error processing item in queue $name: ${e.message}")
-                handleRetry(item, e.message ?: "Unknown error")
+
+                try {
+                    val success = activeConsumer.invoke(item)
+                    if (success) {
+                        if (outName != null) outputFailures.remove(outName)
+                        ackItem(item.id)
+                    } else {
+                        if (outName != null) outputFailures[outName] = (outputFailures[outName] ?: 0) + 1
+                        handleRetry(item, "Consumer returned false")
+                    }
+                } catch (e: CancellationException) {
+                    // 停机/取消时不误递增重试次数，立即归还租约并中止本批处理
+                    releaseLease(item.id)
+                    throw e
+                } catch (e: NonRetryableQueueException) {
+                    ackItem(item.id)
+                    finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
+                } catch (e: Exception) {
+                    if (outName != null) outputFailures[outName] = (outputFailures[outName] ?: 0) + 1
+                    LogManager.logWarn("QUEUE", "Error processing item in queue $name: ${e.message}")
+                    handleRetry(item, e.message ?: "Unknown error")
+                }
             }
+        } finally {
+            // 释放同批熔断跳过的租约（不消耗 retryCount），留待下轮恢复重试
+            skippedDeferred.forEach { releaseLease(it.id) }
         }
     }
 
@@ -445,7 +379,9 @@ class SqliteQueue(
             ackItem(item.id)
             finalizeFailedItem(item, nextRetry, error, nonRetryable = false)
         } else {
-            val nextAttemptAt = System.currentTimeMillis() + calculateBackoff(item.retryCount)
+            val baseDelay = calculateBackoff(item.retryCount)
+            val jitteredDelay = info.loveyu.mfca.output.applyRetryJitterMs(baseDelay)
+            val nextAttemptAt = System.currentTimeMillis() + jitteredDelay
             rescheduleItem(item.id, nextRetry, nextAttemptAt)
         }
     }
@@ -475,6 +411,11 @@ class SqliteQueue(
 
     private fun cleanupExpired() {
         val cleanup = config.cleanup ?: return
+        val nowMono = MonotonicClock.elapsedRealtimeMs()
+        if (lastCleanupTime > 0L && nowMono - lastCleanupTime in 0 until CLEANUP_INTERVAL_MS) {
+            return
+        }
+        lastCleanupTime = nowMono
         synchronized(dbLifecycleLock) {
             if (stopped.get() || dbClosed.get()) return
             val cutoff = System.currentTimeMillis() - cleanup.maxAge.millis

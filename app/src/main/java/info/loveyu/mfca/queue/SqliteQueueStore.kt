@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import info.loveyu.mfca.config.models.BackoffConfig
 import info.loveyu.mfca.config.models.BackoffType
+import info.loveyu.mfca.util.LogManager
 import org.json.JSONObject
 
 /** [SqliteQueue] 的 SQLite 表结构管理与行编解码辅助。 */
@@ -133,6 +134,71 @@ internal object SqliteQueueCodec {
             serializedMetadata.toByteArray(Charsets.UTF_8).size +
             serializedHeaders.toByteArray(Charsets.UTF_8).size +
             tag.toByteArray(Charsets.UTF_8).size
+
+    /** 清理查询命中 Android 2MB CursorWindow 崩溃的队头毒丸记录并返回是否成功删除。 */
+    fun evictOversizedItem(
+        db: SQLiteDatabase,
+        queueName: String,
+        selection: String?,
+        selectionArgs: Array<String>?,
+        orderBy: String,
+    ): Boolean {
+        val badId =
+            db.query(
+                "queue_items",
+                arrayOf("id"),
+                selection,
+                selectionArgs,
+                null,
+                null,
+                orderBy,
+                "1",
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        if (badId == null) return false
+        val deleted = db.delete("queue_items", "id = ?", arrayOf(badId.toString()))
+        if (deleted > 0) {
+            LogManager.logError("QUEUE", "SQLite queue $queueName evicted oversized poison item id=$badId (>2MB CursorWindow)")
+        }
+        return deleted > 0
+    }
+
+    /** 事务内按条件弹出一条就绪记录（用于 dequeue / dequeueByTag），遇大 BLOB 毒丸自动摘除。 */
+    fun popReadyItem(
+        db: SQLiteDatabase,
+        queueName: String,
+        selection: String,
+        selectionArgs: Array<String>,
+        orderBy: String,
+        onRemoved: () -> Unit,
+    ): QueueItem? {
+        db.beginTransaction()
+        try {
+            val item =
+                try {
+                    db.query("queue_items", null, selection, selectionArgs, null, null, orderBy, "1").use { c ->
+                        if (c.moveToFirst()) cursorToItem(c) else null
+                    }
+                } catch (_: android.database.sqlite.SQLiteBlobTooBigException) {
+                    if (evictOversizedItem(db, queueName, selection, selectionArgs, orderBy)) {
+                        onRemoved()
+                    }
+                    db.setTransactionSuccessful()
+                    return null
+                } ?: run {
+                    db.setTransactionSuccessful()
+                    return null
+                }
+            val deleted = db.delete("queue_items", "id = ?", arrayOf(item.id.toString()))
+            db.setTransactionSuccessful()
+            if (deleted > 0) {
+                onRemoved()
+                return item
+            }
+            return null
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     /** 计算 SQLite 队列退避延迟（防 64 位乘法溢出）。 */
     fun calculateBackoffMs(backoff: BackoffConfig?, fallbackIntervalMs: Long, retryCount: Int): Long {

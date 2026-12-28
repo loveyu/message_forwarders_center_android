@@ -132,37 +132,57 @@ object OutputManager {
                     val target = outputs[outName]
                     if (target == null) {
                         LogManager.logWarn("OUTPUT", "Queue consumer: output not found: $outName")
-                        return@setConsumer false
+                        throw info.loveyu.mfca.queue.NonRetryableQueueException("Output not found: $outName")
                     }
-                    // Mark item as being processed by queue — suppresses output-level onFailureQueue
+                    // Mark item as being processed by queue — suppresses output-level onFailureQueue & internal retry
                     val markedItem = item.copy(metadata = item.metadata + ("_inQueue" to "true"))
                     val timeoutMs = 90_000L
-                    if (target is HttpOutput) {
-                        val result = CompletableDeferred<OutputResult>()
-                        val sendJob = target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
-                        val outcome =
-                            try {
-                                kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() }
-                            } finally {
-                                // 90s 超时或队列停机取消时主动中止在途 HTTP 请求与重试，防止与队列重投并行双发
-                                if (!result.isCompleted) {
-                                    sendJob.cancel()
+                    when (target) {
+                        is HttpOutput -> {
+                            val result = CompletableDeferred<OutputResult>()
+                            val sendJob = target.sendWithResult(markedItem) { outcome -> result.complete(outcome) }
+                            val outcome =
+                                try {
+                                    kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() }
+                                } finally {
+                                    // 90s 超时或队列停机取消时主动中止在途 HTTP 请求与重试，防止与队列重投并行双发
+                                    if (!result.isCompleted) {
+                                        sendJob.cancel()
+                                    }
                                 }
-                            }
-                        when (outcome) {
-                            is OutputResult.Success -> true
-                            is OutputResult.Failure -> {
-                                if (!outcome.retryable) {
-                                    throw info.loveyu.mfca.queue.NonRetryableQueueException(outcome.error)
+                            when (outcome) {
+                                is OutputResult.Success -> true
+                                is OutputResult.Failure -> {
+                                    if (!outcome.retryable) {
+                                        throw info.loveyu.mfca.queue.NonRetryableQueueException(outcome.error)
+                                    }
+                                    false
                                 }
-                                false
+                                OutputResult.Unavailable, null -> false
                             }
-                            OutputResult.Unavailable, null -> false
                         }
-                    } else {
-                        val result = CompletableDeferred<Boolean>()
-                        target.send(markedItem) { success -> result.complete(success) }
-                        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() } ?: false
+                        is MqttOutput, is TcpOutput, is WebSocketOutput -> {
+                            val result = CompletableDeferred<Boolean>()
+                            val sendJob =
+                                when (target) {
+                                    is MqttOutput -> target.sendAsync(markedItem) { ok -> result.complete(ok) }
+                                    is TcpOutput -> target.sendAsync(markedItem) { ok -> result.complete(ok) }
+                                    is WebSocketOutput -> target.sendAsync(markedItem) { ok -> result.complete(ok) }
+                                    else -> null
+                                }
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() } ?: false
+                            } finally {
+                                if (!result.isCompleted) {
+                                    sendJob?.cancel()
+                                }
+                            }
+                        }
+                        else -> {
+                            val result = CompletableDeferred<Boolean>()
+                            target.send(markedItem) { success -> result.complete(success) }
+                            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() } ?: false
+                        }
                     }
                 } ?: LogManager.logWarn("OUTPUT", "Queue not found: $queueName")
             }

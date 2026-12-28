@@ -37,6 +37,11 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     @Volatile private var hadMaxFailure = false
     @Volatile internal var lastConnectAttempt = 0L
     internal val consecutiveAckTimeouts = AtomicInteger(0)
+    internal val lastAckTimeoutAtMs = AtomicLong(0L)
+    internal val reconnectTriggeredEpoch = AtomicLong(0L)
+    @Volatile internal var effectiveMaxInflight = DEFAULT_MQTT_MAX_INFLIGHT
+    @Volatile internal var publishSemaphore =
+        kotlinx.coroutines.sync.Semaphore((DEFAULT_MQTT_MAX_INFLIGHT - 2).coerceAtLeast(1))
     private var retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS
     private var autoReconnect = true
     private var maxReconnectDelay = 60L  // seconds
@@ -62,6 +67,8 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             retryIntervalMs = settings.retryIntervalMs
             maxReconnectDelay = settings.maxReconnectDelay
             effectiveKeepAliveSeconds = settings.keepAliveSeconds
+            effectiveMaxInflight = settings.maxInflight
+            publishSemaphore = kotlinx.coroutines.sync.Semaphore((settings.maxInflight - 2).coerceAtLeast(1))
         }
     }
 
@@ -118,6 +125,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
 
             val settings = resolveMqttRuntimeSettings(broker, config, DEFAULT_RETRY_INTERVAL_MS)
             effectiveKeepAliveSeconds = settings.keepAliveSeconds
+            effectiveMaxInflight = settings.maxInflight
             retryIntervalMs = settings.retryIntervalMs
             autoReconnect = settings.autoReconnect
             maxReconnectDelay = settings.maxReconnectDelay
@@ -147,6 +155,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                     params = settings.params,
                     tlsConfig = config.tls,
                     keepAliveSeconds = effectiveKeepAliveSeconds,
+                    maxInflight = effectiveMaxInflight,
                     onPeerCertificates = { certs -> peerCertificates = certs },
                 )
 
@@ -186,6 +195,10 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             // 在锁内二次核对代次与客户端归属，防止 disconnect() 抢占后出现 connected=true 且 client=null 的假在线态
             val committed = synchronized(clientLock) {
                 if (connectEpoch.get() == myEpoch && client === localClient && localClient.isConnected) {
+                    // 每次成功建连重置并发发布背压信号量与超时窗口状态，回收旧连接残留槽位
+                    publishSemaphore =
+                        kotlinx.coroutines.sync.Semaphore((effectiveMaxInflight - 2).coerceAtLeast(1))
+                    lastAckTimeoutAtMs.set(0L)
                     connected = true
                     true
                 } else {
@@ -281,6 +294,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
                 connectEpoch.incrementAndGet()
                 consecutiveFailures = 0
                 consecutiveAckTimeouts.set(0)
+                lastAckTimeoutAtMs.set(0L)
                 val current = client
                 client = null
                 connected = false

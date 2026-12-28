@@ -50,7 +50,59 @@ class MemoryQueue(
         private const val BLOCK_ENQUEUE_TIMEOUT_MS = 5_000L
     }
 
-    override fun enqueue(item: QueueItem): Boolean = enqueueInternal(item, releasePendingSlot = null)
+    override fun enqueue(item: QueueItem): Boolean {
+        val delayMs = item.nextAttemptAt - System.currentTimeMillis()
+        if (delayMs > 0L) {
+            return scheduleDelayedEnqueue(item, delayMs)
+        }
+        return enqueueInternal(item, releasePendingSlot = null)
+    }
+
+    /** 尊重 QueueItem.nextAttemptAt（如 queue.delay / onFailureQueue.delay），异步延迟后再投入就绪队列。 */
+    private fun scheduleDelayedEnqueue(item: QueueItem, delayMs: Long): Boolean {
+        if (item.isDeadLetter) {
+            LogManager.logWarn("QUEUE", "Rejected dead-letter item in queue $name")
+            return false
+        }
+        val cap = config.capacity.coerceAtLeast(1)
+        synchronized(queueLock) {
+            if (stopped) return false
+            if (counter.get() + pendingRetryCount.get() >= cap) {
+                if (config.overflow == OverflowStrategy.dropOldest) {
+                    val dropped = queue.poll() ?: return false
+                    counter.decrementAndGet()
+                } else {
+                    LogManager.logWarn("QUEUE", "Memory queue $name dropped delayed item (overflow)")
+                    return false
+                }
+            }
+            pendingRetryCount.incrementAndGet()
+        }
+        val slotHeld = AtomicBoolean(true)
+        fun releaseSlotLocked() {
+            if (slotHeld.compareAndSet(true, false)) {
+                pendingRetryCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                queueLock.notifyAll()
+            }
+        }
+        fun releaseSlot() {
+            if (slotHeld.get()) {
+                synchronized(queueLock) { releaseSlotLocked() }
+            }
+        }
+        val job =
+            scope.launch {
+                try {
+                    delay(delayMs)
+                    if (stopped) return@launch
+                    enqueueInternal(item.copy(nextAttemptAt = System.currentTimeMillis()), releasePendingSlot = ::releaseSlotLocked)
+                } finally {
+                    releaseSlot()
+                }
+            }
+        job.invokeOnCompletion { releaseSlot() }
+        return true
+    }
 
     private fun enqueueInternal(item: QueueItem, releasePendingSlot: (() -> Unit)?): Boolean {
         if (item.isDeadLetter) {
@@ -210,7 +262,7 @@ class MemoryQueue(
 
         // 异步延迟重入，避免在 worker 协程内长时间 delay 导致整条队列队头阻塞；
         // 同时将退避中的消息计入 pendingRetryCount，防止高失败率下绕过容量限制无限堆积协程
-        val backoffMs = calculateBackoff(item.retryCount)
+        val backoffMs = info.loveyu.mfca.output.applyRetryJitterMs(calculateBackoff(item.retryCount))
         LogManager.logDebug(
             "QUEUE",
             "Worker $workerId scheduling retry in ${backoffMs}ms (attempt $nextRetry/${config.maxRetry})",

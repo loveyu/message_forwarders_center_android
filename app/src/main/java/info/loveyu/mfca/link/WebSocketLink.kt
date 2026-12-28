@@ -19,6 +19,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 
 /**
  * WebSocket 连接实现（由 LinkManager 驱动重连，支持 Gotify `/stream` 协议）。
@@ -61,6 +62,8 @@ class WebSocketLink(override val config: LinkConfig) : Link {
         private const val MAX_CONSECUTIVE_FAILURES = 5
         private const val DEFAULT_RETRY_INTERVAL_MS = 10_000L // 10 seconds
         private const val DEFAULT_LISTENER_KEY = "__default__"
+        // 低于 OkHttp RealWebSocket 16 MiB 硬上限，超限前主动返回 false 防止触发 close(1001) 踢断共享连接
+        internal const val MAX_SAFE_QUEUE_BYTES = 8L * 1024 * 1024
 
         // 共享 OkHttpClient，复用连接池和线程池
         private val sharedClient by lazy {
@@ -187,6 +190,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                     if (connectEpoch.get() == myEpoch) {
                         LinkManager.notifyLinkStateChanged(id, connected = true)
                     }
+                    ForwardService.triggerTick()
                     LogManager.logInfo("WS", "Connected: $id")
                 }
 
@@ -316,29 +320,42 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     }
 
     override fun send(data: ByteArray): Boolean {
-        if (!connected) {
+        val ws = webSocket
+        if (!connected || ws == null) {
             LogManager.logWarn("WS", "Cannot send for $id: not connected")
             return false
         }
+        val queued = ws.queueSize()
+        if (queued + data.size > MAX_SAFE_QUEUE_BYTES) {
+            LogManager.logWarn("WS", "Send backpressure triggered for $id: queueSize=${queued}B + ${data.size}B > ${MAX_SAFE_QUEUE_BYTES}B")
+            return false
+        }
 
-        val result = webSocket?.send(ByteString.of(*data))
-        if (result != true) {
+        val result = ws.send(data.toByteString())
+        if (!result) {
             LogManager.logWarn("WS", "Binary send failed for $id")
         }
-        return result == true
+        return result
     }
 
     override fun send(text: String): Boolean {
-        if (!connected) {
+        val ws = webSocket
+        if (!connected || ws == null) {
             LogManager.logWarn("WS", "Cannot send for $id: not connected")
             return false
         }
+        val payloadBytes = text.toByteArray(Charsets.UTF_8).size
+        val queued = ws.queueSize()
+        if (queued + payloadBytes > MAX_SAFE_QUEUE_BYTES) {
+            LogManager.logWarn("WS", "Send backpressure triggered for $id: queueSize=${queued}B + ${payloadBytes}B > ${MAX_SAFE_QUEUE_BYTES}B")
+            return false
+        }
 
-        val result = webSocket?.send(text)
-        if (result != true) {
+        val result = ws.send(text)
+        if (!result) {
             LogManager.logWarn("WS", "Text send failed for $id")
         }
-        return result == true
+        return result
     }
 
     override fun setOnMessageListener(listener: (ByteArray) -> Unit) {

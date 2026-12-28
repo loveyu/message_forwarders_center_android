@@ -8,7 +8,10 @@ import android.util.Base64
 import info.loveyu.mfca.config.models.IconUploadConfig
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,7 +22,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 通用通知图标上传 Enricher（`enrich: "iconUpload:<notificationInputName>"`）。
@@ -40,12 +43,13 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
             .build()
 
     private val memoryCache = ConcurrentHashMap<String, String>()
-    // 固定条纹锁替代动态 map.remove，彻底消除解锁移除后新旧双锁并发竞态
-    private val stripedLocks = Array(64) { ReentrantLock() }
+    private val failureCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    // 协程条纹 Mutex：挂起排队避免并发上传失败阻塞全局 Dispatchers.IO 线程池
+    private val stripedLocks = Array(64) { Mutex() }
     private val dbHelperLazy = lazy { context?.let { IconUploadCacheDbHelper(it.applicationContext) } }
     private val dbHelper get() = dbHelperLazy.value
 
-    private fun lockFor(key: String): ReentrantLock =
+    private fun lockFor(key: String): Mutex =
         stripedLocks[(key.hashCode() and Int.MAX_VALUE) % stripedLocks.size]
 
     override suspend fun enrich(json: JSONObject, parameter: String): JSONObject? {
@@ -63,7 +67,7 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         }
 
         val appName = json.optString("appName", json.optString("appname", "app"))
-        val resolvedUrl = withContext(Dispatchers.IO) { resolveOrUpload(uploadCfg, iconBase64, iconMd5, appName) }
+        val resolvedUrl = resolveOrUpload(uploadCfg, iconBase64, iconMd5, appName)
         if (!resolvedUrl.isNullOrBlank()) {
             json.put("iconUrl", resolvedUrl)
         }
@@ -72,7 +76,7 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         return json
     }
 
-    private fun resolveOrUpload(
+    private suspend fun resolveOrUpload(
         cfg: IconUploadConfig,
         iconBase64: String,
         iconMd5: String,
@@ -81,34 +85,46 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         // 缓存键纳入 baseUrl 与 tag，避免切换上传目标或资源标签时命中陈旧 URL
         val cacheKey = "${cfg.baseUrl.trimEnd('/')}|${cfg.tag}|$iconMd5"
         memoryCache[cacheKey]?.let { return it }
-
-        val lock = lockFor(cacheKey)
-        lock.lock()
-        try {
-            memoryCache[cacheKey]?.let { return it }
-            dbHelper?.get(cacheKey)?.let {
-                cacheMemoryOnly(cacheKey, it)
-                return it
-            }
-
-            val existing = checkRemote(client, cfg, iconMd5)
-            if (existing != null) {
-                cacheUrl(cacheKey, existing)
-                return existing
-            }
-
-            val bytes = Base64.decode(iconBase64, Base64.DEFAULT)
-            val uploaded = uploadRemote(client, cfg, bytes, "icon_$iconMd5.png", "$appName-通知图标")
-            if (uploaded != null) {
-                cacheUrl(cacheKey, uploaded)
-                return uploaded
-            }
+        if ((failureCooldownUntilMs[cacheKey] ?: 0L) > MonotonicClock.elapsedRealtimeMs()) {
             return null
-        } catch (e: Exception) {
-            LogManager.logWarn("ENRICH", "iconUpload failed for md5=$iconMd5: ${e.message}")
-            return null
-        } finally {
-            lock.unlock()
+        }
+
+        return lockFor(cacheKey).withLock {
+            memoryCache[cacheKey]?.let { return@withLock it }
+            if ((failureCooldownUntilMs[cacheKey] ?: 0L) > MonotonicClock.elapsedRealtimeMs()) {
+                return@withLock null
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    dbHelper?.get(cacheKey)?.let {
+                        cacheMemoryOnly(cacheKey, it)
+                        return@withContext it
+                    }
+
+                    val existing = checkRemote(client, cfg, iconMd5)
+                    if (existing != null) {
+                        failureCooldownUntilMs.remove(cacheKey)
+                        cacheUrl(cacheKey, existing)
+                        return@withContext existing
+                    }
+
+                    val bytes = Base64.decode(iconBase64, Base64.DEFAULT)
+                    val uploaded = uploadRemote(client, cfg, bytes, "icon_$iconMd5.png", "$appName-通知图标")
+                    if (uploaded != null) {
+                        failureCooldownUntilMs.remove(cacheKey)
+                        cacheUrl(cacheKey, uploaded)
+                        return@withContext uploaded
+                    }
+                    failureCooldownUntilMs[cacheKey] = MonotonicClock.elapsedRealtimeMs() + 30_000L
+                    null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failureCooldownUntilMs[cacheKey] = MonotonicClock.elapsedRealtimeMs() + 30_000L
+                LogManager.logWarn("ENRICH", "iconUpload failed for md5=$iconMd5: ${e.message}")
+                null
+            }
         }
     }
 
@@ -271,6 +287,8 @@ private class IconUploadCacheDbHelper(context: Context) :
             .use { c -> return if (c.moveToFirst()) c.getString(0) else null }
     }
 
+    private val writeCounter = AtomicInteger(0)
+
     fun put(md5: String, url: String) {
         val cv =
             ContentValues().apply {
@@ -280,12 +298,14 @@ private class IconUploadCacheDbHelper(context: Context) :
             }
         val db = writableDatabase
         db.insertWithOnConflict("icon_url_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        // 控制 SQLite 缓存表最大 5000 条，避免长期运行无限增长
-        db.delete(
-            "icon_url_cache",
-            "md5 NOT IN (SELECT md5 FROM icon_url_cache ORDER BY updatedAt DESC LIMIT 5000)",
-            null,
-        )
+        // 每 50 次写入裁剪一次，避免每次写入都做全表子查询删除
+        if (writeCounter.incrementAndGet() % 50 == 0) {
+            db.delete(
+                "icon_url_cache",
+                "md5 NOT IN (SELECT md5 FROM icon_url_cache ORDER BY updatedAt DESC LIMIT 5000)",
+                null,
+            )
+        }
     }
 
     fun clear() {
