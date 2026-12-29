@@ -283,7 +283,13 @@ internal class DebugApiSettingsHandlers(
     }
 
     fun handleDownloadConfig(body: String): ApiResult {
-        val json = parseJsonObjectOrNull(body) ?: JSONObject()
+        val json =
+            if (body.isBlank()) {
+                JSONObject()
+            } else {
+                parseJsonObjectOrNull(body)
+                    ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是有效的 JSON 对象")
+            }
         val url =
             json.optString("url", "").trim().ifEmpty { preferences.configFilePath.trim() }
         if (url.isEmpty()) {

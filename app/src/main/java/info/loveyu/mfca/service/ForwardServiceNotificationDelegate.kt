@@ -108,7 +108,7 @@ internal class ForwardServiceNotificationDelegate(
         /** 统一构建 ForwardService 与 MfcaM2mService 共用的前台通知（NOTIFICATION_ID = 1）。 */
         fun buildNotification(context: Context): Notification {
             val contentIntent = Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,

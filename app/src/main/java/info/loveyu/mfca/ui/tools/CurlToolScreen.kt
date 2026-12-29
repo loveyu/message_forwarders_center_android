@@ -34,6 +34,7 @@ import info.loveyu.mfca.tools.CurlResponse
 import info.loveyu.mfca.tools.NetCurlTool
 import info.loveyu.mfca.tools.NetProxyConfig
 import info.loveyu.mfca.tools.ProbeCancelExecutor
+import info.loveyu.mfca.ui.component.SyntaxLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -267,6 +268,7 @@ internal fun CurlToolScreen(onBack: () -> Unit) {
                             title = "响应体 (${r.bodyBytes} bytes${if (r.truncated) "，已截断至 128KB" else ""})",
                             text = r.body,
                             placeholder = "（空响应体）",
+                            syntaxLanguage = SyntaxLanguage.AUTO,
                         )
                     }
                 }

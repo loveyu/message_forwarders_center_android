@@ -67,6 +67,7 @@ import info.loveyu.mfca.ui.theme.MfcaTheme
 class ToolsActivity : ComponentActivity() {
     companion object {
         const val EXTRA_INITIAL_ROUTE = "initial_route"
+        const val ROUTE_HUB = "__HUB__"
         const val ROUTE_APP_CHECK = "APP_CHECK"
         const val ROUTE_SYNCTHING = "SYNCTHING"
     }
@@ -137,6 +138,12 @@ private fun ToolsHubHost(
         mutableStateOf(requestedRouteName?.let { name -> ToolRoute.entries.any { it.name == name } } == true)
     }
     androidx.compose.runtime.LaunchedEffect(requestedRouteName) {
+        if (requestedRouteName == ToolsActivity.ROUTE_HUB) {
+            activeRouteName = null
+            openedDirectly = false
+            onConsumeRequestedRoute()
+            return@LaunchedEffect
+        }
         val valid = requestedRouteName?.takeIf { name -> ToolRoute.entries.any { it.name == name } }
         if (valid != null) {
             activeRouteName = valid

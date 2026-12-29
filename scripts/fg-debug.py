@@ -425,6 +425,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("wifi-status", help="查看 WifiEventMonitor 当前状态与最近事件")
 
+    p_ui = sub.add_parser("ui", help="查看页面清单、直达打开任意 App 页面或返回主页（免 ADB 模拟点击）")
+    ui_sub = p_ui.add_subparsers(dest="ui_cmd", required=True)
+    ui_sub.add_parser("pages", help="列出所有可打开的预置页面与当前前台 Activity")
+    p_ui_open = ui_sub.add_parser("open", help="直接打开指定页面（支持预置页面名或任意已注册 Activity 类名）")
+    p_ui_open.add_argument("page", help="页面名（如 notify-detail/main/tools）或 Activity 类名")
+    p_ui_open.add_argument("--param", action="append", default=[], help="页面参数 Key=Value，可重复多次")
+    p_ui_open.add_argument("--extra", action="append", default=[], help="透传 Intent extra Key=Value，可重复多次")
+    p_ui_open.add_argument("--no-replace", action="store_true", help="打开新页面时不关闭上一个非主页子页")
+    p_ui_open.add_argument("--wait-ms", type=int, default=1500, help="等待页面进入前台的最大毫秒数 (0..5000)")
+    p_ui_back = ui_sub.add_parser("back", help="关闭当前非主页子页，或直接回到主页指定 Tab")
+    p_ui_back.add_argument("--home", action="store_true", help="清空子页栈并直接回到 MainActivity")
+    p_ui_back.add_argument("--tab", default="", help="配合 --home 指定回到主页的 Tab (home/notify/clipboard/vpn)")
+    p_ui_back.add_argument("--wait-ms", type=int, default=1500, help="等待页面就绪的最大毫秒数")
+
     return parser
 
 
@@ -944,6 +958,56 @@ def main() -> int:
     if args.cmd == "wifi-status":
         status, payload = request_api(base_url, token, "GET", "/api/debug/wifi/status")
         return print_result(status, payload, args.raw)
+
+    if args.cmd == "ui":
+        if args.ui_cmd == "pages":
+            status, payload = request_api(base_url, token, "GET", "/api/debug/ui/pages")
+            return print_result(status, payload, args.raw)
+        if args.ui_cmd == "open":
+            def parse_kv(items: list[str], keep_typed_prefix: bool = False) -> dict[str, Any]:
+                out: dict[str, Any] = {}
+                for raw in items:
+                    if "=" not in raw:
+                        raise SystemExit(f"无效参数格式（应为 Key=Value）: {raw}")
+                    k, v = raw.split("=", 1)
+                    k = k.strip()
+                    if v.startswith(("long:", "int:", "bool:", "double:")):
+                        out[k] = v if keep_typed_prefix else v.split(":", 1)[1]
+                        continue
+                    if v.startswith("str:"):
+                        out[k] = v[4:]
+                        continue
+                    low = v.lower()
+                    if low == "true":
+                        out[k] = True
+                    elif low == "false":
+                        out[k] = False
+                    else:
+                        try:
+                            out[k] = int(v)
+                        except ValueError:
+                            out[k] = v
+                return out
+
+            req_obj: dict[str, Any] = {
+                "page": args.page,
+                "replace": not args.no_replace,
+                "waitMs": args.wait_ms,
+            }
+            if args.param:
+                req_obj["params"] = parse_kv(args.param, keep_typed_prefix=False)
+            if args.extra:
+                req_obj["extras"] = parse_kv(args.extra, keep_typed_prefix=True)
+            body = json.dumps(req_obj).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/ui/open", body=body, timeout=20.0)
+            return print_result(status, payload, args.raw)
+        if args.ui_cmd == "back":
+            req_obj = {"home": bool(args.home), "waitMs": args.wait_ms}
+            if args.tab:
+                req_obj["tab"] = args.tab
+            body = json.dumps(req_obj).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/ui/back", body=body, timeout=20.0)
+            return print_result(status, payload, args.raw)
 
     return 1
 

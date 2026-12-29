@@ -99,7 +99,9 @@ internal object MfcaM2mTunHelper {
         val configureIntent = PendingIntent.getActivity(
             service,
             1202,
-            Intent(service, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(service, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            ),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         builder.setConfigureIntent(configureIntent)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -166,12 +167,15 @@ private fun ClipboardDetailScreen(recordId: Long, onBack: () -> Unit) {
                 ContentTypeBadge(contentType = r.contentType)
             }
 
-            Text(
-                text = r.content,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    lineHeight = MaterialTheme.typography.bodyLarge.fontSize * 1.5
+            SelectionContainer {
+                Text(
+                    text = r.content,
+                    style =
+                        MaterialTheme.typography.bodyLarge.copy(
+                            lineHeight = MaterialTheme.typography.bodyLarge.fontSize * 1.5,
+                        ),
                 )
-            )
+            }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 

@@ -9,38 +9,21 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,60 +31,75 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import info.loveyu.mfca.ui.theme.MfcaTheme
+import info.loveyu.mfca.notification.NotifyHistoryDbHelper
+import info.loveyu.mfca.notification.NotifyRecord
+import info.loveyu.mfca.ui.component.MAX_CLIPBOARD_UTF8_BYTES
 import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.component.extractUrls
 import info.loveyu.mfca.ui.component.openUrl
+import info.loveyu.mfca.ui.component.truncateUtf8Safely
+import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import info.loveyu.mfca.notification.NotifyHistoryDbHelper
-import info.loveyu.mfca.notification.NotifyRecord
 
+/** 通知详情页面，展示完整标题、正文、提取链接、元信息与原始数据。 */
 class NotifyDetailActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val recordId = intent.getLongExtra("record_id", -1)
+        val recordId = intent.getLongExtra(EXTRA_RECORD_ID, -1)
+        val initialMonospace = intent.getBooleanExtra(EXTRA_MONOSPACE, false)
+        val initialExpandMeta = intent.getBooleanExtra(EXTRA_EXPAND_META, false)
+        val initialExpandRaw = intent.getBooleanExtra(EXTRA_EXPAND_RAW, false)
         setContent {
             MfcaTheme {
                 NotifyDetailScreen(
                     recordId = recordId,
-                    onBack = { finish() }
+                    initialMonospace = initialMonospace,
+                    initialExpandMeta = initialExpandMeta,
+                    initialExpandRaw = initialExpandRaw,
+                    onBack = { finish() },
                 )
             }
         }
     }
 
     companion object {
+        const val EXTRA_RECORD_ID = "record_id"
+        const val EXTRA_MONOSPACE = "monospace"
+        const val EXTRA_EXPAND_META = "expand_meta"
+        const val EXTRA_EXPAND_RAW = "expand_raw"
+
         fun start(context: Context, recordId: Long) {
             context.startActivity(
                 Intent(context, NotifyDetailActivity::class.java).apply {
-                    putExtra("record_id", recordId)
-                }
+                    putExtra(EXTRA_RECORD_ID, recordId)
+                },
             )
         }
     }
 }
 
 @Composable
-private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
+private fun NotifyDetailScreen(
+    recordId: Long,
+    initialMonospace: Boolean = false,
+    initialExpandMeta: Boolean = false,
+    initialExpandRaw: Boolean = false,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dbHelper = remember { NotifyHistoryDbHelper.getInstance(context) }
     var record by remember { mutableStateOf<NotifyRecord?>(null) }
     var isLoading by remember(recordId) { mutableStateOf(recordId > 0) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var linkPickerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isMonospace by remember(recordId, initialMonospace) { mutableStateOf(initialMonospace) }
+    var showMoreInfo by remember(recordId, initialExpandMeta) { mutableStateOf(initialExpandMeta) }
+    var showRawData by remember(recordId, initialExpandRaw) { mutableStateOf(initialExpandRaw) }
 
     LaunchedEffect(recordId) {
         if (recordId > 0) {
@@ -112,275 +110,119 @@ private fun NotifyDetailScreen(recordId: Long, onBack: () -> Unit) {
 
     val r = record
     if (r == null) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text("通知详情") },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "返回"
-                            )
-                        }
-                    }
-                )
-            }
-        ) { padding ->
-            Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator()
-                } else {
-                    Text(
-                        "通知不存在或已删除",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
+        NotifyDetailEmptyScaffold(isLoading = isLoading, onBack = onBack)
         return
     }
+
+    val urls = remember(r.content) { extractUrls(r.content) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(r.title, maxLines = 1) },
+                title = { Text("通知详情") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回"
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     IconButton(onClick = { showDeleteDialog = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "删除")
                     }
-                }
+                },
             )
-        }
+        },
+        bottomBar = {
+            NotifyDetailBottomBar(
+                onCopy = { copyTextSafely(context, "通知内容", r.content, "已复制内容") },
+                onShare = { shareNotifyRecord(context, r) },
+            )
+        },
     ) { padding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier =
+                Modifier.fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                NotifyIcon(record = r, size = 40.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = r.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Text(
-                text = r.content,
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp)
+            NotifyHeaderCard(
+                record = r,
+                onOpenChannelSettings = {
+                    NotificationSettingsNavigator.openChannelNotificationSettings(context, r.channel)
+                },
             )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = formatAbsoluteTime(r.createdAt),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            NotifyContentCard(
+                content = r.content,
+                isMonospace = isMonospace,
+                onToggleMonospace = { isMonospace = !isMonospace },
+                onCopyContent = { copyTextSafely(context, "通知内容", r.content, "已复制内容") },
+                onOpenUrl = { url -> openUrl(context, url) },
+            )
+            if (urls.isNotEmpty()) {
+                NotifyLinksCard(
+                    urls = urls,
+                    onOpenUrl = { url -> openUrl(context, url) },
+                    onCopyUrl = { url -> copyTextSafely(context, "通知链接", url, "已复制链接") },
                 )
-                TextButton(
-                    onClick = {
-                        NotificationSettingsNavigator.openChannelNotificationSettings(
-                            context,
-                            r.channel
-                        )
-                    }
-                ) {
-                    Icon(
-                        Icons.Default.Tune,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text("渠道: ${r.channel}")
-                }
             }
-
-            var showMoreInfo by remember { mutableStateOf(false) }
-            var showRawData by remember { mutableStateOf(false) }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { showMoreInfo = !showMoreInfo }) {
-                    Text(if (showMoreInfo) "收起更多信息" else "更多信息")
-                }
-                if (!r.rawData.isNullOrBlank()) {
-                    TextButton(onClick = { showRawData = !showRawData }) {
-                        Text(if (showRawData) "收起原始数据" else "展开原始数据")
-                    }
-                }
-            }
-
-            if (showMoreInfo) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        r.sourceRule?.let { DetailInfoRow("来源规则", it) }
-                        DetailInfoRow("输出名称", r.outputName)
-                        DetailInfoRow("Channel", r.channel)
-                        r.tag?.let { DetailInfoRow("Tag", it) }
-                        r.group?.let { DetailInfoRow("Group", it) }
-                        if (r.notifyId > 0) {
-                            DetailInfoRow("NotifyId", r.notifyId.toString())
-                        }
-                    }
-                }
-            }
-
-            if (showRawData && !r.rawData.isNullOrBlank()) {
-                val formattedRawData = remember(r.rawData) { formatRawData(r.rawData) }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = formattedRawData,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        copyTextSafely(context, "通知内容", r.content, "已复制内容")
+            NotifyMetadataCard(
+                record = r,
+                expanded = showMoreInfo,
+                onToggle = { showMoreInfo = !showMoreInfo },
+                onOpenChannelSettings = {
+                    NotificationSettingsNavigator.openChannelNotificationSettings(context, r.channel)
+                },
+            )
+            if (!r.rawData.isNullOrBlank()) {
+                NotifyRawDataCard(
+                    rawData = r.rawData,
+                    expanded = showRawData,
+                    onToggle = { showRawData = !showRawData },
+                    onCopyRawData = {
+                        copyTextSafely(context, "原始数据", formatRawData(r.rawData), "已复制原始数据")
                     },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text("复制")
-                }
-
-                val urls = remember(r.content) { extractUrls(r.content) }
-                if (urls.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = {
-                            if (urls.size == 1) {
-                                openUrl(context, urls.first())
-                            } else {
-                                linkPickerUrls = urls
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            Icons.Default.Link,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.size(4.dp))
-                        Text("打开链接")
-                    }
-                }
+                )
             }
-        }
-    }
-
-    if (linkPickerUrls.isNotEmpty()) {
-        val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
-            onDismissRequest = { linkPickerUrls = emptyList() },
-            sheetState = sheetState
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("选择链接", style = MaterialTheme.typography.titleMedium)
-                linkPickerUrls.forEach { url ->
-                    TextButton(
-                        onClick = {
-                            linkPickerUrls = emptyList()
-                            openUrl(context, url)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(url, fontFamily = FontFamily.Monospace)
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 
     if (showDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
-            title = { Text("确认删除") },
-            text = { Text("确定要删除此通知记录吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteDialog = false
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                dbHelper.deleteById(recordId)
-                            }
-                            onBack()
-                        }
-                    }
-                ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+        NotifyDeleteConfirmDialog(
+            onDismiss = { showDeleteDialog = false },
+            onConfirm = {
+                showDeleteDialog = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { dbHelper.deleteById(recordId) }
+                    onBack()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) {
-                    Text("取消")
-                }
-            }
         )
     }
 }
 
-private fun formatAbsoluteTime(timestamp: Long): String {
-    val sdf = java.text.SimpleDateFormat(
-        "yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()
-    )
-    return sdf.format(java.util.Date(timestamp))
-}
-
-@Composable
-private fun DetailInfoRow(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = "$label: ",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(text = value, style = MaterialTheme.typography.bodyLarge)
+private fun shareNotifyRecord(context: Context, record: NotifyRecord) {
+    val rawShareText =
+        when {
+            record.title.isBlank() -> record.content
+            record.content.isBlank() -> record.title
+            else -> "${record.title}\n\n${record.content}"
+        }
+    val (clippedText, truncated) = truncateUtf8Safely(rawShareText, MAX_CLIPBOARD_UTF8_BYTES)
+    val intent =
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, record.title.take(200))
+            putExtra(Intent.EXTRA_TEXT, clippedText)
+        }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "分享通知"))
+        if (truncated) {
+            Toast.makeText(context, "内容过长，已截取前约 128KB 分享", Toast.LENGTH_SHORT).show()
+        }
+    }.onFailure {
+        Toast.makeText(context, "无法分享通知内容", Toast.LENGTH_SHORT).show()
     }
 }

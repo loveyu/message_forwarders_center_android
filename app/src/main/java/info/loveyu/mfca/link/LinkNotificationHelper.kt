@@ -20,8 +20,12 @@ internal object LinkNotificationHelper {
 
         val notificationId = LINK_ERROR_NOTIFICATION_BASE + ((linkId.hashCode() and 0x7fffffff) % 1000)
         val contentIntent = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ctx,
+            0,
+            Intent(ctx, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         val notification = android.app.Notification.Builder(ctx, ForwardService.LINK_ERROR_CHANNEL_ID)
@@ -46,8 +50,12 @@ internal object LinkNotificationHelper {
 
         val notificationId = LINK_ERROR_NOTIFICATION_BASE + ((linkId.hashCode() and 0x7fffffff) % 1000)
         val contentIntent = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ctx,
+            0,
+            Intent(ctx, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         val notification = android.app.Notification.Builder(ctx, ForwardService.LINK_ERROR_CHANNEL_ID)

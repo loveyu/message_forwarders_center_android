@@ -22,6 +22,22 @@ import info.loveyu.mfca.ui.theme.MfcaTheme
 class MainActivity : ComponentActivity() {
     val pendingNotifyId = mutableIntStateOf(-1)
     val pendingHighlight = mutableStateOf(false)
+    val pendingTab = mutableStateOf<BottomTab?>(null)
+
+    companion object {
+        const val EXTRA_INITIAL_TAB = "tab"
+
+        /** 解析主页底部 Tab 名称（支持枚举名及常用简写）。 */
+        fun parseTab(raw: String?): BottomTab? {
+            return when (raw?.trim()?.lowercase()) {
+                "home" -> BottomTab.HOME
+                "notify", "notifications", "notify_history", "notify-history" -> BottomTab.NOTIFY_HISTORY
+                "clipboard", "clipboard_history", "clipboard-history" -> BottomTab.CLIPBOARD_HISTORY
+                "vpn", "m2m" -> BottomTab.VPN
+                else -> null
+            }
+        }
+    }
 
     private var lastPromptedPermissionSignature: String? = null
 
@@ -111,7 +127,8 @@ class MainActivity : ComponentActivity() {
                 MainContent(
                     activity = this@MainActivity,
                     pendingNotifyId = pendingNotifyId,
-                    pendingHighlight = pendingHighlight
+                    pendingHighlight = pendingHighlight,
+                    pendingTab = pendingTab,
                 )
             }
         }
@@ -143,6 +160,9 @@ class MainActivity : ComponentActivity() {
         if (highlight && notifyId != -1) {
             pendingNotifyId.intValue = notifyId
             pendingHighlight.value = true
+        }
+        parseTab(intent?.getStringExtra(EXTRA_INITIAL_TAB))?.let { tab ->
+            pendingTab.value = tab
         }
     }
 

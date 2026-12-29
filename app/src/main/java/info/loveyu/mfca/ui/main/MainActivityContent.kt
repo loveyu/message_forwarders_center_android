@@ -36,6 +36,7 @@ internal fun MainContent(
     activity: MainActivity,
     pendingNotifyId: MutableIntState,
     pendingHighlight: MutableState<Boolean>,
+    pendingTab: MutableState<BottomTab?> = mutableStateOf(null),
 ) {
     val preferences = remember { Preferences(activity) }
     var selectedTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
@@ -69,6 +70,15 @@ internal fun MainContent(
             selectedTab = BottomTab.NOTIFY_HISTORY
             pendingHighlight.value = false
         }
+    }
+
+    LaunchedEffect(pendingTab.value, tabs) {
+        val requested = pendingTab.value ?: return@LaunchedEffect
+        if (requested in tabs) {
+            selectedTab = requested
+            if (requested != BottomTab.NOTIFY_HISTORY) highlightNotifyId = null
+        }
+        pendingTab.value = null
     }
 
     LaunchedEffect(tabs, selectedTab) {

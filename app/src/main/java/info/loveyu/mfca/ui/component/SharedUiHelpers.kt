@@ -23,18 +23,21 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-val URL_REGEX = Regex("""https?://[^\s<>"{}|\\^`\[\]]+""")
+val URL_REGEX = Regex("""https?://[^\u0000-\u0020\u007F-\uFFFF<>"{}|\\^`\[\]]+""")
 
 fun extractUrls(content: String): List<String> {
-    return URL_REGEX.findAll(content).map { it.value.trimEnd(',', '.', ';', '!', '?', ':', ')') }
-        .distinct().toList()
+    return URL_REGEX.findAll(content)
+        .map { it.value.trimEnd(',', '.', ';', '!', '?', ':', ')', '\'', '"') }
+        .filter { it.length > 8 }
+        .distinct()
+        .toList()
 }
 
 fun openUrl(context: Context, url: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Exception) {
-        Toast.makeText(context, "无法��开链接", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
     }
 }
 

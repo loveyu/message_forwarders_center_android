@@ -1,6 +1,5 @@
 package info.loveyu.mfca.ui.clipboard
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.view.ViewGroup
@@ -10,8 +9,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import info.loveyu.mfca.ui.component.openUrl
 import java.io.ByteArrayInputStream
-
-private const val HLJS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0"
 
 private val HEAD_TAG_REGEX = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
 private val MD_CODE_BLOCK_REGEX = Regex("```[\\w]*\\n([\\s\\S]*?)```")
@@ -28,11 +25,9 @@ private val MD_LINK_REGEX = Regex("\\[(.+?)\\]\\((.+?)\\)")
 private val MD_QUOTE_REGEX = Regex("^&gt;\\s+(.+)$", RegexOption.MULTILINE)
 private val MD_LIST_REGEX = Regex("^[-*+]\\s+(.+)$", RegexOption.MULTILINE)
 
-@SuppressLint("SetJavaScriptEnabled")
 fun createPreviewWebView(
     context: Context,
     htmlContent: String,
-    enableJs: Boolean = false
 ): WebView {
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -40,7 +35,7 @@ fun createPreviewWebView(
             ViewGroup.LayoutParams.MATCH_PARENT
         )
         settings.apply {
-            javaScriptEnabled = enableJs
+            javaScriptEnabled = false
             domStorageEnabled = false
             allowFileAccess = false
             allowContentAccess = false
@@ -66,8 +61,7 @@ fun createPreviewWebView(
                 ): WebResourceResponse? {
                     val url = request?.url?.toString().orEmpty()
                     if (url == "about:blank" || url.startsWith("data:")) return null
-                    // 仅在代码高亮模式下放行白名单 CDN 资源；HTML/Markdown 预览禁止加载任何外部子资源
-                    if (enableJs && url.startsWith("$HLJS_CDN/")) return null
+                    // HTML/Markdown 离线预览禁止加载任何外部子资源
                     return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                 }
             }
@@ -80,11 +74,13 @@ fun createPreviewWebView(
 fun prettifyJson(content: String): String {
     return try {
         val trimmed = content.trim()
-        if (trimmed.startsWith('{')) {
-            org.json.JSONObject(trimmed).toString(2)
-        } else {
-            org.json.JSONArray(trimmed).toString(2)
-        }
+        val pretty =
+            if (trimmed.startsWith('{')) {
+                org.json.JSONObject(trimmed).toString(2)
+            } else {
+                org.json.JSONArray(trimmed).toString(2)
+            }
+        pretty.replace("\\/", "/")
     } catch (_: Exception) {
         content
     }
@@ -150,49 +146,6 @@ fun htmlToPreviewHtml(html: String, isDark: Boolean): String {
         <body>
             <iframe srcdoc="$escapedInner" sandbox=""
                     style="color-scheme: $colorScheme"></iframe>
-        </body>
-        </html>
-    """.trimIndent()
-}
-
-fun codeToHtml(code: String, language: String, isDark: Boolean): String {
-    val theme = if (isDark) "github-dark-dimmed" else "github"
-    val bgColor = if (isDark) "#0d1117" else "#ffffff"
-    val textColor = if (isDark) "#c9d1d9" else "#333333"
-    val escaped = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    return """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <link rel="stylesheet" href="$HLJS_CDN/styles/$theme.min.css">
-            <style>
-                body {
-                    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
-                    font-size: 13px;
-                    line-height: 1.5;
-                    background-color: $bgColor;
-                    color: $textColor;
-                    margin: 0;
-                    padding: 0;
-                }
-                pre {
-                    margin: 0;
-                    padding: 12px;
-                    background-color: transparent;
-                }
-                code {
-                    font-family: inherit;
-                    font-size: inherit;
-                }
-            </style>
-        </head>
-        <body>
-            <pre><code class="language-$language">$escaped</code></pre>
-            <script src="$HLJS_CDN/highlight.min.js"></script>
-            <script>hljs.highlightAll();</script>
         </body>
         </html>
     """.trimIndent()

@@ -26,6 +26,7 @@ internal class DebugApiRouter(context: Context) {
     private val toolHandlers = DebugApiToolHandlers(appContext)
     private val scriptHandlers = DebugApiScriptHandlers(appContext)
     private val terminalHandlers = DebugApiTerminalHandlers(appContext)
+    private val navigationHandlers = DebugApiNavigationHandlers(appContext)
     val syncthingHandlers = DebugApiSyncthingHandlers(appContext)
 
     fun route(
@@ -178,6 +179,12 @@ internal class DebugApiRouter(context: Context) {
                 terminalHandlers.handleExecCommand(body)
             uri == "/api/debug/terminal/cli-plugin/install" && method == Method.POST ->
                 terminalHandlers.handleInstallCliPlugin(body)
+            uri == "/api/debug/ui/pages" && method == Method.GET ->
+                navigationHandlers.handleListPages()
+            uri == "/api/debug/ui/open" && method == Method.POST ->
+                navigationHandlers.handleOpenPage(body)
+            uri == "/api/debug/ui/back" && method == Method.POST ->
+                navigationHandlers.handleBack(body)
             uri == "/api/debug/syncthing/status" && method == Method.GET ->
                 syncthingHandlers.handleStatus(query)
             uri == "/api/debug/syncthing/logs" && method == Method.GET ->

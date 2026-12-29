@@ -41,7 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.traffic.M2mTrafficStatsCollector
+import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.copyTextSafely
+import info.loveyu.mfca.ui.component.rememberAsyncHighlightedCode
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -157,9 +159,10 @@ private fun M2mYamlViewerScreen(candidateName: String, onBack: () -> Unit) {
                 return@Column
             }
             val text = content.orEmpty()
+            val highlighted = rememberAsyncHighlightedCode(text, SyntaxLanguage.YAML)
             SelectionContainer {
                 Text(
-                    text = text,
+                    text = highlighted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,

@@ -57,6 +57,8 @@ internal object DebugScreenshotHelper {
 
     @Volatile private var resumedActivityRef: WeakReference<Activity>? = null
     @Volatile private var lastAliveActivityRef: WeakReference<Activity>? = null
+    private val resumeLock = Object()
+    @Volatile private var resumeSeq = 0L
 
     private val pixelCopyHandler: Handler by lazy {
         val thread = HandlerThread("debug-screenshot-copy").apply { start() }
@@ -117,6 +119,10 @@ internal object DebugScreenshotHelper {
     fun onActivityResumed(activity: Activity) {
         resumedActivityRef = WeakReference(activity)
         lastAliveActivityRef = WeakReference(activity)
+        synchronized(resumeLock) {
+            resumeSeq++
+            resumeLock.notifyAll()
+        }
     }
 
     fun onActivityPaused(activity: Activity) {
@@ -137,6 +143,32 @@ internal object DebugScreenshotHelper {
     fun currentActivityName(): String? {
         val act = resolveTargetActivity()?.first ?: return null
         return act::class.java.simpleName
+    }
+
+    /** 返回当前活跃 Activity 及其是否处于 resumed 状态。 */
+    fun currentActivity(): Pair<Activity, Boolean>? = resolveTargetActivity()
+
+    /** 返回当前 resume 版本号，配合 [waitForResume] 同步等待页面切换就绪。 */
+    fun currentResumeSeq(): Long = resumeSeq
+
+    /** 等待页面进入 onResume（满足 seq > sinceSeq 且可选匹配目标类名），返回最终是否命中。 */
+    fun waitForResume(
+        sinceSeq: Long,
+        expectedClassName: String? = null,
+        timeoutMs: Long = 1_500L,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(0L)
+        synchronized(resumeLock) {
+            while (true) {
+                val act = resumedActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                val seqMatched = resumeSeq > sinceSeq
+                val nameMatched = expectedClassName == null || act?.javaClass?.name == expectedClassName
+                if (seqMatched && act != null && nameMatched) return true
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) return false
+                runCatching { resumeLock.wait(remaining) }
+            }
+        }
     }
 
     private fun resolveTargetActivity(): Pair<Activity, Boolean>? {

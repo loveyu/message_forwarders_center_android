@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.tools.NetProxyConfig
 import info.loveyu.mfca.tools.NetProxyMode
+import info.loveyu.mfca.ui.component.SyntaxLanguage
+import info.loveyu.mfca.ui.component.rememberAsyncHighlightedCode
 
 /** 网络工具通用 Scaffold，保持与现有工具页面视觉一致。 */
 @Composable
@@ -151,6 +153,7 @@ internal fun MonospaceOutputCard(
     title: String,
     text: String,
     placeholder: String = "暂无输出",
+    syntaxLanguage: SyntaxLanguage = SyntaxLanguage.PLAIN,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -167,17 +170,27 @@ internal fun MonospaceOutputCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             SelectionContainer {
-                Text(
-                    text = text.ifEmpty { placeholder },
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color =
-                        if (text.isEmpty()) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                )
+                if (text.isNotEmpty() && syntaxLanguage != SyntaxLanguage.PLAIN) {
+                    val highlighted = rememberAsyncHighlightedCode(text, syntaxLanguage)
+                    Text(
+                        text = highlighted,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    )
+                } else {
+                    Text(
+                        text = text.ifEmpty { placeholder },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color =
+                            if (text.isEmpty()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    )
+                }
             }
         }
     }

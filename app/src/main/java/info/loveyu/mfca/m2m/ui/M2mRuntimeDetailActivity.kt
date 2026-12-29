@@ -56,20 +56,61 @@ import kotlinx.coroutines.withContext
 
 /** m2m 运行时代理、Provider 节点明细与活跃连接管理页面。 */
 class M2mRuntimeDetailActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_INITIAL_TAB = "initial_tab"
+
+        fun parseTabIndex(raw: String?): Int? {
+            val normalized = raw?.trim()?.lowercase() ?: return null
+            normalized.toIntOrNull()?.takeIf { it in 0..3 }?.let { return it }
+            return when (normalized) {
+                "proxies", "proxy", "groups" -> 0
+                "providers", "provider" -> 1
+                "connections", "connection", "conn" -> 2
+                "dns" -> 3
+                else -> null
+            }
+        }
+    }
+
+    private var requestedTabIndex by mutableIntStateOf(-1)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MfcaTheme { M2mRuntimeDetailScreen() } }
+        requestedTabIndex = parseTabIndex(intent?.getStringExtra(EXTRA_INITIAL_TAB)) ?: -1
+        setContent {
+            MfcaTheme {
+                M2mRuntimeDetailScreen(
+                    requestedTabIndex = requestedTabIndex,
+                    onConsumeRequestedTab = { requestedTabIndex = -1 },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseTabIndex(intent.getStringExtra(EXTRA_INITIAL_TAB))?.let { requestedTabIndex = it }
     }
 }
 
 @Composable
-private fun M2mRuntimeDetailScreen() {
+private fun M2mRuntimeDetailScreen(
+    requestedTabIndex: Int = -1,
+    onConsumeRequestedTab: () -> Unit = {},
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val tabs = listOf("策略组", "Provider", "连接", "DNS")
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(if (requestedTabIndex in 0..3) requestedTabIndex else 0) }
+    LaunchedEffect(requestedTabIndex) {
+        if (requestedTabIndex in 0..3) {
+            selectedTab = requestedTabIndex
+            onConsumeRequestedTab()
+        }
+    }
     var apiReady by remember { mutableStateOf(M2mManager.isApiReady()) }
 
     var proxies by remember { mutableStateOf<List<M2mProxyInfo>>(emptyList()) }
