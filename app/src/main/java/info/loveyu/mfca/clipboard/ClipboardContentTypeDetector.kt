@@ -31,16 +31,9 @@ internal fun detectContentType(content: String): String {
     return "text"
 }
 
-private fun isJsonContent(content: String): Boolean {
-    val trimmed = content.trim()
-    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false
-    return try {
-        if (trimmed.startsWith('{')) org.json.JSONObject(trimmed) else org.json.JSONArray(trimmed)
-        true
-    } catch (_: Exception) {
-        false
-    }
-}
+internal fun isStrictJson(content: String): Boolean = info.loveyu.mfca.util.isStrictJson(content)
+
+private fun isJsonContent(content: String): Boolean = isStrictJson(content)
 
 private fun isYamlContent(content: String): Boolean {
     val trimmed = content.trim()

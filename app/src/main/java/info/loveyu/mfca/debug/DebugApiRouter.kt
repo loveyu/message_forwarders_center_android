@@ -22,6 +22,7 @@ internal class DebugApiRouter(context: Context) {
     val fileHandlers = DebugApiFileHandlers(appContext)
     val backupHandlers = DebugApiBackupHandlers(appContext)
     private val notificationHandlers = DebugApiNotificationHandlers(appContext)
+    private val clipboardHandlers = DebugApiClipboardHandlers(appContext)
     private val traceHandlers = DebugApiTraceHandlers(appContext)
     private val toolHandlers = DebugApiToolHandlers(appContext)
     private val scriptHandlers = DebugApiScriptHandlers(appContext)
@@ -92,6 +93,10 @@ internal class DebugApiRouter(context: Context) {
                 notificationHandlers.handleListCapturedNotifications(query)
             uri == "/api/debug/notifications/captured/delete" && method == Method.POST ->
                 notificationHandlers.handleDeleteCapturedNotifications(body)
+            uri == "/api/debug/clipboard/history" && method == Method.GET ->
+                clipboardHandlers.handleListHistory(query)
+            uri == "/api/debug/clipboard/action" && method == Method.POST ->
+                clipboardHandlers.handleAction(body)
             uri == "/api/debug/traces" && method == Method.GET ->
                 traceHandlers.handleListTraces(query)
             uri == "/api/debug/traces/detail" && method == Method.GET ->

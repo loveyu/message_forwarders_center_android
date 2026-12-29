@@ -37,6 +37,8 @@ internal fun MainContent(
     pendingNotifyId: MutableIntState,
     pendingHighlight: MutableState<Boolean>,
     pendingTab: MutableState<BottomTab?> = mutableStateOf(null),
+    pendingClipboardFilter: MutableState<String?> = mutableStateOf(null),
+    pendingClipboardQuery: MutableState<String?> = mutableStateOf(null),
 ) {
     val preferences = remember { Preferences(activity) }
     var selectedTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
@@ -197,6 +199,10 @@ internal fun MainContent(
                         cleanPasswordsTrigger = 0
                         cleanVerificationCodesTrigger = 0
                     },
+                    requestedFilter = pendingClipboardFilter.value,
+                    onConsumeRequestedFilter = { pendingClipboardFilter.value = null },
+                    requestedQuery = pendingClipboardQuery.value,
+                    onConsumeRequestedQuery = { pendingClipboardQuery.value = null },
                 )
 
             BottomTab.VPN -> M2mScreen(contentPadding = innerPadding)

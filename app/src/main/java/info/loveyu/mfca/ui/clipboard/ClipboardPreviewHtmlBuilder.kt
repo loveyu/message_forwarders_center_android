@@ -71,20 +71,7 @@ fun createPreviewWebView(
     }
 }
 
-fun prettifyJson(content: String): String {
-    return try {
-        val trimmed = content.trim()
-        val pretty =
-            if (trimmed.startsWith('{')) {
-                org.json.JSONObject(trimmed).toString(2)
-            } else {
-                org.json.JSONArray(trimmed).toString(2)
-            }
-        pretty.replace("\\/", "/")
-    } catch (_: Exception) {
-        content
-    }
-}
+fun prettifyJson(content: String): String = info.loveyu.mfca.util.formatStrictJson(content)
 
 fun htmlToPreviewHtml(html: String, isDark: Boolean): String {
     val bgColor = if (isDark) "#1A1C1E" else "#FDFCFF"

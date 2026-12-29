@@ -150,7 +150,12 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
         },
     ) { padding ->
         if (isNativeCode) {
-            val lang = if (r.contentType == "json") SyntaxLanguage.JSON else SyntaxLanguage.YAML
+            val lang =
+                when {
+                    r.contentType == "yaml" -> SyntaxLanguage.YAML
+                    info.loveyu.mfca.util.isStrictJson(r.content) -> SyntaxLanguage.JSON
+                    else -> SyntaxLanguage.PLAIN
+                }
             val highlighted = rememberAsyncHighlightedCode(displayCode, lang)
             SelectionContainer {
                 Text(

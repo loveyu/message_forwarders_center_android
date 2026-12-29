@@ -5,7 +5,6 @@ package info.loveyu.mfca.ui.notification
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -36,11 +35,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.notification.NotifyHistoryDbHelper
 import info.loveyu.mfca.notification.NotifyRecord
-import info.loveyu.mfca.ui.component.MAX_CLIPBOARD_UTF8_BYTES
 import info.loveyu.mfca.ui.component.copyTextSafely
 import info.loveyu.mfca.ui.component.extractUrls
 import info.loveyu.mfca.ui.component.openUrl
-import info.loveyu.mfca.ui.component.truncateUtf8Safely
+import info.loveyu.mfca.ui.component.shareTextSafely
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -210,19 +208,5 @@ private fun shareNotifyRecord(context: Context, record: NotifyRecord) {
             record.content.isBlank() -> record.title
             else -> "${record.title}\n\n${record.content}"
         }
-    val (clippedText, truncated) = truncateUtf8Safely(rawShareText, MAX_CLIPBOARD_UTF8_BYTES)
-    val intent =
-        Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, record.title.take(200))
-            putExtra(Intent.EXTRA_TEXT, clippedText)
-        }
-    runCatching {
-        context.startActivity(Intent.createChooser(intent, "分享通知"))
-        if (truncated) {
-            Toast.makeText(context, "内容过长，已截取前约 128KB 分享", Toast.LENGTH_SHORT).show()
-        }
-    }.onFailure {
-        Toast.makeText(context, "无法分享通知内容", Toast.LENGTH_SHORT).show()
-    }
+    shareTextSafely(context, text = rawShareText, subject = record.title, chooserTitle = "分享通知")
 }

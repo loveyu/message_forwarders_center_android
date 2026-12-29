@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import info.loveyu.mfca.ui.component.buildLinkedContent
 
 // ── 正文内容卡片 ──
 

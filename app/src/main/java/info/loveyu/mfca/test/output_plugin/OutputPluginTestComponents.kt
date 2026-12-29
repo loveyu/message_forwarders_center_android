@@ -327,14 +327,4 @@ fun OutputPluginTestScreen(
     }
 }
 
-private fun formatJson(json: String): String {
-    return try {
-        org.json.JSONObject(json).toString(2)
-    } catch (_: Exception) {
-        try {
-            org.json.JSONArray(json).toString(2)
-        } catch (_: Exception) {
-            json
-        }
-    }
-}
+private fun formatJson(json: String): String = info.loveyu.mfca.util.formatStrictJson(json)

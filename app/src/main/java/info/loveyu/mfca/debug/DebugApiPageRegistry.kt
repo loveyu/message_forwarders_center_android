@@ -63,11 +63,11 @@ internal class DebugApiPageRegistry(private val context: Context) {
 
         internal val PAGE_SPECS: List<PageSpec> =
             listOf(
-                PageSpec("main", MainActivity::class.java, "主页面（底部 Tab 导航）", "tab=home|notify|clipboard|vpn, notifyId, highlight", listOf("home")),
+                PageSpec("main", MainActivity::class.java, "主页面（底部 Tab 导航）", "tab=home|notify|clipboard|vpn, notifyId, highlight, clipboardFilter, clipboardQuery", listOf("home")),
                 PageSpec("notify-detail", NotifyDetailActivity::class.java, "推送通知详情", "recordId | notifyId | latest=true, monospace, expandMeta, expandRaw"),
                 PageSpec("captured-notifications", CapturedNotificationsActivity::class.java, "系统捕获通知列表", aliases = listOf("captured")),
-                PageSpec("clipboard-detail", ClipboardDetailActivity::class.java, "剪贴板记录详情", "recordId | latest=true"),
-                PageSpec("clipboard-preview", ClipboardPreviewActivity::class.java, "剪贴板内容预览", "recordId | latest=true"),
+                PageSpec("clipboard-detail", ClipboardDetailActivity::class.java, "剪贴板记录详情", "recordId | contentType | pinned=true | latest=true, monospace, formatted, expandMeta"),
+                PageSpec("clipboard-preview", ClipboardPreviewActivity::class.java, "剪贴板内容预览", "recordId | contentType=json|yaml|markdown|html | latest=true"),
                 PageSpec("config", ConfigActivity::class.java, "YAML 配置编辑与管理"),
                 PageSpec("settings", SettingsActivity::class.java, "系统设置"),
                 PageSpec("help", HelpActivity::class.java, "示例配置与帮助文档"),
@@ -183,6 +183,18 @@ internal class DebugApiPageRegistry(private val context: Context) {
             intent.putExtra("notify_id", notifyId)
             intent.putExtra("highlight", params.optBoolean("highlight", true))
         }
+        params.optNavString("clipboardFilter")?.let { filter ->
+            intent.putExtra(MainActivity.EXTRA_CLIPBOARD_FILTER, filter)
+            if (!intent.hasExtra(MainActivity.EXTRA_INITIAL_TAB)) {
+                intent.putExtra(MainActivity.EXTRA_INITIAL_TAB, "CLIPBOARD_HISTORY")
+            }
+        }
+        if (params.has("clipboardQuery")) {
+            intent.putExtra(MainActivity.EXTRA_CLIPBOARD_QUERY, params.optString("clipboardQuery", ""))
+            if (!intent.hasExtra(MainActivity.EXTRA_INITIAL_TAB)) {
+                intent.putExtra(MainActivity.EXTRA_INITIAL_TAB, "CLIPBOARD_HISTORY")
+            }
+        }
         return intent
     }
 
@@ -209,20 +221,39 @@ internal class DebugApiPageRegistry(private val context: Context) {
 
     private fun buildClipboardIntent(cls: Class<out Activity>, params: JSONObject): Intent {
         val explicitId = params.optLong("recordId", -1L)
+        val contentType = params.optNavString("contentType")?.lowercase()
+        val pinnedOnly = params.optBoolean("pinned", false)
         val recordId =
-            if (explicitId > 0L) {
-                explicitId
-            } else if (cls == ClipboardPreviewActivity::class.java) {
-                clipboardDb
-                    .query(limit = 200, previewOnly = true)
-                    .firstOrNull { ClipboardPreviewActivity.hasPreview(it.contentType) }
-                    ?.id
-                    ?: throw IllegalArgumentException("剪贴板历史中暂无可预览的 HTML/Markdown/JSON/YAML 记录")
-            } else {
-                clipboardDb.query(limit = 1, previewOnly = true).firstOrNull()?.id
-                    ?: throw IllegalArgumentException("剪贴板历史为空，无法打开最新记录")
+            when {
+                explicitId > 0L -> explicitId
+                cls == ClipboardPreviewActivity::class.java -> {
+                    val candidates =
+                        clipboardDb.query(
+                            contentType = contentType,
+                            pinnedOnly = pinnedOnly,
+                            limit = 200,
+                            previewOnly = true,
+                        )
+                    candidates.firstOrNull { ClipboardPreviewActivity.hasPreview(it.contentType) }?.id
+                        ?: throw IllegalArgumentException(
+                            "剪贴板历史中暂无可预览的 ${contentType ?: "HTML/Markdown/JSON/YAML"} 记录",
+                        )
+                }
+                else ->
+                    clipboardDb
+                        .query(contentType = contentType, pinnedOnly = pinnedOnly, limit = 1, previewOnly = true)
+                        .firstOrNull()
+                        ?.id
+                        ?: throw IllegalArgumentException("未找到符合条件的剪贴板记录")
             }
-        return Intent(context, cls).putExtra("record_id", recordId)
+        return Intent(context, cls).apply {
+            putExtra("record_id", recordId)
+            if (cls == ClipboardDetailActivity::class.java) {
+                if (params.has("monospace")) putExtra(ClipboardDetailActivity.EXTRA_MONOSPACE, params.optBoolean("monospace"))
+                if (params.has("formatted")) putExtra(ClipboardDetailActivity.EXTRA_FORMATTED, params.optBoolean("formatted"))
+                if (params.has("expandMeta")) putExtra(ClipboardDetailActivity.EXTRA_EXPAND_META, params.optBoolean("expandMeta"))
+            }
+        }
     }
 
     private fun buildToolsIntent(params: JSONObject): Intent {

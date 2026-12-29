@@ -23,9 +23,13 @@ class MainActivity : ComponentActivity() {
     val pendingNotifyId = mutableIntStateOf(-1)
     val pendingHighlight = mutableStateOf(false)
     val pendingTab = mutableStateOf<BottomTab?>(null)
+    val pendingClipboardFilter = mutableStateOf<String?>(null)
+    val pendingClipboardQuery = mutableStateOf<String?>(null)
 
     companion object {
         const val EXTRA_INITIAL_TAB = "tab"
+        const val EXTRA_CLIPBOARD_FILTER = "clipboard_filter"
+        const val EXTRA_CLIPBOARD_QUERY = "clipboard_query"
 
         /** 解析主页底部 Tab 名称（支持枚举名及常用简写）。 */
         fun parseTab(raw: String?): BottomTab? {
@@ -129,6 +133,8 @@ class MainActivity : ComponentActivity() {
                     pendingNotifyId = pendingNotifyId,
                     pendingHighlight = pendingHighlight,
                     pendingTab = pendingTab,
+                    pendingClipboardFilter = pendingClipboardFilter,
+                    pendingClipboardQuery = pendingClipboardQuery,
                 )
             }
         }
@@ -163,6 +169,10 @@ class MainActivity : ComponentActivity() {
         }
         parseTab(intent?.getStringExtra(EXTRA_INITIAL_TAB))?.let { tab ->
             pendingTab.value = tab
+        }
+        intent?.getStringExtra(EXTRA_CLIPBOARD_FILTER)?.let { pendingClipboardFilter.value = it }
+        if (intent?.hasExtra(EXTRA_CLIPBOARD_QUERY) == true) {
+            pendingClipboardQuery.value = intent.getStringExtra(EXTRA_CLIPBOARD_QUERY) ?: ""
         }
     }
 

@@ -32,21 +32,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.notification.NotifyRecord
-import info.loveyu.mfca.ui.component.URL_REGEX
 import info.loveyu.mfca.ui.component.formatAbsoluteTime
 import info.loveyu.mfca.ui.component.formatRelativeTime
 import info.loveyu.mfca.util.cache.IconCacheManager
@@ -90,44 +82,8 @@ fun NotifyIcon(record: NotifyRecord, size: Dp) {
     }
 }
 
-/** 格式化原始数据，JSON 自动缩进并还原 org.json 对正斜杠的转义。 */
-fun formatRawData(rawData: String): String {
-    return try {
-        val trimmed = rawData.trimStart()
-        val pretty =
-            when {
-                trimmed.startsWith("{") -> org.json.JSONObject(rawData).toString(2)
-                trimmed.startsWith("[") -> org.json.JSONArray(rawData).toString(2)
-                else -> return rawData
-            }
-        pretty.replace("\\/", "/")
-    } catch (_: Exception) {
-        rawData
-    }
-}
-
-/** 将正文中的 URL 转为可点击高亮链接，兼顾末尾标点裁剪。 */
-internal fun buildLinkedContent(
-    content: String,
-    linkColor: Color,
-    onOpenUrl: (String) -> Unit,
-): AnnotatedString = buildAnnotatedString {
-    append(content)
-    val linkStyle =
-        TextLinkStyles(
-            style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-        )
-    URL_REGEX.findAll(content).forEach { match ->
-        val cleaned = match.value.trimEnd(',', '.', ';', '!', '?', ':', ')', '\'', '"')
-        if (cleaned.length <= 8) return@forEach
-        val start = match.range.first
-        addLink(
-            LinkAnnotation.Clickable(tag = "url", styles = linkStyle) { onOpenUrl(cleaned) },
-            start = start,
-            end = start + cleaned.length,
-        )
-    }
-}
+/** 格式化原始数据，严格校验 JSON 后缩进并还原 org.json 对正斜杠的转义。 */
+fun formatRawData(rawData: String): String = info.loveyu.mfca.util.formatStrictJson(rawData)
 
 // ── 头部摘要卡片 ──
 

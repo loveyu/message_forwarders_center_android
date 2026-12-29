@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.core
 
 import info.loveyu.mfca.input.InputMessage
+import info.loveyu.mfca.util.parseStrictJsonOrNull
 import org.json.JSONObject
 
 internal fun parseJson(data: ByteArray): JSONObject? {
@@ -127,18 +128,7 @@ internal fun resolveCallArgs(
         }
     }
 
-internal fun tryParseJson(str: String): Any? {
-    if (str.isBlank()) return null
-    return try {
-        JSONObject(str)
-    } catch (_: Exception) {
-        try {
-            org.json.JSONArray(str)
-        } catch (_: Exception) {
-            null
-        }
-    }
-}
+internal fun tryParseJson(str: String): Any? = parseStrictJsonOrNull(str)
 
 internal fun toMap(value: Any?): Map<String, Any?>? {
     if (value == null) return null

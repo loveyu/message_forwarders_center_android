@@ -3,6 +3,7 @@ package info.loveyu.mfca.ui.component
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 
 internal const val MAX_CLIPBOARD_UTF8_BYTES = 128 * 1024
@@ -67,5 +68,29 @@ internal fun copyTextSafely(
             Toast.makeText(context, "复制失败：内容超出系统剪贴板限制", Toast.LENGTH_SHORT).show()
         }
         false
+    }
+}
+
+/** 安全发起系统纯文本分享：按 128KB UTF-8 字符边界截断并捕获 Binder / 无目标应用异常。 */
+internal fun shareTextSafely(
+    context: Context,
+    text: String,
+    subject: String? = null,
+    chooserTitle: String = "分享内容",
+) {
+    val (clipped, truncated) = truncateUtf8Safely(text, MAX_CLIPBOARD_UTF8_BYTES)
+    val intent =
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject.take(200))
+            putExtra(Intent.EXTRA_TEXT, clipped)
+        }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, chooserTitle))
+        if (truncated) {
+            Toast.makeText(context, "内容过长，已截取前约 128KB 分享", Toast.LENGTH_SHORT).show()
+        }
+    }.onFailure {
+        Toast.makeText(context, "无法分享内容", Toast.LENGTH_SHORT).show()
     }
 }

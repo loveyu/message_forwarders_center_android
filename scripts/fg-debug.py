@@ -439,6 +439,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui_back.add_argument("--tab", default="", help="配合 --home 指定回到主页的 Tab (home/notify/clipboard/vpn)")
     p_ui_back.add_argument("--wait-ms", type=int, default=1500, help="等待页面就绪的最大毫秒数")
 
+    p_clip = sub.add_parser("clipboard", help="查询剪贴板历史或执行置顶/删除/注入测试记录")
+    clip_sub = p_clip.add_subparsers(dest="clip_cmd", required=True)
+    p_clip_list = clip_sub.add_parser("list", help="查询剪贴板历史（支持关键词/类型/置顶筛选）")
+    p_clip_list.add_argument("--q", default="", help="关键词过滤")
+    p_clip_list.add_argument("--type", default="", help="类型过滤: text/json/yaml/markdown/html")
+    p_clip_list.add_argument("--pinned", action="store_true", help="仅查看已置顶记录")
+    p_clip_list.add_argument("--limit", type=int, default=30, help="返回条数 (1-200)")
+    p_clip_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_clip_list.add_argument("--full", action="store_true", help="返回完整内容（默认返回前 2000 字预览）")
+    p_clip_pin = clip_sub.add_parser("pin", help="置顶指定剪贴板记录")
+    p_clip_pin.add_argument("id", type=int, help="记录 ID")
+    p_clip_unpin = clip_sub.add_parser("unpin", help="取消置顶指定剪贴板记录")
+    p_clip_unpin.add_argument("id", type=int, help="记录 ID")
+    p_clip_del = clip_sub.add_parser("delete", help="删除一条或多条剪贴板记录")
+    p_clip_del.add_argument("ids", nargs="+", type=int, help="记录 ID 列表")
+    p_clip_add = clip_sub.add_parser("add", help="向剪贴板历史写入一条测试记录")
+    p_clip_add.add_argument("content", help="内容文本")
+    p_clip_add.add_argument("--type", default="", help="可选：显式指定类型 text/json/yaml/markdown/html")
+
     return parser
 
 
@@ -1007,6 +1026,34 @@ def main() -> int:
                 req_obj["tab"] = args.tab
             body = json.dumps(req_obj).encode("utf-8")
             status, payload = request_api(base_url, token, "POST", "/api/debug/ui/back", body=body, timeout=20.0)
+            return print_result(status, payload, args.raw)
+
+    if args.cmd == "clipboard":
+        if args.clip_cmd == "list":
+            query = {
+                "q": args.q,
+                "contentType": args.type,
+                "pinned": "true" if args.pinned else "",
+                "limit": str(args.limit),
+                "offset": str(args.offset),
+                "includeFullContent": "true" if args.full else "",
+            }
+            status, payload = request_api(base_url, token, "GET", "/api/debug/clipboard/history", query=query)
+            return print_result(status, payload, args.raw)
+        if args.clip_cmd in ("pin", "unpin"):
+            body = json.dumps({"action": args.clip_cmd, "id": args.id}).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/clipboard/action", body=body)
+            return print_result(status, payload, args.raw)
+        if args.clip_cmd == "delete":
+            body = json.dumps({"action": "delete", "ids": args.ids}).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/clipboard/action", body=body)
+            return print_result(status, payload, args.raw)
+        if args.clip_cmd == "add":
+            req_obj = {"action": "add", "content": args.content}
+            if args.type:
+                req_obj["contentType"] = args.type
+            body = json.dumps(req_obj).encode("utf-8")
+            status, payload = request_api(base_url, token, "POST", "/api/debug/clipboard/action", body=body)
             return print_result(status, payload, args.raw)
 
     return 1

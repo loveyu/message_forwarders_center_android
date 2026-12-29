@@ -15,7 +15,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
@@ -38,6 +45,29 @@ fun openUrl(context: Context, url: String) {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Exception) {
         Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** 将正文中的 URL 转为可点击高亮链接，兼顾末尾标点裁剪。 */
+internal fun buildLinkedContent(
+    content: String,
+    linkColor: Color,
+    onOpenUrl: (String) -> Unit,
+): AnnotatedString = buildAnnotatedString {
+    append(content)
+    val linkStyle =
+        TextLinkStyles(
+            style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+        )
+    URL_REGEX.findAll(content).forEach { match ->
+        val cleaned = match.value.trimEnd(',', '.', ';', '!', '?', ':', ')', '\'', '"')
+        if (cleaned.length <= 8) return@forEach
+        val start = match.range.first
+        addLink(
+            LinkAnnotation.Clickable(tag = "url", styles = linkStyle) { onOpenUrl(cleaned) },
+            start = start,
+            end = start + cleaned.length,
+        )
     }
 }
 
