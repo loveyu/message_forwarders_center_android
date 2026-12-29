@@ -26,6 +26,7 @@ import {
   SyncOutlined,
 } from "@ant-design/icons"
 import { syncthingApi } from "@/core/api/syncthingApi"
+import { useAppStore } from "@/core/store/app"
 import type {
   SyncthingControlMode,
   SyncthingDiskChangeEvent,
@@ -41,6 +42,7 @@ import { SyncthingSettingsTab } from "./syncthing/SyncthingSettingsTab"
 
 export default function SyncthingPage() {
   const { message } = App.useApp()
+  const authRequired = useAppStore((s) => s.authRequired)
   const [activeTab, setActiveTab] = useState("folders")
   const [pluginStatus, setPluginStatus] = useState<SyncthingPluginStatusData | null>(null)
   const [bundle, setBundle] = useState<SyncthingOverviewBundle | null>(null)
@@ -51,6 +53,9 @@ export default function SyncthingPage() {
   const [qrOpen, setQrOpen] = useState(false)
   const [totalRates, setTotalRates] = useState({ inBps: 0, outBps: 0 })
   const [deviceRates, setDeviceRates] = useState<Record<string, { inBps: number; outBps: number }>>({})
+  const overviewAbortRef = useRef<AbortController | null>(null)
+  const overviewInFlightRef = useRef(false)
+  const changesAbortRef = useRef<AbortController | null>(null)
   const prevTrafficRef = useRef<{
     atMs: number
     totalIn: number
@@ -58,10 +63,19 @@ export default function SyncthingPage() {
     devices: Record<string, { inB: number; outB: number }>
   } | null>(null)
 
+  const isAbortError = (err: unknown): boolean => err instanceof DOMException && err.name === "AbortError"
+
   const loadData = useCallback(async (showSpin = false) => {
+    if (authRequired) return
+    if (!showSpin && overviewInFlightRef.current) return
+    overviewAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    overviewAbortRef.current = ctrl
+    overviewInFlightRef.current = true
     if (showSpin) setLoading(true)
     try {
-      const st = await syncthingApi.getPluginStatus(false)
+      const st = await syncthingApi.getPluginStatus(false, ctrl.signal)
+      if (overviewAbortRef.current !== ctrl) return
       setPluginStatus(st)
       if (!st.running) {
         setBundle(null)
@@ -70,9 +84,10 @@ export default function SyncthingPage() {
         prevTrafficRef.current = null
         return
       }
-      const next = await syncthingApi.fetchOverview()
+      const next = await syncthingApi.fetchOverview(ctrl.signal)
+      if (overviewAbortRef.current !== ctrl) return
       const prev = prevTrafficRef.current
-      const nowMs = next.fetchedAtMs
+      const nowMs = next.fetchedAtMonoMs
       const totalIn = next.connections.total?.inBytesTotal ?? 0
       const totalOut = next.connections.total?.outBytesTotal ?? 0
       const devMap: Record<string, { inB: number; outB: number }> = {}
@@ -98,36 +113,65 @@ export default function SyncthingPage() {
       setDeviceRates(nextDevRates)
       setBundle(next)
     } catch (err) {
-      if (showSpin) message.error(err instanceof Error ? err.message : "加载 Syncthing 状态失败")
+      if (!isAbortError(err) && showSpin && overviewAbortRef.current === ctrl) {
+        message.error(err instanceof Error ? err.message : "加载 Syncthing 状态失败")
+      }
     } finally {
-      if (showSpin) setLoading(false)
+      if (overviewAbortRef.current === ctrl) {
+        overviewInFlightRef.current = false
+        if (showSpin) setLoading(false)
+      }
     }
-  }, [message])
+  }, [authRequired, message])
 
   const loadChanges = useCallback(async () => {
+    if (authRequired) return
+    changesAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    changesAbortRef.current = ctrl
     setChangesLoading(true)
     try {
-      setChanges(await syncthingApi.fetchRecentChanges(100))
+      const list = await syncthingApi.fetchRecentChanges(100, ctrl.signal)
+      if (changesAbortRef.current === ctrl) setChanges(list)
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "加载最近变更失败")
+      if (!isAbortError(err) && changesAbortRef.current === ctrl) {
+        message.error(err instanceof Error ? err.message : "加载最近变更失败")
+      }
     } finally {
-      setChangesLoading(false)
+      if (changesAbortRef.current === ctrl) setChangesLoading(false)
     }
-  }, [message])
+  }, [authRequired, message])
 
   useEffect(() => {
+    if (authRequired) return
     void loadData(true)
     const timer = window.setInterval(() => {
-      void loadData(false)
+      if (document.visibilityState === "visible") {
+        void loadData(false)
+      }
     }, 5_000)
-    return () => window.clearInterval(timer)
-  }, [loadData])
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void loadData(false)
+      }
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+      overviewAbortRef.current?.abort()
+      overviewInFlightRef.current = false
+    }
+  }, [authRequired, loadData])
 
   useEffect(() => {
-    if (activeTab === "changes" && pluginStatus?.running) {
+    if (activeTab === "changes" && pluginStatus?.running && !authRequired) {
       void loadChanges()
     }
-  }, [activeTab, pluginStatus?.running, loadChanges])
+    return () => {
+      changesAbortRef.current?.abort()
+    }
+  }, [activeTab, pluginStatus?.running, authRequired, loadChanges])
 
   const runAction = async (label: string, fn: () => Promise<unknown>) => {
     setActionBusy(true)

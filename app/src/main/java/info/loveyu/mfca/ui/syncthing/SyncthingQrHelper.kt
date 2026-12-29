@@ -48,8 +48,14 @@ internal object SyncthingQrHelper {
         }.getOrNull()
     }
 
-    /** 从 CameraX `ImageProxy` 的 Y 平面（灰度亮度通道）解码二维码文本。 */
-    fun decodeYPlane(yBytes: ByteArray, width: Int, height: Int, rowStride: Int): String? {
+    /** 从 CameraX `ImageProxy` 的 Y 平面（灰度亮度通道）解码二维码文本（可复用外部 reader 减少帧分配）。 */
+    fun decodeYPlane(
+        yBytes: ByteArray,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        reader: QRCodeReader = QRCodeReader(),
+    ): String? {
         if (width <= 0 || height <= 0 || rowStride < width) return null
         val normalized =
             if (rowStride == width) {
@@ -64,10 +70,11 @@ internal object SyncthingQrHelper {
                     }
                 }
             }
-        val reader = QRCodeReader()
         return runCatching {
             val source = PlanarYUVLuminanceSource(normalized, width, height, 0, 0, width, height, false)
             reader.decode(BinaryBitmap(HybridBinarizer(source)), decodeHints).text?.trim()
+        }.also {
+            reader.reset()
         }.getOrNull()
     }
 }

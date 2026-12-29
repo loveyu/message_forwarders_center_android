@@ -35,8 +35,8 @@ internal object SyncthingRestAdminClient {
         apiKey: String,
         previous: SyncthingDashboardSnapshot? = null,
     ): SyncthingDashboardSnapshot {
-        val nowMs = System.currentTimeMillis()
-        val deltaMs = if (previous != null) (nowMs - previous.fetchedAtMs).coerceAtLeast(0L) else 0L
+        val nowMonoMs = System.nanoTime() / 1_000_000L
+        val deltaMs = if (previous != null) (nowMonoMs - previous.fetchedAtMs).coerceAtLeast(0L) else 0L
 
         val sysStatus =
             SyncthingRestClient.getJsonObject(guiPort, apiKey, listOf("rest", "system", "status"))
@@ -194,7 +194,7 @@ internal object SyncthingRestAdminClient {
             pendingFolders = SyncthingRestParsers.parsePendingFolders(pendingFolderObj, deviceNameMap),
             systemErrors = SyncthingRestParsers.parseSystemErrors(errorsObj),
             options = SyncthingRestParsers.parseOptions(optionsObj, localDeviceName),
-            fetchedAtMs = nowMs,
+            fetchedAtMs = nowMonoMs,
         )
     }
 
@@ -237,13 +237,16 @@ internal object SyncthingRestAdminClient {
             require(folder.id.isNotBlank()) { "目录 ID 不能为空" }
             require(folder.path.isNotBlank()) { "目录路径不能为空" }
             val (port, key) = resolveConn(context)
+            val effectiveMyId = myDeviceId.trim().ifEmpty { SyncthingRestClient.fetchDeviceId(port, key).orEmpty() }
+            require(effectiveMyId.isNotBlank()) { "无法获取本机 Device ID，已中止保存目录以防配置损坏" }
             val base =
                 if (isNew) {
                     SyncthingRestClient.getJsonObject(port, key, listOf("rest", "config", "defaults", "folder")) ?: JSONObject()
                 } else {
-                    SyncthingRestClient.getJsonObject(port, key, listOf("rest", "config", "folders", folder.id)) ?: JSONObject()
+                    SyncthingRestClient.getJsonObject(port, key, listOf("rest", "config", "folders", folder.id))
+                        ?: throw IllegalStateException("读取现有目录配置失败，已中止保存以防覆盖高级设置")
                 }
-            val merged = SyncthingRestParsers.mergeFolderJson(base, folder, myDeviceId)
+            val merged = SyncthingRestParsers.mergeFolderJson(base, folder, effectiveMyId)
             SyncthingRestClient.request(port, key, "PUT", listOf("rest", "config", "folders", folder.id), bodyJson = merged.toString())
                 .getOrThrow()
         }
@@ -327,7 +330,8 @@ internal object SyncthingRestAdminClient {
                 if (isNew) {
                     SyncthingRestClient.getJsonObject(port, key, listOf("rest", "config", "defaults", "device")) ?: JSONObject()
                 } else {
-                    SyncthingRestClient.getJsonObject(port, key, listOf("rest", "config", "devices", normalizedId)) ?: JSONObject()
+                    SyncthingRestClient.getJsonObject(port, key, listOf("rest", "config", "devices", normalizedId))
+                        ?: throw IllegalStateException("读取现有设备配置失败，已中止保存以防覆盖高级设置")
                 }
             val merged = SyncthingRestParsers.mergeDeviceJson(base, device.copy(deviceId = normalizedId))
             SyncthingRestClient.request(port, key, "PUT", listOf("rest", "config", "devices", normalizedId), bodyJson = merged.toString())

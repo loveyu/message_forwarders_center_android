@@ -1,5 +1,9 @@
 package info.loveyu.mfca.syncthing
 
+import info.loveyu.mfca.debug.DebugApiSyncthingHandlers
+import info.loveyu.mfca.ui.syncthing.isPathWithinBaseDir
+import java.io.File
+import java.nio.file.Files
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -153,5 +157,44 @@ class SyncthingManagementTest {
         assertEquals("Home NAS", devMerged.getString("name"))
         assertEquals(2, devMerged.getJSONArray("addresses").length())
         assertEquals(512, devMerged.getInt("maxSendKbps"))
+    }
+
+    @Test
+    fun buildUpstreamUrlEncodesSpecialPathCharsAndPreservesQuery() {
+        val url =
+            DebugApiSyncthingHandlers.buildUpstreamUrl(
+                18384,
+                "/rest/config/folders/a#b?c 照片",
+                "folder=22081212c_azcs-%E7%85%A7%E7%89%87&limit=50",
+            )
+        assertEquals(
+            "http://127.0.0.1:18384/rest/config/folders/a%23b%3Fc%20%E7%85%A7%E7%89%87?folder=22081212c_azcs-%E7%85%A7%E7%89%87&limit=50",
+            url.toString(),
+        )
+        assertEquals(
+            "http://127.0.0.1:18384/",
+            DebugApiSyncthingHandlers.buildUpstreamUrl(18384, "", "").toString(),
+        )
+        assertEquals(
+            "http://127.0.0.1:18384/assets/",
+            DebugApiSyncthingHandlers.buildUpstreamUrl(18384, "/assets/", "").toString(),
+        )
+    }
+
+    @Test
+    fun isPathWithinBaseDirRejectsTraversalAndPrefixSpoofing() {
+        val root = Files.createTempDirectory("mfca-st-root").toFile()
+        val sibling = File(root.parentFile, "${root.name}-sibling")
+        sibling.mkdirs()
+        try {
+            val nested = File(root, "sub/file.txt")
+            assertTrue(isPathWithinBaseDir(root, nested))
+            assertTrue(isPathWithinBaseDir(root, root))
+            assertFalse(isPathWithinBaseDir(root, File(root, "../outside.txt")))
+            assertFalse(isPathWithinBaseDir(root, File(sibling, "leak.txt")))
+        } finally {
+            root.deleteRecursively()
+            sibling.deleteRecursively()
+        }
     }
 }

@@ -11,6 +11,7 @@ import android.os.Process
 import android.util.Log
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.plugin.SyncthingPluginCore
+import info.loveyu.mfca.util.network.NetworkChecker
 import java.io.File
 import java.net.Inet4Address
 import java.util.concurrent.Executors
@@ -296,12 +297,13 @@ internal class SyncthingPluginService : Service() {
         }
     }
 
-    /** 绕过 Android 14+ 禁止读取路由表限制，提取当前默认 IPv4 网关供 UPnP/NAT-PMP 使用。 */
+    /** 绕过 Android 14+ 禁止读取路由表限制，跳过 TRANSPORT_VPN 提取真实物理网络 IPv4 网关供 UPnP/NAT-PMP 使用。 */
     private fun resolveGatewayIpv4(context: Context): String? {
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-            val active = cm.activeNetwork ?: return null
-            val props = cm.getLinkProperties(active) ?: return null
+            val (physicalNet, _) = NetworkChecker.resolveEffectivePhysicalNetwork(cm)
+            val targetNet = physicalNet ?: return null
+            val props = cm.getLinkProperties(targetNet) ?: return null
             for (route in props.routes) {
                 val gw = route.gateway
                 if (route.isDefaultRoute && gw is Inet4Address) {

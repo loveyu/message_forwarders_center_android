@@ -112,7 +112,7 @@ internal fun SyncthingChangesTab(
                     modifier =
                         Modifier.fillMaxWidth().clickable {
                             if (item.action != "deleted" && item.itemType == "file" && baseDir.isNotBlank()) {
-                                openLocalFileOrCopy(context, fullPath)
+                                openLocalFileOrCopy(context, baseDir, item.path)
                             } else {
                                 copyToolText(context, "文件路径", fullPath)
                             }
@@ -159,10 +159,23 @@ internal fun SyncthingChangesTab(
     }
 }
 
-private fun openLocalFileOrCopy(context: Context, fullPath: String) {
-    val file = File(fullPath)
+/** 校验目标文件规范化后仍落在同步根目录之内，防范事件路径中的 `..` 穿越。 */
+internal fun isPathWithinBaseDir(baseDir: File, candidate: File): Boolean {
+    val baseCanon = runCatching { baseDir.canonicalPath }.getOrNull() ?: return false
+    val targetCanon = runCatching { candidate.canonicalPath }.getOrNull() ?: return false
+    val prefix = if (baseCanon.endsWith(File.separator)) baseCanon else "$baseCanon${File.separator}"
+    return targetCanon == baseCanon || targetCanon.startsWith(prefix)
+}
+
+private fun openLocalFileOrCopy(context: Context, baseDirPath: String, relPath: String) {
+    val baseDir = File(baseDirPath)
+    val file = File(baseDir, relPath)
+    if (!isPathWithinBaseDir(baseDir, file)) {
+        Toast.makeText(context, "文件路径越界，已拒绝打开", Toast.LENGTH_SHORT).show()
+        return
+    }
     if (!file.exists() || !file.isFile) {
-        copyToolText(context, "文件路径", fullPath)
+        copyToolText(context, "文件路径", file.absolutePath)
         return
     }
     runCatching {
@@ -176,7 +189,7 @@ private fun openLocalFileOrCopy(context: Context, fullPath: String) {
             }
         context.startActivity(Intent.createChooser(intent, "打开文件"))
     }.onFailure {
-        copyToolText(context, "文件路径", fullPath)
+        copyToolText(context, "文件路径", file.absolutePath)
         Toast.makeText(context, "无法直接打开，已复制路径", Toast.LENGTH_SHORT).show()
     }
 }

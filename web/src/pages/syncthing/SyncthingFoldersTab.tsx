@@ -7,6 +7,7 @@ import {
   Dropdown,
   Empty,
   Modal,
+  Popconfirm,
   Progress,
   Space,
   Table,
@@ -150,25 +151,30 @@ export function SyncthingFoldersTab({ bundle, onRefresh }: Props) {
               </Button>
             )}
             {f.type === "receiveonly" && (st?.receiveOnlyTotalItems ?? 0) > 0 && (
-              <Button
-                size="small"
-                danger
-                icon={<RollbackOutlined />}
-                loading={busyId === f.id}
-                onClick={() => runFolderOp(f.id, "还原本地更改", () => syncthingApi.revertFolder(f.id))}
+              <Popconfirm
+                title="确认还原本地更改？"
+                description="将永久丢弃并回滚该仅接收目录中的本地新增与修改文件，不可撤销。"
+                okText="确认还原"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => runFolderOp(f.id, "还原本地更改", () => syncthingApi.revertFolder(f.id))}
               >
-                还原更改 ({st?.receiveOnlyTotalItems})
-              </Button>
+                <Button size="small" danger icon={<RollbackOutlined />} loading={busyId === f.id}>
+                  还原更改 ({st?.receiveOnlyTotalItems})
+                </Button>
+              </Popconfirm>
             )}
             {f.type === "sendonly" && (st?.needTotalItems ?? 0) > 0 && (
-              <Button
-                size="small"
-                danger
-                loading={busyId === f.id}
-                onClick={() => runFolderOp(f.id, "覆盖远端更改", () => syncthingApi.overrideFolder(f.id))}
+              <Popconfirm
+                title="确认覆盖远端更改？"
+                description="将以本机仅发送目录为准强制覆盖其他远端设备的变更，不可撤销。"
+                okText="确认覆盖"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => runFolderOp(f.id, "覆盖远端更改", () => syncthingApi.overrideFolder(f.id))}
               >
-                覆盖远端 ({st?.needTotalItems})
-              </Button>
+                <Button size="small" danger loading={busyId === f.id}>
+                  覆盖远端 ({st?.needTotalItems})
+                </Button>
+              </Popconfirm>
             )}
           </div>
         )

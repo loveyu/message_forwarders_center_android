@@ -56,6 +56,7 @@ private val PULL_ORDERS = listOf("random", "alphabetic", "smallestFirst", "large
 internal fun SyncthingFolderEditorDialog(
     initial: SyncthingFolderConfig,
     isNew: Boolean,
+    busy: Boolean,
     availableDevices: List<SyncthingDeviceDetail>,
     onDismiss: () -> Unit,
     onSave: (SyncthingFolderConfig) -> Unit,
@@ -131,7 +132,7 @@ internal fun SyncthingFolderEditorDialog(
                 TopAppBar(
                     title = { Text(if (isNew) "添加同步目录" else "编辑目录") },
                     navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") } },
-                    actions = { TextButton(enabled = folderId.isNotBlank() && path.isNotBlank(), onClick = ::submit) { Text("保存") } },
+                    actions = { TextButton(enabled = !busy && folderId.isNotBlank() && path.isNotBlank(), onClick = ::submit) { Text("保存") } },
                 )
             },
         ) { innerPadding ->

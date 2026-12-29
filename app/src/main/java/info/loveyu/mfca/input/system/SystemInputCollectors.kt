@@ -445,7 +445,7 @@ internal class SystemNetworkTowerCollector(
     private fun readWifiSnapshot(): WifiSnapshot {
         return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val (_, caps) = cm?.let { info.loveyu.mfca.util.network.NetworkChecker.resolveEffectivePhysicalNetwork(it) } ?: (null to null)
             val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             if (!isWifi) return WifiSnapshot(false, null, null, null, null)
             val info =

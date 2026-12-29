@@ -39,6 +39,7 @@ import info.loveyu.mfca.syncthing.SyncthingOptionsConfig
 @Composable
 internal fun SyncthingOptionsDialog(
     initial: SyncthingOptionsConfig,
+    busy: Boolean,
     onDismiss: () -> Unit,
     onSave: (SyncthingOptionsConfig) -> Unit,
 ) {
@@ -80,7 +81,7 @@ internal fun SyncthingOptionsDialog(
                 TopAppBar(
                     title = { Text("Syncthing 核心选项") },
                     navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") } },
-                    actions = { TextButton(onClick = ::submit) { Text("保存") } },
+                    actions = { TextButton(enabled = !busy, onClick = ::submit) { Text("保存") } },
                 )
             },
         ) { innerPadding ->

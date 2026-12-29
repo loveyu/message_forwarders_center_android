@@ -149,6 +149,9 @@ export function SyncthingFolderDrawer({
     <Drawer
       open={open}
       onClose={onClose}
+      closable={!saving}
+      keyboard={!saving}
+      mask={{ closable: !saving }}
       title={isNew ? "添加同步目录" : `编辑目录 · ${initial?.label || initial?.id || ""}`}
       size={520}
       extra={

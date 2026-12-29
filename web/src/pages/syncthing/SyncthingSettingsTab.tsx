@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   App,
   Button,
@@ -46,11 +46,13 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
   const [modalPath, setModalPath] = useState("")
   const [modalPassword, setModalPassword] = useState("")
   const [includeIndexDb, setIncludeIndexDb] = useState(true)
+  const lastSyncedSigRef = useRef<string | null>(null)
+  const dirtyRef = useRef(false)
 
   useEffect(() => {
     if (!bundle) return
     const o = bundle.options
-    form.setFieldsValue({
+    const nextValues: OptionsFormValues = {
       localDeviceName: bundle.localDeviceName,
       globalAnnounceEnabled: o.globalAnnounceEnabled,
       localAnnounceEnabled: o.localAnnounceEnabled,
@@ -63,7 +65,13 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
       globalAnnounceServersText: (o.globalAnnounceServers ?? ["default"]).join(", "),
       reconnectionIntervalS: o.reconnectionIntervalS,
       keepTemporariesH: o.keepTemporariesH,
-    })
+    }
+    const sig = JSON.stringify(nextValues)
+    if (lastSyncedSigRef.current !== null && (lastSyncedSigRef.current === sig || dirtyRef.current)) {
+      return
+    }
+    lastSyncedSigRef.current = sig
+    form.setFieldsValue(nextValues)
   }, [bundle, form])
 
   const handleSaveOptions = async () => {
@@ -95,6 +103,8 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
         values.localDeviceName,
         bundle.systemStatus.myID,
       )
+      dirtyRef.current = false
+      lastSyncedSigRef.current = null
       message.success("Syncthing 核心选项已保存")
       onRefresh()
     } catch (err) {
@@ -154,7 +164,14 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
             </Button>
           }
         >
-          <Form form={form} layout="vertical" size="middle">
+          <Form
+            form={form}
+            layout="vertical"
+            size="middle"
+            onValuesChange={() => {
+              dirtyRef.current = true
+            }}
+          >
             <div className="grid grid-cols-1 gap-x-4 md:grid-cols-2">
               <Form.Item name="localDeviceName" label="本机设备名称">
                 <Input />

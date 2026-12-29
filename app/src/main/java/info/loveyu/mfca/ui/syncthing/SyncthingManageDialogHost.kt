@@ -1,20 +1,11 @@
 package info.loveyu.mfca.ui.syncthing
 
 import android.content.Context
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import info.loveyu.mfca.syncthing.SyncthingBackupManager
 import info.loveyu.mfca.syncthing.SyncthingDashboardSnapshot
 import info.loveyu.mfca.syncthing.SyncthingDeviceConfig
@@ -57,6 +48,8 @@ internal data class DeviceEditorState(
     val isNew: Boolean,
 )
 
+internal data class DestructiveFolderOp(val folder: SyncthingFolderDetail, val isRevert: Boolean)
+
 internal data class SyncthingModalState(
     val showQr: Boolean = false,
     val showMaintenanceSheet: Boolean = false,
@@ -64,6 +57,7 @@ internal data class SyncthingModalState(
     val deviceEditor: DeviceEditorState? = null,
     val ignoresFolder: SyncthingFolderDetail? = null,
     val errorsFolder: SyncthingFolderDetail? = null,
+    val destructiveFolderOp: DestructiveFolderOp? = null,
     val showOptions: Boolean = false,
     val showExport: Boolean = false,
     val showImport: Boolean = false,
@@ -77,6 +71,7 @@ internal fun SyncthingManageDialogHost(
     context: Context,
     status: SyncthingStatus?,
     dashboard: SyncthingDashboardSnapshot?,
+    busy: Boolean,
     modal: SyncthingModalState,
     onUpdateModal: ((SyncthingModalState) -> SyncthingModalState) -> Unit,
     onRunAction: (String, () -> Result<Any?>) -> Unit,
@@ -108,9 +103,11 @@ internal fun SyncthingManageDialogHost(
         SyncthingFolderEditorDialog(
             initial = ed.config,
             isNew = ed.isNew,
+            busy = busy,
             availableDevices = dashboard?.devices.orEmpty(),
             onDismiss = { onUpdateModal { it.copy(folderEditor = null) } },
             onSave = { updated ->
+                if (busy) return@SyncthingFolderEditorDialog
                 onUpdateModal { it.copy(folderEditor = null) }
                 onRunAction(if (ed.isNew) "添加目录" else "保存目录") {
                     SyncthingRestAdminClient.upsertFolder(context, updated, ed.isNew, myDeviceId)
@@ -120,8 +117,10 @@ internal fun SyncthingManageDialogHost(
                 if (ed.isNew) null
                 else {
                     {
-                        onUpdateModal { it.copy(folderEditor = null) }
-                        onRunAction("移除目录") { SyncthingRestAdminClient.deleteFolder(context, ed.config.id) }
+                        if (!busy) {
+                            onUpdateModal { it.copy(folderEditor = null) }
+                            onRunAction("移除目录") { SyncthingRestAdminClient.deleteFolder(context, ed.config.id) }
+                        }
                     }
                 },
         )
@@ -131,9 +130,11 @@ internal fun SyncthingManageDialogHost(
             initial = ed.config,
             initialSharedFolderIds = ed.sharedFolderIds,
             isNew = ed.isNew,
+            busy = busy,
             availableFolders = dashboard?.folders.orEmpty(),
             onDismiss = { onUpdateModal { it.copy(deviceEditor = null) } },
             onSave = { updated, shared ->
+                if (busy) return@SyncthingDeviceEditorDialog
                 onUpdateModal { it.copy(deviceEditor = null) }
                 onRunAction(if (ed.isNew) "添加设备" else "保存设备") {
                     SyncthingRestAdminClient.upsertDevice(context, updated, shared, ed.isNew)
@@ -143,10 +144,40 @@ internal fun SyncthingManageDialogHost(
                 if (ed.isNew) null
                 else {
                     {
-                        onUpdateModal { it.copy(deviceEditor = null) }
-                        onRunAction("移除设备") { SyncthingRestAdminClient.deleteDevice(context, ed.config.deviceId) }
+                        if (!busy) {
+                            onUpdateModal { it.copy(deviceEditor = null) }
+                            onRunAction("移除设备") { SyncthingRestAdminClient.deleteDevice(context, ed.config.deviceId) }
+                        }
                     }
                 },
+        )
+    }
+    modal.destructiveFolderOp?.let { op ->
+        AlertDialog(
+            onDismissRequest = { onUpdateModal { it.copy(destructiveFolderOp = null) } },
+            title = { Text(if (op.isRevert) "确认还原本地更改" else "确认覆盖远端更改") },
+            text = {
+                Text(
+                    if (op.isRevert) {
+                        "将永久丢弃并回滚目录「${op.folder.displayLabel}」中的所有本地新增和修改文件，以对齐远端版本。此操作不可撤销，确定继续吗？"
+                    } else {
+                        "将以本机目录「${op.folder.displayLabel}」为准强制覆盖其他远端设备的变更。此操作不可撤销，确定继续吗？"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        onUpdateModal { it.copy(destructiveFolderOp = null) }
+                        onRunAction(if (op.isRevert) "还原本地更改" else "覆盖远端更改") {
+                            if (op.isRevert) SyncthingRestAdminClient.revertFolder(context, op.folder.config.id)
+                            else SyncthingRestAdminClient.overrideFolder(context, op.folder.config.id)
+                        }
+                    },
+                ) { Text(if (op.isRevert) "确认还原" else "确认覆盖", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { onUpdateModal { it.copy(destructiveFolderOp = null) } }) { Text("取消") } },
         )
     }
     modal.ignoresFolder?.let { f ->
@@ -165,8 +196,10 @@ internal fun SyncthingManageDialogHost(
     if (modal.showOptions && dashboard != null) {
         SyncthingOptionsDialog(
             initial = dashboard.options,
+            busy = busy,
             onDismiss = { onUpdateModal { it.copy(showOptions = false) } },
             onSave = { updated ->
+                if (busy) return@SyncthingOptionsDialog
                 onUpdateModal { it.copy(showOptions = false) }
                 onRunAction("保存核心选项") { SyncthingRestAdminClient.saveOptions(context, updated, myDeviceId) }
             },
@@ -208,74 +241,5 @@ internal fun SyncthingManageDialogHost(
                 onRunAction("重置索引库") { SyncthingBackupManager.resetIndexDatabase(context) }
             },
         )
-    }
-}
-
-@Composable
-private fun SyncthingMaintenanceActionDialog(
-    status: SyncthingStatus,
-    onDismiss: () -> Unit,
-    onInstall: () -> Unit,
-    onRollback: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onResetIndex: () -> Unit,
-) {
-    val canOperateData = !status.running
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("插件与数据迁移") },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                MaintenanceOptionRow(if (status.installed) "更新插件 (.so)" else "安装插件 (.so)", "从下载链接或本地文件安装", true, onInstall)
-                if (status.hasBackupSo) {
-                    HorizontalDivider()
-                    MaintenanceOptionRow("回滚上一版本插件", "恢复上次替换前保留的 .so.bak", true, onRollback)
-                }
-                HorizontalDivider()
-                MaintenanceOptionRow("导入备份 ZIP", if (canOperateData) "兼容 syncthing-android 导出包" else "需先停止 Syncthing 服务", canOperateData, onImport)
-                HorizontalDivider()
-                MaintenanceOptionRow("导出备份 ZIP", if (canOperateData) "导出配置、密钥与可选索引库" else "需先停止 Syncthing 服务", canOperateData, onExport)
-                HorizontalDivider()
-                MaintenanceOptionRow("重置索引数据库", if (canOperateData) "清理 index-v2 并在下次启动重扫" else "需先停止 Syncthing 服务", canOperateData, onResetIndex)
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
-}
-
-@Composable
-private fun MaintenanceOptionRow(title: String, subtitle: String, enabled: Boolean, onClick: () -> Unit) {
-    val alphaColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    Column(
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 10.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.bodyMedium, color = alphaColor)
-        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** 顶栏更多菜单（全局批量操作与高级入口，避免在页面中重复平铺按钮）。 */
-@Composable
-internal fun SyncthingOverflowMenu(
-    expanded: Boolean,
-    running: Boolean,
-    onDismiss: () -> Unit,
-    onOpenWebGui: () -> Unit,
-    onShowQr: () -> Unit,
-    onRescanAll: () -> Unit,
-    onPauseAll: () -> Unit,
-    onResumeAll: () -> Unit,
-    onOpenLogs: () -> Unit,
-) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        if (running) {
-            DropdownMenuItem(text = { Text("全部重新扫描") }, onClick = { onDismiss(); onRescanAll() })
-            DropdownMenuItem(text = { Text("全部暂停") }, onClick = { onDismiss(); onPauseAll() })
-            DropdownMenuItem(text = { Text("全部恢复") }, onClick = { onDismiss(); onResumeAll() })
-            DropdownMenuItem(text = { Text("本机二维码") }, onClick = { onDismiss(); onShowQr() })
-            DropdownMenuItem(text = { Text("打开 Web GUI") }, onClick = { onDismiss(); onOpenWebGui() })
-        }
-        DropdownMenuItem(text = { Text("日志中心") }, onClick = { onDismiss(); onOpenLogs() })
     }
 }

@@ -61,6 +61,7 @@ internal fun SyncthingDeviceEditorDialog(
     initial: SyncthingDeviceConfig,
     initialSharedFolderIds: Set<String>,
     isNew: Boolean,
+    busy: Boolean,
     availableFolders: List<SyncthingFolderDetail>,
     onDismiss: () -> Unit,
     onSave: (SyncthingDeviceConfig, Set<String>) -> Unit,
@@ -124,7 +125,7 @@ internal fun SyncthingDeviceEditorDialog(
                 TopAppBar(
                     title = { Text(if (isNew) "添加远端设备" else "编辑设备") },
                     navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") } },
-                    actions = { TextButton(enabled = idValid, onClick = ::submit) { Text("保存") } },
+                    actions = { TextButton(enabled = !busy && idValid, onClick = ::submit) { Text("保存") } },
                 )
             },
         ) { innerPadding ->

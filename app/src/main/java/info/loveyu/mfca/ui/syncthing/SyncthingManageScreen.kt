@@ -233,8 +233,8 @@ internal fun SyncthingManageScreen(onBack: () -> Unit, initialTabRaw: String? = 
                         onTogglePauseFolder = { f -> runAction(if (f.config.paused) "恢复目录" else "暂停目录") { SyncthingRestAdminClient.setFolderPaused(context, f.config.id, !f.config.paused) } },
                         onEditFolder = { f -> modal = modal.copy(folderEditor = FolderEditorState(f.config, false)) },
                         onEditIgnores = { f -> modal = modal.copy(ignoresFolder = f) },
-                        onRevertFolder = { f -> runAction("还原本地更改") { SyncthingRestAdminClient.revertFolder(context, f.config.id) } },
-                        onOverrideFolder = { f -> runAction("覆盖远端更改") { SyncthingRestAdminClient.overrideFolder(context, f.config.id) } },
+                        onRevertFolder = { f -> modal = modal.copy(destructiveFolderOp = DestructiveFolderOp(f, isRevert = true)) },
+                        onOverrideFolder = { f -> modal = modal.copy(destructiveFolderOp = DestructiveFolderOp(f, isRevert = false)) },
                         onViewErrors = { f -> modal = modal.copy(errorsFolder = f) },
                     )
                 SyncthingManageTab.DEVICES ->
@@ -270,7 +270,7 @@ internal fun SyncthingManageScreen(onBack: () -> Unit, initialTabRaw: String? = 
         }
     }
 
-    SyncthingManageDialogHost(context, curStatus, curDash, modal, { modal = it(modal) }, ::runAction)
+    SyncthingManageDialogHost(context, curStatus, curDash, busy, modal, { modal = it(modal) }, ::runAction)
 }
 
 private fun checkAllFilesAccess(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()

@@ -201,5 +201,5 @@ export interface SyncthingOverviewBundle {
   pendingFolders: SyncthingPendingFolder[]
   options: SyncthingOptionsConfig
   localDeviceName: string
-  fetchedAtMs: number
+  fetchedAtMonoMs: number
 }

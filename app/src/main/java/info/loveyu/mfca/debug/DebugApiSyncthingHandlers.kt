@@ -21,6 +21,7 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -72,6 +73,22 @@ internal class DebugApiSyncthingHandlers(
             val srcPort = if (parsed.port > 0) parsed.port else defaultPort
             val expectedPort = hostPort ?: defaultPort
             return srcHost == hostName && srcPort == expectedPort
+        }
+
+        internal fun buildUpstreamUrl(guiPort: Int, subPath: String, queryStr: String): HttpUrl {
+            val builder = HttpUrl.Builder().scheme("http").host("127.0.0.1").port(guiPort)
+            val normalized = subPath.ifEmpty { "/" }
+            val trimmedStart = normalized.removePrefix("/")
+            if (trimmedStart.isNotEmpty()) {
+                val hasTrailingSlash = normalized.endsWith("/")
+                val segments = trimmedStart.removeSuffix("/").split('/')
+                segments.forEach { seg -> builder.addPathSegment(seg) }
+                if (hasTrailingSlash) builder.addPathSegment("")
+            }
+            if (queryStr.isNotEmpty()) {
+                builder.encodedQuery(queryStr)
+            }
+            return builder.build()
         }
 
         private fun parseHostHeader(rawHost: String): Pair<String, Int?>? {
@@ -299,13 +316,7 @@ internal class DebugApiSyncthingHandlers(
         val subPath = rawUri.removePrefix(UI_PROXY_PREFIX).ifEmpty { "/" }
         val guiPort = SyncthingPluginManager.runningGuiPort(context)
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
-        val targetUrl =
-            buildString {
-                append("http://127.0.0.1:").append(guiPort)
-                if (!subPath.startsWith("/")) append('/')
-                append(subPath)
-                if (queryStr.isNotEmpty()) append('?').append(queryStr)
-            }
+        val targetUrl = buildUpstreamUrl(guiPort, subPath, queryStr)
 
         val reqBuilder = Request.Builder().url(targetUrl).header("X-API-Key", apiKey)
         session.headers.forEach { (k, v) ->

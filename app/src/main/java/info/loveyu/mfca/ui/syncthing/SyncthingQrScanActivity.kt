@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -39,7 +40,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.google.zxing.qrcode.QRCodeReader
 import info.loveyu.mfca.syncthing.SyncthingFormatHelper
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import java.util.concurrent.Executors
@@ -59,12 +60,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 class SyncthingQrScanActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SCANNED_ID = "scanned_device_id"
+        private const val DECODE_INTERVAL_MS = 150L
 
         fun createIntent(context: Context): Intent = Intent(context, SyncthingQrScanActivity::class.java)
     }
 
     private val analyzerExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "syncthing-qr-scan") }
     private val resultDelivered = AtomicBoolean(false)
+    private val qrReader = QRCodeReader()
+    private var lastDecodeMs: Long = 0L
+    @Volatile private var cameraProvider: ProcessCameraProvider? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,12 +81,6 @@ class SyncthingQrScanActivity : ComponentActivity() {
                 var torchOn by remember { mutableStateOf(false) }
                 var cameraRef by remember { mutableStateOf<Camera?>(null) }
                 var errorMessage by remember { mutableStateOf<String?>(if (hasPermission) null else "未授予相机权限，无法扫描二维码") }
-
-                DisposableEffect(Unit) {
-                    onDispose {
-                        runCatching { ProcessCameraProvider.getInstance(this@SyncthingQrScanActivity).get().unbindAll() }
-                    }
-                }
 
                 Scaffold(
                     topBar = {
@@ -163,8 +162,10 @@ class SyncthingQrScanActivity : ComponentActivity() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener(
             {
+                if (isFinishing || isDestroyed) return@addListener
                 runCatching {
                     val provider = future.get()
+                    cameraProvider = provider
                     val preview = Preview.Builder().build().apply { surfaceProvider = previewView.surfaceProvider }
                     val selector =
                         ResolutionSelector.Builder()
@@ -181,11 +182,15 @@ class SyncthingQrScanActivity : ComponentActivity() {
                                 setAnalyzer(analyzerExecutor) { image ->
                                     try {
                                         if (resultDelivered.get()) return@setAnalyzer
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastDecodeMs < DECODE_INTERVAL_MS) return@setAnalyzer
+                                        lastDecodeMs = now
                                         val plane = image.planes.firstOrNull() ?: return@setAnalyzer
                                         val buf = plane.buffer
                                         val bytes = ByteArray(buf.remaining())
                                         buf.get(bytes)
-                                        val decoded = SyncthingQrHelper.decodeYPlane(bytes, image.width, image.height, plane.rowStride)
+                                        val decoded =
+                                            SyncthingQrHelper.decodeYPlane(bytes, image.width, image.height, plane.rowStride, qrReader)
                                         if (!decoded.isNullOrBlank()) {
                                             val normalized = SyncthingFormatHelper.normalizeDeviceId(decoded)
                                             if (resultDelivered.compareAndSet(false, true)) {
@@ -212,6 +217,8 @@ class SyncthingQrScanActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { cameraProvider?.unbindAll() }
+        cameraProvider = null
         analyzerExecutor.shutdown()
         super.onDestroy()
     }

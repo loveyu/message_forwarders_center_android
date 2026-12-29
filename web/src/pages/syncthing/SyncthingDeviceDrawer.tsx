@@ -127,6 +127,9 @@ export function SyncthingDeviceDrawer({
     <Drawer
       open={open}
       onClose={onClose}
+      closable={!saving}
+      keyboard={!saving}
+      mask={{ closable: !saving }}
       title={isNew ? "添加远端设备" : `编辑设备 · ${initial?.name || initial?.deviceID.slice(0, 7) || ""}`}
       size={500}
       extra={

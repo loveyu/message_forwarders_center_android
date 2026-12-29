@@ -19,6 +19,26 @@ import type {
 } from "./syncthingTypes"
 
 const ST_PROXY_PREFIX = "/api/debug/syncthing-ui"
+const OVERVIEW_CONCURRENCY = 4
+
+/** 有界并发执行器：避免多目录/多设备轮询瞬间打满手机端 NanoHTTPD 32 线程池。 */
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (items.length === 0) return
+  let idx = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      if (signal?.aborted) return
+      const current = items[idx++]
+      await worker(current)
+    }
+  })
+  await Promise.all(runners)
+}
 
 async function stRequest<T>(
   path: string,
@@ -128,35 +148,39 @@ export const syncthingApi = {
     const devNameById = new Map(devices.map((d) => [d.deviceID, d.name || d.deviceID.slice(0, 7)]))
 
     const folderStatuses: Record<string, SyncthingDbStatus> = {}
-    await Promise.all(
-      folders
-        .filter((f) => !f.paused)
-        .map(async (f) => {
-          try {
-            folderStatuses[f.id] = await stRequest<SyncthingDbStatus>(
-              `/rest/db/status?folder=${encodeURIComponent(f.id)}`,
-              { signal },
-            )
-          } catch {
-            // 单个目录探活失败不阻塞整体视图
-          }
-        }),
+    await runWithConcurrency(
+      folders.filter((f) => !f.paused),
+      OVERVIEW_CONCURRENCY,
+      async (f) => {
+        try {
+          folderStatuses[f.id] = await stRequest<SyncthingDbStatus>(
+            `/rest/db/status?folder=${encodeURIComponent(f.id)}`,
+            { signal },
+          )
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") throw err
+          // 单个目录探活失败不阻塞整体视图
+        }
+      },
+      signal,
     )
 
     const deviceCompletions: Record<string, SyncthingCompletionResponse> = {}
-    await Promise.all(
-      devices
-        .filter((d) => d.deviceID !== myId && !d.paused && connections.connections?.[d.deviceID]?.connected)
-        .map(async (d) => {
-          try {
-            deviceCompletions[d.deviceID] = await stRequest<SyncthingCompletionResponse>(
-              `/rest/db/completion?device=${encodeURIComponent(d.deviceID)}`,
-              { signal },
-            )
-          } catch {
-            // 忽略单个设备完成度失败
-          }
-        }),
+    await runWithConcurrency(
+      devices.filter((d) => d.deviceID !== myId && !d.paused && connections.connections?.[d.deviceID]?.connected),
+      OVERVIEW_CONCURRENCY,
+      async (d) => {
+        try {
+          deviceCompletions[d.deviceID] = await stRequest<SyncthingCompletionResponse>(
+            `/rest/db/completion?device=${encodeURIComponent(d.deviceID)}`,
+            { signal },
+          )
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") throw err
+          // 忽略单个设备完成度失败
+        }
+      },
+      signal,
     )
 
     const pendingDevices: SyncthingPendingDevice[] = Object.entries(pendingDevMap || {}).map(([deviceID, v]) => ({
@@ -194,7 +218,7 @@ export const syncthingApi = {
       pendingFolders,
       options,
       localDeviceName,
-      fetchedAtMs: Date.now(),
+      fetchedAtMonoMs: performance.now(),
     }
   },
 
@@ -207,11 +231,20 @@ export const syncthingApi = {
   },
 
   upsertFolder: async (folder: SyncthingFolderConfig, isNew: boolean, myDeviceId: string) => {
+    let effectiveMyId = myDeviceId.trim()
+    if (!effectiveMyId) {
+      const st = await stRequest<SyncthingSystemStatus>("/rest/system/status")
+      effectiveMyId = st.myID?.trim() ?? ""
+    }
+    if (!effectiveMyId) {
+      throw new Error("无法获取本机 Device ID，已中止保存目录以防配置损坏")
+    }
+    // 编辑已有目录时前置 GET 严格 Fail-Closed，严禁静默回退空对象覆盖高级配置
     const base = isNew
       ? await stRequest<SyncthingFolderConfig>("/rest/config/defaults/folder").catch(() => ({} as SyncthingFolderConfig))
-      : await stRequest<SyncthingFolderConfig>(`/rest/config/folders/${encodeURIComponent(folder.id)}`).catch(() => ({} as SyncthingFolderConfig))
+      : await stRequest<SyncthingFolderConfig>(`/rest/config/folders/${encodeURIComponent(folder.id)}`)
     const mergedDevices = new Map<string, { deviceID: string; introducedBy?: string; encryptionPassword?: string }>()
-    if (myDeviceId) mergedDevices.set(myDeviceId, { deviceID: myDeviceId, introducedBy: "", encryptionPassword: "" })
+    mergedDevices.set(effectiveMyId, { deviceID: effectiveMyId, introducedBy: "", encryptionPassword: "" })
     for (const d of folder.devices) {
       if (d.deviceID) mergedDevices.set(d.deviceID, { introducedBy: "", encryptionPassword: "", ...d })
     }
@@ -244,9 +277,10 @@ export const syncthingApi = {
     stRequest<{ errors?: Array<{ path: string; error: string }> | null }>(`/rest/folder/errors?folder=${encodeURIComponent(folderId)}`),
 
   upsertDevice: async (device: SyncthingDeviceConfig, sharedFolderIds: string[] | null, isNew: boolean) => {
+    // 编辑已有设备时前置 GET 严格 Fail-Closed，严禁静默回退空对象覆盖高级配置
     const base = isNew
       ? await stRequest<SyncthingDeviceConfig>("/rest/config/defaults/device").catch(() => ({} as SyncthingDeviceConfig))
-      : await stRequest<SyncthingDeviceConfig>(`/rest/config/devices/${encodeURIComponent(device.deviceID)}`).catch(() => ({} as SyncthingDeviceConfig))
+      : await stRequest<SyncthingDeviceConfig>(`/rest/config/devices/${encodeURIComponent(device.deviceID)}`)
     await stRequest<void>(`/rest/config/devices/${encodeURIComponent(device.deviceID)}`, {
       method: "PUT",
       body: { ...base, ...device },
