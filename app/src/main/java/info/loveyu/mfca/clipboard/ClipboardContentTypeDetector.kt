@@ -4,6 +4,7 @@ private const val MAX_DETECT_PREFIX_CHARS = 16 * 1024
 
 private val htmlTagRegex = Regex("</[a-zA-Z][a-zA-Z0-9]*>")
 private val fenceLineRegex = Regex("""^\s{0,3}(`{3,}|~{3,})""")
+private val yamlKeyLineRegex = Regex("""^[a-zA-Z_][a-zA-Z0-9_.-]*:\s""", RegexOption.MULTILINE)
 private val gfmTableSepLineRegex =
     Regex("""^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$""")
 private val markdownPatterns =
@@ -93,7 +94,6 @@ private fun isYamlContent(content: String): Boolean {
     val trimmed = content.trim().take(MAX_DETECT_PREFIX_CHARS)
     if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('<')) return false
     val hasSeparator = trimmed.startsWith("---")
-    val keyCount =
-        Regex("^[a-zA-Z_][a-zA-Z0-9_.-]*:\\s", RegexOption.MULTILINE).findAll(trimmed).count()
+    val keyCount = yamlKeyLineRegex.findAll(trimmed).count()
     return hasSeparator && keyCount >= 1 || keyCount >= 3
 }

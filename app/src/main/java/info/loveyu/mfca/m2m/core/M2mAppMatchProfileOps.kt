@@ -37,6 +37,8 @@ internal object M2mAppMatchProfileOps {
         return merged
     }
 
+    private val PROFILE_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+
     fun create(
         profileName: String,
         mode: M2mAccessControlMode,
@@ -50,7 +52,7 @@ internal object M2mAppMatchProfileOps {
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("方案名称不能为空"))
         }
-        if (!trimmed.matches(Regex("^[a-zA-Z0-9._-]+$"))) {
+        if (!trimmed.matches(PROFILE_NAME_REGEX)) {
             return Result.failure(IllegalArgumentException("方案名称仅支持字母、数字、点、下划线和短横线"))
         }
         if (trimmed in builtInLockedProfiles) {

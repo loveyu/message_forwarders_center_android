@@ -212,6 +212,7 @@ data class DetailSection(
 
 private val STEP_HEADER_REGEX = Regex("""^(Step|On Error)\s+\d+:""")
 private val HTTP_SCHEME_REGEX = Regex("""^https?$""", RegexOption.IGNORE_CASE)
+private val MULTI_NEWLINE_REGEX = Regex("""\n{2,}""")
 
 /** 将多行 details 按空行语义拆分，供组件详情弹窗分区渲染。 */
 fun parseDetailSections(details: String): List<DetailSection> {
@@ -219,7 +220,7 @@ fun parseDetailSections(details: String): List<DetailSection> {
     val blocks =
         details
             .trim()
-            .split(Regex("""\n{2,}"""))
+            .split(MULTI_NEWLINE_REGEX)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 

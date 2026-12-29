@@ -9,8 +9,6 @@ package info.loveyu.mfca.ui.component
 internal object MarkdownInlineParser {
     private const val MAX_INLINE_DEPTH = 6
     private val ESCAPABLE_CHARS = setOf('\\', '`', '*', '_', '[', ']', '(', ')', '#', '~', '|', '>', '-')
-    private val CASE_INSENSITIVE_URL_REGEX =
-        Regex("""https?://[^\u0000-\u0020\u007F-\uFFFF<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
 
     fun parseInlines(text: String, depth: Int = 0): List<MarkdownInline> {
         if (text.isEmpty()) return emptyList()
@@ -77,7 +75,7 @@ internal object MarkdownInlineParser {
                     (text.startsWith("https://", i, ignoreCase = true) ||
                         text.startsWith("http://", i, ignoreCase = true))
             ) {
-                val match = CASE_INSENSITIVE_URL_REGEX.matchAt(text, i)
+                val match = URL_REGEX.matchAt(text, i)
                 if (match != null) {
                     val cleaned = match.value.trimEnd(',', '.', ';', '!', '?', ':', ')', '\'', '"')
                     val safeUrl = sanitizeLinkUrl(cleaned)
@@ -149,30 +147,7 @@ internal object MarkdownInlineParser {
         return result
     }
 
-    fun sanitizeLinkUrl(rawUrl: String): String? {
-        val url = rawUrl.trim()
-        val schemePrefixLen =
-            when {
-                url.startsWith("https://", ignoreCase = true) -> 8
-                url.startsWith("http://", ignoreCase = true) -> 7
-                else -> return null
-            }
-        if (url.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return null
-        val afterScheme = url.substring(schemePrefixLen)
-        val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let {
-            if (it >= 0) it else afterScheme.length
-        }
-        val authority = afterScheme.substring(0, authorityEnd)
-        val hostPort = authority.substringAfterLast('@')
-        val host =
-            if (hostPort.startsWith('[')) {
-                hostPort.substringAfter('[').substringBefore(']', "")
-            } else {
-                hostPort.substringBefore(':')
-            }
-        if (host.isBlank()) return null
-        return url
-    }
+    fun sanitizeLinkUrl(rawUrl: String): String? = sanitizeHttpUrl(rawUrl)
 
     private data class ParsedLink(val label: String, val url: String, val nextIndex: Int)
 

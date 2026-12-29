@@ -399,6 +399,8 @@ object CertResolver {
                 )
         }
 
+    private val PEM_WHITESPACE_REGEX = Regex("\\s+")
+
     /**
      * 从 PEM 文件内容提取 Base64 编码的证书/密钥数据块
      */
@@ -407,7 +409,7 @@ object CertResolver {
         val end = pemContent.indexOf(endMarker)
         if (start == -1 || end == -1 || end <= start) return null
         val base64 = pemContent.substring(start + beginMarker.length, end)
-            .replace("\\s".toRegex(), "")
+            .replace(PEM_WHITESPACE_REGEX, "")
         return Base64.getDecoder().decode(base64)
     }
 

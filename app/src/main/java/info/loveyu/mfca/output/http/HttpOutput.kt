@@ -112,11 +112,13 @@ class HttpOutput(
             return minOf(delay, MAX_RETRY_BACKOFF_MS)
         }
 
+        private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
+
         internal fun formatHttpError(code: Int, rawBody: String?): String {
             val preview =
                 rawBody
                     ?.trim()
-                    ?.replace(Regex("\\s+"), " ")
+                    ?.replace(WHITESPACE_COLLAPSE_REGEX, " ")
                     ?.take(ERROR_BODY_PREVIEW_LIMIT)
                     .orEmpty()
             return if (preview.isNotEmpty()) "HTTP $code: $preview" else "HTTP $code"

@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
 import info.loveyu.mfca.clipboard.ClipboardRecord
+import info.loveyu.mfca.ui.component.ExternalLinkConfirmDialog
 import info.loveyu.mfca.ui.component.MarkdownContent
 import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.copyTextSafely
@@ -188,8 +189,12 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
         } else {
             val isDark = LocalIsDarkTheme.current
             val previewHtml = remember(r.content, isDark) { htmlToPreviewHtml(r.content, isDark) }
+            var pendingHtmlUrl by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(r.id) { pendingHtmlUrl = null }
             AndroidView(
-                factory = { ctx -> createPreviewWebView(ctx, previewHtml) },
+                factory = { ctx ->
+                    createPreviewWebView(ctx, previewHtml) { url -> pendingHtmlUrl = url }
+                },
                 update = { webView ->
                     if (webView.tag != previewHtml) {
                         webView.tag = previewHtml
@@ -204,6 +209,16 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxSize().padding(padding),
             )
+            pendingHtmlUrl?.let { targetUrl ->
+                ExternalLinkConfirmDialog(
+                    targetUrl = targetUrl,
+                    onConfirm = {
+                        pendingHtmlUrl = null
+                        openUrl(context, targetUrl)
+                    },
+                    onDismiss = { pendingHtmlUrl = null },
+                )
+            }
         }
     }
 }

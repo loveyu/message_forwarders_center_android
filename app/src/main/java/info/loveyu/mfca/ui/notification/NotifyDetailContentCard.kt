@@ -56,7 +56,7 @@ internal fun NotifyContentCard(
         }
     val linkColor = MaterialTheme.colorScheme.primary
     val annotated =
-        remember(displayContent, linkColor) {
+        remember(displayContent, linkColor, onOpenUrl) {
             buildLinkedContent(displayContent, linkColor, onOpenUrl)
         }
 

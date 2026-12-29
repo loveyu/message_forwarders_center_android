@@ -1,7 +1,6 @@
 package info.loveyu.mfca.ui.popup
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import info.loveyu.mfca.ui.component.ExternalLinkConfirmDialog
+import info.loveyu.mfca.ui.component.openUrl
+import info.loveyu.mfca.ui.component.sanitizeHttpUrl
 import java.io.ByteArrayInputStream
 
 /**
@@ -68,8 +72,11 @@ internal fun PopupWebView(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var progress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(mode, html, url) { pendingExternalUrl = null }
 
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
@@ -139,14 +146,8 @@ internal fun PopupWebView(
                                 return when (mode) {
                                     PopupMode.HTML -> {
                                         if (uri.toString() == "about:blank") return false
-                                        if (scheme == "http" || scheme == "https") {
-                                            runCatching {
-                                                ctx.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, uri).apply {
-                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    },
-                                                )
-                                            }
+                                        sanitizeHttpUrl(uri.toString())?.let { safeUrl ->
+                                            pendingExternalUrl = safeUrl
                                         }
                                         true
                                     }
@@ -224,6 +225,17 @@ internal fun PopupWebView(
                         .align(Alignment.TopCenter),
             )
         }
+    }
+
+    pendingExternalUrl?.let { targetUrl ->
+        ExternalLinkConfirmDialog(
+            targetUrl = targetUrl,
+            onConfirm = {
+                pendingExternalUrl = null
+                openUrl(context, targetUrl)
+            },
+            onDismiss = { pendingExternalUrl = null },
+        )
     }
 }
 

@@ -107,7 +107,7 @@ fun MarkdownContent(
     }
 
     pendingUrl?.let { targetUrl ->
-        MarkdownLinkConfirmDialog(
+        ExternalLinkConfirmDialog(
             targetUrl = targetUrl,
             onConfirm = {
                 pendingUrl = null

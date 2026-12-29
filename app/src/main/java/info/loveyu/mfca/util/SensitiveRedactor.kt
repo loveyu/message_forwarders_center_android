@@ -46,6 +46,8 @@ object SensitiveRedactor {
             RegexOption.IGNORE_CASE,
         )
 
+    private val SAFE_FILENAME_CHARS_REGEX = Regex("[^a-zA-Z0-9._-]")
+
     private val QUERY_HEADER_NAMES = setOf("queryraw", "x-query-params")
 
     private val SENSITIVE_HEADER_NAMES =
@@ -210,7 +212,7 @@ object SensitiveRedactor {
      * 将任意名称清洗为安全的单层文件名/目录名，阻断 `.`、`..` 与路径分隔符。
      */
     fun sanitizeSafeFileName(name: String, fallback: String = "unnamed"): String {
-        val cleaned = name.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val cleaned = name.trim().replace(SAFE_FILENAME_CHARS_REGEX, "_")
         if (cleaned.isEmpty() || cleaned.all { it == '.' } || cleaned.contains("..")) {
             return fallback
         }

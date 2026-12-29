@@ -455,6 +455,8 @@ class M2mStateStore(context: Context) {
 
         private fun geoUrlKey(type: String): String = "geo_url_${sanitize(type)}"
 
-        private fun sanitize(value: String): String = value.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        private val SANITIZE_KEY_REGEX = Regex("[^a-zA-Z0-9._-]")
+
+        private fun sanitize(value: String): String = value.replace(SANITIZE_KEY_REGEX, "_")
     }
 }

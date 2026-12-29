@@ -173,11 +173,11 @@ internal class ScriptHostApi(
                 )
             }
             function("openUrl") { args ->
-                val url = args.firstOrNull()?.toString().orEmpty()
-                if (url.isBlank()) return@function false
+                val rawUrl = args.firstOrNull()?.toString().orEmpty()
+                val safeUrl = info.loveyu.mfca.ui.component.sanitizeHttpUrl(rawUrl) ?: return@function false
                 runCatching {
                     val intent =
-                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                     context.startActivity(intent)

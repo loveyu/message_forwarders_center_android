@@ -216,6 +216,8 @@ internal fun ClipboardRecordRichRow(
 private fun formatCompactLength(chars: Int): String =
     if (chars >= 1000) String.format(java.util.Locale.US, "%.1fK字", chars / 1000f) else "${chars}字"
 
+private val BASH_ASSOC_ARRAY_PREFIX_REGEX = Regex("""^"[^"\n]*"\s*]\s*=""")
+
 /** 列表预览截断内容快速判断：排除旧版误标为 json 的 `[PROD]...` / `["k"]=...` / `{ k: ... }` 非 JSON 文本。 */
 internal fun isLikelyJsonContent(raw: String): Boolean {
     val trimmed = raw.trimStart()
@@ -229,7 +231,7 @@ internal fun isLikelyJsonContent(raw: String): Boolean {
         return false
     }
     // 排除 bash 关联数组 `["key"]="val"` 形态
-    if (innerFirst == '"' && Regex("""^"[^"\n]*"\s*]\s*=""").containsMatchIn(inner)) return false
+    if (innerFirst == '"' && BASH_ASSOC_ARRAY_PREFIX_REGEX.containsMatchIn(inner)) return false
     return true
 }
 

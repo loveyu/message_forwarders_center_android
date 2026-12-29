@@ -104,12 +104,12 @@ internal object PopupManager {
         ensureChannel(appCtx)
         val pendingIntent =
             url
-                ?.takeIf { it.isNotBlank() }
-                ?.let {
+                ?.let { info.loveyu.mfca.ui.component.sanitizeHttpUrl(it) }
+                ?.let { safeUrl ->
                     PendingIntent.getActivity(
                         appCtx,
-                        (tag ?: it).hashCode(),
-                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).apply {
+                        (tag ?: safeUrl).hashCode(),
+                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         },
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

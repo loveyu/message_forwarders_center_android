@@ -197,11 +197,40 @@ class MarkdownParserAndDetectorTest {
     }
 
     @Test
-    fun `parseInlines handles uppercase HTTPS auto-link and multi-backtick code inside bold`() {
-        val inlines = MarkdownParser.parseInlines("访问 HTTPS://EXAMPLE.COM/path 与 **包含 ``a`b`` 加粗**")
-        val link = inlines.filterIsInstance<MarkdownInline.Link>().single()
-        assertEquals("HTTPS://EXAMPLE.COM/path", link.url)
+    fun `parseInlines handles uppercase HTTPS auto-link and URLs containing s and k without truncation`() {
+        val inlines =
+            MarkdownParser.parseInlines(
+                "访问 HTTPS://EXAMPLE.COM/tasks/keep 与 http://topic-api-zzc-branx-master.devx.zuzuche.net/social-post-activity/can-join-by-order-info；https://m-book-branx-gjzzc20152.devx.zuzuche.net/ 与 **包含 ``a`b`` 加粗**",
+            )
+        val urls = inlines.filterIsInstance<MarkdownInline.Link>().map { it.url }
+        assertEquals(
+            listOf(
+                "HTTPS://EXAMPLE.COM/tasks/keep",
+                "http://topic-api-zzc-branx-master.devx.zuzuche.net/social-post-activity/can-join-by-order-info",
+                "https://m-book-branx-gjzzc20152.devx.zuzuche.net/",
+            ),
+            urls,
+        )
         val bold = inlines.filterIsInstance<MarkdownInline.Bold>().single()
         assertTrue(bold.children.any { it is MarkdownInline.Code && it.code == "a`b" })
+    }
+
+    @Test
+    fun `sanitizeHttpUrl blocks dangerous schemes and utf8ByteLength matches exact UTF-8 byte count`() {
+        assertNull(sanitizeHttpUrl("intent://scan/#Intent;end"))
+        assertNull(sanitizeHttpUrl("tel:10086"))
+        assertNull(sanitizeHttpUrl("content://settings/system"))
+        assertEquals("https://example.com/ok", sanitizeHttpUrl("https://example.com/ok"))
+
+        val samples = listOf("", "ascii-123", "中文测试", "混合⚠️🚀🎉test")
+        for (s in samples) {
+            assertEquals(s.toByteArray(Charsets.UTF_8).size, utf8ByteLength(s))
+        }
+    }
+
+    @Test
+    fun `extractUrls caps extracted count on link-heavy text`() {
+        val text = (1..80).joinToString(" ") { "https://example.com/item/$it" }
+        assertEquals(50, extractUrls(text).size)
     }
 }

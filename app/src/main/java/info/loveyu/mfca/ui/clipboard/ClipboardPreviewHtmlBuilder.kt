@@ -7,7 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import info.loveyu.mfca.ui.component.openUrl
+import info.loveyu.mfca.ui.component.sanitizeHttpUrl
 import java.io.ByteArrayInputStream
 
 private val HEAD_TAG_REGEX = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
@@ -15,6 +15,7 @@ private val HEAD_TAG_REGEX = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
 fun createPreviewWebView(
     context: Context,
     htmlContent: String,
+    onExternalLinkClick: (String) -> Unit,
 ): WebView {
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -34,9 +35,9 @@ fun createPreviewWebView(
                     request: WebResourceRequest?,
                 ): Boolean {
                     val uri = request?.url ?: return true
-                    val scheme = uri.scheme?.lowercase()
-                    if (scheme == "http" || scheme == "https") {
-                        openUrl(context, uri.toString())
+                    val safeUrl = sanitizeHttpUrl(uri.toString())
+                    if (safeUrl != null) {
+                        onExternalLinkClick(safeUrl)
                     }
                     // 禁止 WebView 内部跳转到外部页面或执行危险 scheme（javascript:/file:/intent:）
                     return true

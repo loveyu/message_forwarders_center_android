@@ -150,9 +150,9 @@ private fun AnnotatedString.Builder.appendInlines(
     }
 }
 
-/** Markdown 超链接二次确认弹窗：醒目展示真实目标域名[:端口]、协议与 @ userinfo 风险及完整可滚动 URL。 */
+/** 外部超链接二次确认弹窗（用于 Markdown 与 HTML 预览防隐藏链接风险）：展示真实域名[:端口]、@ userinfo 与明文 HTTP 警示及完整可滚动 URL。 */
 @Composable
-internal fun MarkdownLinkConfirmDialog(
+internal fun ExternalLinkConfirmDialog(
     targetUrl: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,

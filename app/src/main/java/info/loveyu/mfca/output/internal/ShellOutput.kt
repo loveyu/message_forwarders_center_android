@@ -87,6 +87,8 @@ internal class ShellOutput(
         internal const val MAX_ENV_DATA_CHARS = 32 * 1024
         internal const val MAX_ENV_HEADER_CHARS = 4 * 1024
 
+        private val HEADER_ENV_CLEAN_REGEX = Regex("[^A-Z0-9_]")
+
         internal fun buildMessageEnv(
             baseEnv: Map<String, String>,
             item: QueueItem,
@@ -101,7 +103,7 @@ internal class ShellOutput(
             item.metadata["rule"]?.let { merged["FG_RULE"] = it }
             item.headers.forEach { (k, v) ->
                 val normalized =
-                    k.uppercase().replace(Regex("[^A-Z0-9_]"), "_").trim('_')
+                    k.uppercase().replace(HEADER_ENV_CLEAN_REGEX, "_").trim('_')
                 if (normalized.isNotEmpty()) {
                     merged["FG_HEADER_$normalized"] =
                         if (v.length > MAX_ENV_HEADER_CHARS) v.take(MAX_ENV_HEADER_CHARS) else v
