@@ -105,7 +105,7 @@ private fun ClipboardDetailScreen(
     var isLoading by remember(recordId) { mutableStateOf(recordId > 0) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var isMonospace by remember(recordId, initialMonospace) { mutableStateOf(initialMonospace) }
-    var isFormattedJson by remember(recordId, initialFormatted) { mutableStateOf(initialFormatted) }
+    var isFormattedView by remember(recordId, initialFormatted) { mutableStateOf(initialFormatted) }
     var showMetaExpanded by remember(recordId, initialExpandMeta) { mutableStateOf(initialExpandMeta) }
 
     LaunchedEffect(recordId) {
@@ -221,10 +221,11 @@ private fun ClipboardDetailScreen(
             ClipboardDetailContentCard(
                 record = r,
                 isMonospace = isMonospace,
-                isFormattedJson = isFormattedJson,
+                isFormattedView = isFormattedView,
                 onToggleMonospace = { isMonospace = !isMonospace },
-                onToggleFormattedJson = { isFormattedJson = !isFormattedJson },
+                onToggleFormattedView = { isFormattedView = !isFormattedView },
                 onCopyContent = { text -> copyAndTouch(text) },
+                onCopyCode = { code -> copyTextSafely(context, "剪贴板代码", code, "已复制代码") },
                 onOpenUrl = { url -> openUrl(context, url) },
             )
 

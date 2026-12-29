@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.NotificationImportant
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.clipboard.ClipboardRecord
+import info.loveyu.mfca.ui.component.MarkdownContent
 import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.buildLinkedContent
 import info.loveyu.mfca.ui.component.formatAbsoluteTime
@@ -121,25 +123,27 @@ internal fun ClipboardDetailHeaderCard(
 
 // ── 正文内容卡片 ──
 
-/** 剪贴板正文卡片：JSON/YAML 自动双主题语法高亮，普通文本支持内联 URL 点击与等宽切换。 */
+/** 剪贴板正文卡片：Markdown 默认原生双主题渲染、JSON/YAML 自动双主题高亮，普通文本支持内联 URL 点击与等宽切换。 */
 @Composable
 internal fun ClipboardDetailContentCard(
     record: ClipboardRecord,
     isMonospace: Boolean,
-    isFormattedJson: Boolean,
+    isFormattedView: Boolean,
     onToggleMonospace: () -> Unit,
-    onToggleFormattedJson: () -> Unit,
+    onToggleFormattedView: () -> Unit,
     onCopyContent: (String) -> Unit,
+    onCopyCode: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val isJson = remember(record.content, record.contentType) {
         record.contentType == "json" && info.loveyu.mfca.clipboard.isStrictJson(record.content)
     }
     val isYaml = record.contentType == "yaml"
+    val isMarkdown = record.contentType == "markdown"
     val isSyntaxHighlighted = isJson || isYaml
     val displayText =
-        remember(record.content, isJson, isFormattedJson) {
-            if (isJson && isFormattedJson) prettifyJson(record.content) else record.content
+        remember(record.content, isJson, isFormattedView) {
+            if (isJson && isFormattedView) prettifyJson(record.content) else record.content
         }
 
     Surface(
@@ -162,16 +166,26 @@ internal fun ClipboardDetailContentCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isJson) {
+                    if (isMarkdown) {
                         ToggleStatusChip(
-                            label = if (isFormattedJson) "格式化" else "原文",
-                            active = isFormattedJson,
+                            label = if (isFormattedView) "渲染" else "原文",
+                            active = isFormattedView,
+                            icon = if (isFormattedView) Icons.Default.Visibility else Icons.Default.DataObject,
+                            activeBg = MaterialTheme.colorScheme.primaryContainer,
+                            activeFg = MaterialTheme.colorScheme.onPrimaryContainer,
+                            onClick = onToggleFormattedView,
+                        )
+                    } else if (isJson) {
+                        ToggleStatusChip(
+                            label = if (isFormattedView) "格式化" else "原文",
+                            active = isFormattedView,
                             icon = Icons.Default.DataObject,
                             activeBg = MaterialTheme.colorScheme.primaryContainer,
                             activeFg = MaterialTheme.colorScheme.onPrimaryContainer,
-                            onClick = onToggleFormattedJson,
+                            onClick = onToggleFormattedView,
                         )
-                    } else if (!isYaml) {
+                    }
+                    if (!isSyntaxHighlighted && (!isMarkdown || !isFormattedView)) {
                         ToggleStatusChip(
                             label = "等宽",
                             active = isMonospace,
@@ -192,7 +206,13 @@ internal fun ClipboardDetailContentCard(
                 }
             }
 
-            if (isSyntaxHighlighted) {
+            if (isMarkdown && isFormattedView) {
+                MarkdownContent(
+                    content = record.content,
+                    onOpenUrl = onOpenUrl,
+                    onCopyCode = onCopyCode,
+                )
+            } else if (isSyntaxHighlighted) {
                 val lang = if (isJson) SyntaxLanguage.JSON else SyntaxLanguage.YAML
                 val highlighted = rememberAsyncHighlightedCode(displayText, lang)
                 Surface(

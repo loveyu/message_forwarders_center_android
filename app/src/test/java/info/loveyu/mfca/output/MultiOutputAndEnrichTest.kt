@@ -5,10 +5,12 @@ import info.loveyu.mfca.config.models.ClipboardRelayConfig
 import info.loveyu.mfca.pipeline.enrich.ClipboardRelayEnricher
 import info.loveyu.mfca.pipeline.enrich.EnrichAbortException
 import info.loveyu.mfca.queue.QueueItem
-import info.loveyu.mfca.ui.clipboard.markdownToHtml
+import info.loveyu.mfca.ui.component.MarkdownParser
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -74,9 +76,13 @@ class MultiOutputAndEnrichTest {
     }
 
     @Test
-    fun `markdownToHtml blocks javascript scheme and preserves safe https links`() {
-        val html = markdownToHtml("[evil](javascript:alert(1)) and [ok](https://example.com/a\"b)", isDark = false)
-        assertFalse(html.contains("javascript:"))
-        assertTrue(html.contains("href=\"https://example.com/a&quot;b\""))
+    fun `MarkdownParser blocks javascript scheme and preserves safe https links`() {
+        assertNull(MarkdownParser.sanitizeLinkUrl("javascript:alert(1)"))
+        assertNull(MarkdownParser.sanitizeLinkUrl("file:///etc/passwd"))
+        assertNull(MarkdownParser.sanitizeLinkUrl("/api/platform/v1/evidence/1"))
+        assertEquals(
+            "https://example.com/a\"b",
+            MarkdownParser.sanitizeLinkUrl("https://example.com/a\"b"),
+        )
     }
 }

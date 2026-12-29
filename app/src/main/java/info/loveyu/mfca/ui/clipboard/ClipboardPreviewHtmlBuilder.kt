@@ -11,19 +11,6 @@ import info.loveyu.mfca.ui.component.openUrl
 import java.io.ByteArrayInputStream
 
 private val HEAD_TAG_REGEX = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
-private val MD_CODE_BLOCK_REGEX = Regex("```[\\w]*\\n([\\s\\S]*?)```")
-private val MD_H6_REGEX = Regex("^(#{6})\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_H5_REGEX = Regex("^(#{5})\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_H4_REGEX = Regex("^(#{4})\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_H3_REGEX = Regex("^(#{3})\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_H2_REGEX = Regex("^(#{2})\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_H1_REGEX = Regex("^(#{1})\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_BOLD_REGEX = Regex("\\*\\*(.+?)\\*\\*")
-private val MD_ITALIC_REGEX = Regex("\\*(.+?)\\*")
-private val MD_INLINE_CODE_REGEX = Regex("`(.+?)`")
-private val MD_LINK_REGEX = Regex("\\[(.+?)\\]\\((.+?)\\)")
-private val MD_QUOTE_REGEX = Regex("^&gt;\\s+(.+)$", RegexOption.MULTILINE)
-private val MD_LIST_REGEX = Regex("^[-*+]\\s+(.+)$", RegexOption.MULTILINE)
 
 fun createPreviewWebView(
     context: Context,
@@ -134,108 +121,6 @@ fun htmlToPreviewHtml(html: String, isDark: Boolean): String {
             <iframe srcdoc="$escapedInner" sandbox=""
                     style="color-scheme: $colorScheme"></iframe>
         </body>
-        </html>
-    """.trimIndent()
-}
-
-fun markdownToHtml(markdown: String, isDark: Boolean): String {
-    val bgColor = if (isDark) "#0d1117" else "#ffffff"
-    val textColor = if (isDark) "#c9d1d9" else "#333333"
-    val codeBg = if (isDark) "#161b22" else "#f6f8fa"
-    val borderColor = if (isDark) "#30363d" else "#d0d7de"
-
-    val codeBlocks = mutableListOf<String>()
-    var processed = markdown.replace(MD_CODE_BLOCK_REGEX) { match ->
-        val placeholder = "\u0000CODE${codeBlocks.size}\u0000"
-        codeBlocks.add(match.value)
-        placeholder
-    }
-
-    processed = processed
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-
-    processed = processed.replace(MD_H6_REGEX, "<h6>$2</h6>")
-    processed = processed.replace(MD_H5_REGEX, "<h5>$2</h5>")
-    processed = processed.replace(MD_H4_REGEX, "<h4>$2</h4>")
-    processed = processed.replace(MD_H3_REGEX, "<h3>$2</h3>")
-    processed = processed.replace(MD_H2_REGEX, "<h2>$2</h2>")
-    processed = processed.replace(MD_H1_REGEX, "<h1>$2</h1>")
-
-    processed = processed.replace(MD_BOLD_REGEX, "<strong>$1</strong>")
-    processed = processed.replace(MD_ITALIC_REGEX, "<em>$1</em>")
-    processed = processed.replace(MD_INLINE_CODE_REGEX, "<code>$1</code>")
-    processed = processed.replace(MD_LINK_REGEX) { match ->
-        val label = match.groupValues[1]
-        val rawUrl = match.groupValues[2].trim()
-        val safeUrl =
-            if (rawUrl.startsWith("http://", ignoreCase = true) || rawUrl.startsWith("https://", ignoreCase = true)) {
-                rawUrl.replace("\"", "&quot;")
-            } else {
-                null
-            }
-        if (safeUrl != null) "<a href=\"$safeUrl\">$label</a>" else label
-    }
-    processed = processed.replace(MD_QUOTE_REGEX, "<blockquote>$1</blockquote>")
-    processed = processed.replace(MD_LIST_REGEX, "<li>$1</li>")
-
-    for ((index, block) in codeBlocks.withIndex()) {
-        val placeholder = "\u0000CODE$index\u0000"
-        val contentMatch = MD_CODE_BLOCK_REGEX.find(block)
-        val innerContent = contentMatch?.groupValues?.get(1)?.let {
-            it.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        } ?: ""
-        processed = processed.replace(placeholder, "<pre><code>$innerContent</code></pre>")
-    }
-
-    return """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-                body {
-                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-                    font-size: 14px;
-                    line-height: 1.6;
-                    background-color: $bgColor;
-                    color: $textColor;
-                    margin: 8px;
-                    padding: 0;
-                }
-                h1, h2, h3, h4, h5, h6 { margin-top: 12px; margin-bottom: 8px; font-weight: 600; }
-                h1 { font-size: 1.8em; }
-                h2 { font-size: 1.4em; }
-                h3 { font-size: 1.2em; }
-                code {
-                    background-color: $codeBg;
-                    padding: 0.2em 0.4em;
-                    border-radius: 3px;
-                    font-family: ui-monospace, SFMono-Regular, monospace;
-                    font-size: 85%;
-                }
-                pre {
-                    background-color: $codeBg;
-                    border: 1px solid $borderColor;
-                    border-radius: 6px;
-                    padding: 12px;
-                    overflow-x: auto;
-                }
-                pre code { background-color: transparent; padding: 0; }
-                blockquote {
-                    border-left: 3px solid $borderColor;
-                    padding-left: 1em;
-                    color: $textColor;
-                    opacity: 0.7;
-                    margin: 8px 0;
-                }
-                li { margin: 4px 0; }
-                a { color: #58a6ff; }
-            </style>
-        </head>
-        <body>$processed</body>
         </html>
     """.trimIndent()
 }

@@ -39,15 +39,17 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper
 import info.loveyu.mfca.clipboard.ClipboardRecord
+import info.loveyu.mfca.ui.component.MarkdownContent
 import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.copyTextSafely
+import info.loveyu.mfca.ui.component.openUrl
 import info.loveyu.mfca.ui.component.rememberAsyncHighlightedCode
 import info.loveyu.mfca.ui.theme.LocalIsDarkTheme
 import info.loveyu.mfca.ui.theme.MfcaTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 剪贴板预览页面：JSON/YAML 使用离线原生双主题高亮，HTML/Markdown 使用无 JS 沙箱 WebView。 */
+/** 剪贴板预览页面：JSON/YAML/Markdown 使用离线原生双主题渲染，HTML 使用无 JS 沙箱 WebView。 */
 class ClipboardPreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +115,7 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
     }
 
     val isNativeCode = r.contentType == "json" || r.contentType == "yaml"
+    val isHtml = r.contentType == "html"
     val displayCode =
         remember(r.content, r.contentType) {
             if (r.contentType == "json") prettifyJson(r.content) else r.content
@@ -138,7 +141,7 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
                     }
                 },
                 actions = {
-                    if (isNativeCode) {
+                    if (!isHtml) {
                         IconButton(
                             onClick = { copyTextSafely(context, "剪贴板预览", displayCode, "已复制") },
                         ) {
@@ -171,15 +174,20 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
                             .padding(14.dp),
                 )
             }
+        } else if (!isHtml) {
+            MarkdownContent(
+                content = r.content,
+                onOpenUrl = { url -> openUrl(context, url) },
+                onCopyCode = { code -> copyTextSafely(context, "剪贴板代码", code, "已复制代码") },
+                modifier =
+                    Modifier.fillMaxSize()
+                        .padding(padding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
         } else {
             val isDark = LocalIsDarkTheme.current
-            val previewHtml =
-                remember(r.content, r.contentType, isDark) {
-                    when (r.contentType) {
-                        "html" -> htmlToPreviewHtml(r.content, isDark)
-                        else -> markdownToHtml(r.content, isDark)
-                    }
-                }
+            val previewHtml = remember(r.content, isDark) { htmlToPreviewHtml(r.content, isDark) }
             AndroidView(
                 factory = { ctx -> createPreviewWebView(ctx, previewHtml) },
                 update = { webView ->

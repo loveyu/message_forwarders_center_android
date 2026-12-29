@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.clipboard.ClipboardRecord
+import info.loveyu.mfca.ui.component.MarkdownParser
 import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.formatRelativeTime
 import info.loveyu.mfca.ui.component.rememberHighlightedCode
@@ -124,8 +126,14 @@ internal fun ClipboardRecordRichRow(
             overflow = TextOverflow.Ellipsis,
         )
     } else {
+        val displayPreview =
+            if (record.contentType == "markdown") {
+                remember(preview) { MarkdownParser.toPlainSummary(preview) }
+            } else {
+                preview
+            }
         Text(
-            text = preview,
+            text = displayPreview,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
             color = if (isPureUrl) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             maxLines = 3,
