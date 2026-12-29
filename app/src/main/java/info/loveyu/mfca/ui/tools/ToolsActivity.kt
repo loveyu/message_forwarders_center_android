@@ -67,22 +67,26 @@ import info.loveyu.mfca.ui.theme.MfcaTheme
 class ToolsActivity : ComponentActivity() {
     companion object {
         const val EXTRA_INITIAL_ROUTE = "initial_route"
+        const val EXTRA_SYNCTHING_TAB = "syncthing_tab"
         const val ROUTE_HUB = "__HUB__"
         const val ROUTE_APP_CHECK = "APP_CHECK"
         const val ROUTE_SYNCTHING = "SYNCTHING"
     }
 
     private var requestedRoute by mutableStateOf<String?>(null)
+    private var requestedSyncthingTab by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestedRoute = intent?.getStringExtra(EXTRA_INITIAL_ROUTE)
+        requestedSyncthingTab = intent?.getStringExtra(EXTRA_SYNCTHING_TAB)
         setContent {
             MfcaTheme {
                 ToolsHubHost(
                     activity = this,
                     requestedRouteName = requestedRoute,
+                    requestedSyncthingTab = requestedSyncthingTab,
                     onConsumeRequestedRoute = { requestedRoute = null },
                     onFinish = { finish() },
                 )
@@ -93,6 +97,7 @@ class ToolsActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        intent.getStringExtra(EXTRA_SYNCTHING_TAB)?.let { requestedSyncthingTab = it }
         intent.getStringExtra(EXTRA_INITIAL_ROUTE)?.let { requestedRoute = it }
     }
 
@@ -126,6 +131,7 @@ private enum class ToolRoute(
 private fun ToolsHubHost(
     activity: ComponentActivity,
     requestedRouteName: String?,
+    requestedSyncthingTab: String?,
     onConsumeRequestedRoute: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -190,7 +196,7 @@ private fun ToolsHubHost(
                 },
             )
         ToolRoute.TERMINAL -> Unit
-        ToolRoute.SYNCTHING -> SyncthingToolScreen(onBack = backToList)
+        ToolRoute.SYNCTHING -> SyncthingToolScreen(onBack = backToList, initialTab = requestedSyncthingTab)
         ToolRoute.WIFI ->
             WifiToolScreen(
                 permissionRefreshTick = permissionRefreshTick,

@@ -13,6 +13,7 @@ import {
   GlobalOutlined,
   NodeIndexOutlined,
   SettingOutlined,
+  SyncOutlined,
   ToolOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons"
@@ -24,6 +25,7 @@ const NAV_ITEMS = [
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/components", icon: <AppstoreOutlined />, label: "组件状态" },
   { key: "/m2m-proxies", icon: <GlobalOutlined />, label: "M2M 代理" },
+  { key: "/syncthing", icon: <SyncOutlined />, label: "Syncthing" },
   { key: "/plugins", icon: <ApiOutlined />, label: "插件状态" },
   { key: "/scripts", icon: <CodeOutlined />, label: "动态脚本" },
   { key: "/notifications", icon: <BellOutlined />, label: "通知数据" },

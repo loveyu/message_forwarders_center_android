@@ -4,4 +4,5 @@
     <files-path name="files" path="." />
     <files-path name="config_backups" path="config_backups/" />
     <external-files-path name="external_files" path="." />
+    <external-path name="external_storage" path="." />
 </paths>

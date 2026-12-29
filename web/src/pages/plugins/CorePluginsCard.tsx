@@ -166,16 +166,16 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
               {r.error}
             </Typography.Text>
           )}
-          {r.name === "m2m" && (
+          {(r.name === "m2m" || r.name === "syncthing") && (
             <div>
               <Button
                 size="small"
                 type="link"
                 icon={<ExportOutlined />}
                 className="!h-auto !p-0 !text-xs"
-                onClick={() => navigate("/m2m-proxies")}
+                onClick={() => navigate(r.name === "m2m" ? "/m2m-proxies" : "/syncthing")}
               >
-                前往 M2M 管理页
+                {r.name === "m2m" ? "前往 M2M 管理页" : "前往 Syncthing 管理页"}
               </Button>
             </div>
           )}
@@ -283,16 +283,16 @@ export function CorePluginsCard({ items, loading }: CorePluginsCardProps) {
                     )}
                   </div>
 
-                  {r.name === "m2m" && (
+                  {(r.name === "m2m" || r.name === "syncthing") && (
                     <div>
                       <Button
                         size="small"
                         type="link"
                         icon={<ExportOutlined />}
                         className="!h-auto !p-0 !text-xs"
-                        onClick={() => navigate("/m2m-proxies")}
+                        onClick={() => navigate(r.name === "m2m" ? "/m2m-proxies" : "/syncthing")}
                       >
-                        前往 M2M 管理页
+                        {r.name === "m2m" ? "前往 M2M 管理页" : "前往 Syncthing 管理页"}
                       </Button>
                     </div>
                   )}

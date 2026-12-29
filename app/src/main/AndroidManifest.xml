@@ -58,6 +58,9 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- 外部 Termux / 兼容专用包命令执行权限 -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- 扫描 Syncthing 设备 ID 二维码（按需动态申请） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
      <application
          android:name=".app.Application"
@@ -115,6 +118,11 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
             android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.FlowGate" />
+
+        <activity
+            android:name=".ui.syncthing.SyncthingQrScanActivity"
+            android:exported="false"
             android:theme="@style/Theme.FlowGate" />
 
         <activity

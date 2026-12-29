@@ -72,7 +72,7 @@ internal class DebugApiPageRegistry(private val context: Context) {
                 PageSpec("settings", SettingsActivity::class.java, "系统设置"),
                 PageSpec("help", HelpActivity::class.java, "示例配置与帮助文档"),
                 PageSpec("license", LicenseActivity::class.java, "开源许可信息"),
-                PageSpec("tools", ToolsActivity::class.java, "实用工具箱（可直达子工具）", "route=SYNCTHING|WIFI|BLUETOOTH|CELL|APP_CHECK|DNS|PING|TRACEROUTE|MTR|CURL"),
+                PageSpec("tools", ToolsActivity::class.java, "实用工具箱（可直达子工具）", "route=SYNCTHING|WIFI|BLUETOOTH|CELL|APP_CHECK|DNS|PING|TRACEROUTE|MTR|CURL, tab=folders|devices|changes|status"),
                 PageSpec("terminal", TerminalActivity::class.java, "本地交互式终端"),
                 PageSpec("syncthing-web", SyncthingWebGuiActivity::class.java, "Syncthing 内嵌 Web GUI", "guiPort"),
                 PageSpec("all-components", AllComponentsActivity::class.java, "全部组件状态总览", "category=LINK|INPUT|RULE|OUTPUT|QUEUE|EXTENSION, health=ALL|RUNNING|PROBLEM|DISABLED", listOf("components")),
@@ -264,6 +264,7 @@ internal class DebugApiPageRegistry(private val context: Context) {
         return Intent(context, ToolsActivity::class.java).apply {
             // 无 route 时显式传 ROUTE_HUB，确保已在子工具页时通过 onNewIntent 复位回工具箱首页
             putExtra(ToolsActivity.EXTRA_INITIAL_ROUTE, route ?: ToolsActivity.ROUTE_HUB)
+            params.optNavString("tab")?.let { putExtra(ToolsActivity.EXTRA_SYNCTHING_TAB, it) }
         }
     }
 
