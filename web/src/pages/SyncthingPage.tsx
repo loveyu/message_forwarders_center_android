@@ -6,6 +6,7 @@ import {
   Card,
   Dropdown,
   Modal,
+  Popconfirm,
   QRCode,
   Segmented,
   Space,
@@ -41,7 +42,7 @@ import { SyncthingFoldersTab } from "./syncthing/SyncthingFoldersTab"
 import { SyncthingSettingsTab } from "./syncthing/SyncthingSettingsTab"
 
 export default function SyncthingPage() {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const authRequired = useAppStore((s) => s.authRequired)
   const [activeTab, setActiveTab] = useState("folders")
   const [pluginStatus, setPluginStatus] = useState<SyncthingPluginStatusData | null>(null)
@@ -65,9 +66,9 @@ export default function SyncthingPage() {
 
   const isAbortError = (err: unknown): boolean => err instanceof DOMException && err.name === "AbortError"
 
-  const loadData = useCallback(async (showSpin = false) => {
+  const loadData = useCallback(async (showSpin = false, force = false) => {
     if (authRequired) return
-    if (!showSpin && overviewInFlightRef.current) return
+    if (!showSpin && !force && overviewInFlightRef.current) return
     overviewAbortRef.current?.abort()
     const ctrl = new AbortController()
     overviewAbortRef.current = ctrl
@@ -160,6 +161,7 @@ export default function SyncthingPage() {
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisible)
       overviewAbortRef.current?.abort()
+      overviewAbortRef.current = null
       overviewInFlightRef.current = false
     }
   }, [authRequired, loadData])
@@ -178,7 +180,7 @@ export default function SyncthingPage() {
     try {
       await fn()
       message.success(`${label}成功`)
-      await loadData(false)
+      await loadData(false, true)
     } catch (err) {
       message.error(err instanceof Error ? err.message : `${label}失败`)
     } finally {
@@ -287,21 +289,27 @@ export default function SyncthingPage() {
                   </Button>
                 ) : (
                   <>
-                    <Button
-                      size="small"
-                      danger
-                      loading={actionBusy}
-                      onClick={() => void runAction("停止 Syncthing", () => syncthingApi.runPluginAction("stop"))}
+                    <Popconfirm
+                      title="确认停止 Syncthing 服务？"
+                      description="正在进行的目录同步与设备连接将被中断。"
+                      okText="确认停止"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => void runAction("停止 Syncthing", () => syncthingApi.runPluginAction("stop"))}
                     >
-                      停止
-                    </Button>
-                    <Button
-                      size="small"
-                      loading={actionBusy}
-                      onClick={() => void runAction("重启 Syncthing", () => syncthingApi.runPluginAction("restart"))}
+                      <Button size="small" danger loading={actionBusy}>
+                        停止
+                      </Button>
+                    </Popconfirm>
+                    <Popconfirm
+                      title="确认重启 Syncthing 服务？"
+                      description="将短暂中断当前同步连接并重新拉起服务。"
+                      okText="确认重启"
+                      onConfirm={() => void runAction("重启 Syncthing", () => syncthingApi.runPluginAction("restart"))}
                     >
-                      重启
-                    </Button>
+                      <Button size="small" loading={actionBusy}>
+                        重启
+                      </Button>
+                    </Popconfirm>
                   </>
                 )}
               </Space>
@@ -310,7 +318,19 @@ export default function SyncthingPage() {
                   size="small"
                   value={pluginStatus.controlMode}
                   disabled={actionBusy}
-                  onChange={(mode) => void runAction("切换运行模式", () => syncthingApi.setControlMode(mode))}
+                  onChange={(mode) => {
+                    if (pluginStatus.running && mode === "force_stop") {
+                      modal.confirm({
+                        title: "确认切换为手动停止？",
+                        content: "将立即停止当前运行中的 Syncthing 服务，直到再次切换运行模式。",
+                        okText: "确认停止",
+                        okButtonProps: { danger: true },
+                        onOk: () => runAction("切换运行模式", () => syncthingApi.setControlMode(mode)),
+                      })
+                      return
+                    }
+                    void runAction("切换运行模式", () => syncthingApi.setControlMode(mode))
+                  }}
                   options={[
                     { value: "auto", label: "跟随配置" },
                     { value: "force_start", label: "手动常开" },
@@ -400,7 +420,7 @@ export default function SyncthingPage() {
                 key: "folders",
                 label: pendingFolders > 0 ? `同步目录 (${pendingFolders})` : "同步目录",
                 children: bundle ? (
-                  <SyncthingFoldersTab bundle={bundle} onRefresh={() => void loadData(false)} />
+                  <SyncthingFoldersTab bundle={bundle} onRefresh={() => void loadData(false, true)} />
                 ) : (
                   <Typography.Text type="secondary">请先启动 Syncthing 服务以管理同步目录。</Typography.Text>
                 ),
@@ -412,7 +432,7 @@ export default function SyncthingPage() {
                   <SyncthingDevicesTab
                     bundle={bundle}
                     deviceRates={deviceRates}
-                    onRefresh={() => void loadData(false)}
+                    onRefresh={() => void loadData(false, true)}
                   />
                 ) : (
                   <Typography.Text type="secondary">请先启动 Syncthing 服务以管理远端设备。</Typography.Text>
@@ -439,7 +459,7 @@ export default function SyncthingPage() {
                   <SyncthingSettingsTab
                     pluginStatus={pluginStatus}
                     bundle={bundle}
-                    onRefresh={() => void loadData(false)}
+                    onRefresh={() => void loadData(false, true)}
                   />
                 ),
               },

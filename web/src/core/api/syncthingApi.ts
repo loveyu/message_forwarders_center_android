@@ -20,6 +20,11 @@ import type {
 
 const ST_PROXY_PREFIX = "/api/debug/syncthing-ui"
 const OVERVIEW_CONCURRENCY = 4
+const ST_DEFAULT_TIMEOUT_MS = 15_000
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError"
+}
 
 /** 有界并发执行器：避免多目录/多设备轮询瞬间打满手机端 NanoHTTPD 32 线程池。 */
 async function runWithConcurrency<T>(
@@ -29,10 +34,11 @@ async function runWithConcurrency<T>(
   signal?: AbortSignal,
 ): Promise<void> {
   if (items.length === 0) return
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError")
   let idx = 0
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (idx < items.length) {
-      if (signal?.aborted) return
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError")
       const current = items[idx++]
       await worker(current)
     }
@@ -42,27 +48,62 @@ async function runWithConcurrency<T>(
 
 async function stRequest<T>(
   path: string,
-  options: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal } = {},
+  options: {
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+    body?: unknown
+    signal?: AbortSignal
+    timeoutMs?: number
+  } = {},
 ): Promise<T> {
-  const { method = "GET", body, signal } = options
+  const { method = "GET", body, signal, timeoutMs = ST_DEFAULT_TIMEOUT_MS } = options
   const headers: Record<string, string> = { Accept: "application/json" }
   let payload: string | undefined
   if (body !== undefined) {
     headers["Content-Type"] = "application/json; charset=utf-8"
     payload = JSON.stringify(body)
   }
-  const resp = await debugRawFetch(`${ST_PROXY_PREFIX}${path}`, {
-    method,
-    headers,
-    body: payload,
-    signal,
-  })
-  const text = await resp.text()
-  if (!resp.ok) {
-    throw new DebugApiError(text.trim() || `Syncthing API 错误 (HTTP ${resp.status})`, resp.status)
+  const ctrl = new AbortController()
+  let timedOut = false
+  const onOuterAbort = () => ctrl.abort()
+  if (signal) {
+    if (signal.aborted) {
+      throw new DOMException("Aborted", "AbortError")
+    }
+    signal.addEventListener("abort", onOuterAbort, { once: true })
   }
-  if (!text.trim()) return undefined as T
-  return JSON.parse(text) as T
+  const timer =
+    timeoutMs > 0
+      ? window.setTimeout(() => {
+          timedOut = true
+          ctrl.abort()
+        }, timeoutMs)
+      : null
+  try {
+    const resp = await debugRawFetch(`${ST_PROXY_PREFIX}${path}`, {
+      method,
+      headers,
+      body: payload,
+      signal: ctrl.signal,
+    })
+    const text = await resp.text()
+    if (!resp.ok) {
+      throw new DebugApiError(text.trim() || `Syncthing API 错误 (HTTP ${resp.status})`, resp.status)
+    }
+    if (!text.trim()) return undefined as T
+    try {
+      return JSON.parse(text) as T
+    } catch {
+      throw new DebugApiError("Syncthing API 返回非 JSON 响应", resp.status)
+    }
+  } catch (err) {
+    if (timedOut) {
+      throw new DebugApiError(`Syncthing API 请求超时 (${timeoutMs}ms)`, 408)
+    }
+    throw err
+  } finally {
+    if (timer !== null) window.clearTimeout(timer)
+    if (signal) signal.removeEventListener("abort", onOuterAbort)
+  }
 }
 
 export const syncthingApi = {
@@ -127,19 +168,31 @@ export const syncthingApi = {
       stRequest<SyncthingDeviceConfig[]>("/rest/config/devices", { signal }),
       stRequest<SyncthingOptionsConfig>("/rest/config/options", { signal }),
       stRequest<Record<string, SyncthingFolderStats>>("/rest/stats/folder", { signal }).catch(
-        (): Record<string, SyncthingFolderStats> => ({}),
+        (err): Record<string, SyncthingFolderStats> => {
+          if (isAbortError(err)) throw err
+          return {}
+        },
       ),
       stRequest<Record<string, SyncthingDeviceStats>>("/rest/stats/device", { signal }).catch(
-        (): Record<string, SyncthingDeviceStats> => ({}),
+        (err): Record<string, SyncthingDeviceStats> => {
+          if (isAbortError(err)) throw err
+          return {}
+        },
       ),
       stRequest<Record<string, { name?: string; address?: string; time?: string }>>("/rest/cluster/pending/devices", { signal }).catch(
-        (): Record<string, { name?: string; address?: string; time?: string }> => ({}),
+        (err): Record<string, { name?: string; address?: string; time?: string }> => {
+          if (isAbortError(err)) throw err
+          return {}
+        },
       ),
       stRequest<Record<string, { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }>>(
         "/rest/cluster/pending/folders",
         { signal },
       ).catch(
-        (): Record<string, { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }> => ({}),
+        (err): Record<string, { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }> => {
+          if (isAbortError(err)) throw err
+          return {}
+        },
       ),
     ])
 
@@ -288,20 +341,18 @@ export const syncthingApi = {
     if (sharedFolderIds) {
       const targetSet = new Set(sharedFolderIds)
       const allFolders = await stRequest<SyncthingFolderConfig[]>("/rest/config/folders")
-      await Promise.all(
-        allFolders.map(async (f) => {
-          const has = f.devices.some((d) => d.deviceID === device.deviceID)
-          const want = targetSet.has(f.id)
-          if (has === want) return
-          const nextDevices = want
-            ? [...f.devices, { deviceID: device.deviceID, introducedBy: "", encryptionPassword: "" }]
-            : f.devices.filter((d) => d.deviceID !== device.deviceID)
-          await stRequest<void>(`/rest/config/folders/${encodeURIComponent(f.id)}`, {
-            method: "PATCH",
-            body: { devices: nextDevices },
-          })
-        }),
-      )
+      await runWithConcurrency(allFolders, OVERVIEW_CONCURRENCY, async (f) => {
+        const has = f.devices.some((d) => d.deviceID === device.deviceID)
+        const want = targetSet.has(f.id)
+        if (has === want) return
+        const nextDevices = want
+          ? [...f.devices, { deviceID: device.deviceID, introducedBy: "", encryptionPassword: "" }]
+          : f.devices.filter((d) => d.deviceID !== device.deviceID)
+        await stRequest<void>(`/rest/config/folders/${encodeURIComponent(f.id)}`, {
+          method: "PATCH",
+          body: { devices: nextDevices },
+        })
+      })
     }
   },
 

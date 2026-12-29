@@ -5,8 +5,6 @@ package info.loveyu.mfca.ui.m2m
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -14,12 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,7 +39,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppMatchProfileSheet(
     uiState: M2mUiState,
@@ -57,6 +51,7 @@ internal fun AppMatchProfileSheet(
     var newProfileName by remember { mutableStateOf("") }
     var newProfileMode by remember { mutableStateOf(M2mAccessControlMode.include) }
     var createError by remember { mutableStateOf<String?>(null) }
+    var pendingAction by remember { mutableStateOf<PendingProfileAction?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -214,9 +209,7 @@ internal fun AppMatchProfileSheet(
                                         if (profile.isCustomOnly) {
                                             TextButton(
                                                 onClick = {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        M2mManager.deleteCustomAppMatchProfile(profile.name)
-                                                    }
+                                                    pendingAction = PendingProfileAction(profile.name, isDelete = true)
                                                 },
                                             ) {
                                                 Text(
@@ -228,9 +221,7 @@ internal fun AppMatchProfileSheet(
                                         } else if (profile.isOverridden) {
                                             TextButton(
                                                 onClick = {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        M2mManager.resetAppMatchProfile(profile.name)
-                                                    }
+                                                    pendingAction = PendingProfileAction(profile.name, isDelete = false)
                                                 },
                                             ) {
                                                 Text("恢复默认", style = MaterialTheme.typography.labelMedium)
@@ -256,78 +247,48 @@ internal fun AppMatchProfileSheet(
     }
 
     if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            title = { Text("新增分应用匹配方案") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = newProfileName,
-                        onValueChange = {
-                            newProfileName = it
-                            createError = null
-                        },
-                        label = { Text("方案名称") },
-                        supportingText = {
-                            Text(
-                                text = createError ?: "与 YAML 中同名方案将默认覆盖其配置",
-                                color =
-                                    if (createError != null) MaterialTheme.colorScheme.error
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        isError = createError != null,
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            M2mAccessControlMode.include to "仅包含",
-                            M2mAccessControlMode.exclude to "排除",
-                        ).forEach { (mode, label) ->
-                            FilterChip(
-                                selected = newProfileMode == mode,
-                                onClick = { newProfileMode = mode },
-                                label = { Text(label) },
-                            )
+        CreateAppMatchProfileDialog(
+            name = newProfileName,
+            mode = newProfileMode,
+            error = createError,
+            onNameChange = {
+                newProfileName = it
+                createError = null
+            },
+            onModeChange = { newProfileMode = it },
+            onConfirm = {
+                val trimmed = newProfileName.trim()
+                val mode = newProfileMode
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) { M2mManager.createAppMatchProfile(trimmed, mode) }
+                    res.onSuccess {
+                        showCreateDialog = false
+                        if (mode == M2mAccessControlMode.include || mode == M2mAccessControlMode.exclude) {
+                            context.startActivity(M2mAppSelectActivity.profileIntent(context, trimmed))
                         }
+                    }.onFailure { err ->
+                        createError = err.message ?: "创建失败"
                     }
                 }
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val trimmed = newProfileName.trim()
-                        val mode = newProfileMode
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) { M2mManager.createAppMatchProfile(trimmed, mode) }
-                            res.onSuccess {
-                                showCreateDialog = false
-                                if (mode == M2mAccessControlMode.include || mode == M2mAccessControlMode.exclude) {
-                                    context.startActivity(M2mAppSelectActivity.profileIntent(context, trimmed))
-                                }
-                            }.onFailure { err ->
-                                createError = err.message ?: "创建失败"
-                            }
-                        }
-                    },
-                ) {
-                    Text(
-                        if (newProfileMode == M2mAccessControlMode.include ||
-                            newProfileMode == M2mAccessControlMode.exclude
-                        ) {
-                            "创建并选应用"
-                        } else {
-                            "创建"
-                        },
-                    )
+            onDismiss = { showCreateDialog = false },
+        )
+    }
+
+    pendingAction?.let { action ->
+        ConfirmAppMatchProfileActionDialog(
+            action = action,
+            onConfirm = {
+                pendingAction = null
+                scope.launch(Dispatchers.IO) {
+                    if (action.isDelete) {
+                        M2mManager.deleteCustomAppMatchProfile(action.name)
+                    } else {
+                        M2mManager.resetAppMatchProfile(action.name)
+                    }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("取消")
-                }
-            },
+            onDismiss = { pendingAction = null },
         )
     }
 }

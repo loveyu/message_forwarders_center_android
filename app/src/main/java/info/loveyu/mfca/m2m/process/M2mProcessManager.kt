@@ -9,6 +9,7 @@ import info.loveyu.mfca.m2m.util.M2mPortConflictException
 import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.plugin.M2mPluginCore
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicLong
@@ -221,8 +222,8 @@ object M2mProcessManager {
         LogManager.logInfo("VPN", "Stopping m2m for ${current.candidateName}")
         closeAllConnectionsIfReady(current.apiPort, current.apiSecret)
         current.core.stop()
-        val deadline = System.currentTimeMillis() + 1500
-        while (System.currentTimeMillis() < deadline && current.core.isRunning()) {
+        val deadline = MonotonicClock.elapsedRealtimeMs() + 1500
+        while (MonotonicClock.elapsedRealtimeMs() < deadline && current.core.isRunning()) {
             Thread.sleep(100)
         }
         return current.candidateName
@@ -289,14 +290,14 @@ object M2mProcessManager {
         stdoutLog: File,
         stderrLog: File,
     ): ReadyPortsResult {
-        val deadline = System.currentTimeMillis() + 15_000
+        val deadline = MonotonicClock.elapsedRealtimeMs() + 15_000
         val hasVpnInternal = vpnInternalPort > 0
         var vpnInternalReady = !hasVpnInternal
         var apiReady = apiPort <= 0
         val readyExternalPorts = linkedSetOf<Int>()
         val failedExternalPorts = linkedSetOf<Int>()
 
-        while (System.currentTimeMillis() < deadline) {
+        while (MonotonicClock.elapsedRealtimeMs() < deadline) {
             if (generationCounter.get() != startGen) {
                 throw IllegalStateException("m2m startup cancelled by concurrent stop")
             }
@@ -378,8 +379,8 @@ object M2mProcessManager {
         // TUN 模式内部随机口已就绪后，仅对尚未明确报错的对外固定端口做短探测；已报 listen err 的端口立即跳过
         val pendingExternal = externalProxyPorts.filter { it !in readyExternalPorts && it !in failedExternalPorts }
         if (pendingExternal.isNotEmpty()) {
-            val extraDeadline = System.currentTimeMillis() + 600
-            while (System.currentTimeMillis() < extraDeadline) {
+            val extraDeadline = MonotonicClock.elapsedRealtimeMs() + 600
+            while (MonotonicClock.elapsedRealtimeMs() < extraDeadline) {
                 val latestLog = readFailureOutput(stdoutLog, stderrLog, maxChars = 8192)
                 var allSettled = true
                 for (port in pendingExternal) {

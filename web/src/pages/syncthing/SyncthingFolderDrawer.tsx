@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import {
+  Alert,
   App,
   Button,
   Checkbox,
@@ -97,7 +98,9 @@ export function SyncthingFolderDrawer({
     try {
       const existingRefs = new Map((initial.devices ?? []).map((d) => [d.deviceID, d]))
       const devices = values.deviceIds.map((id) => existingRefs.get(id) ?? { deviceID: id })
-      const verParams: Record<string, string> = {}
+      const prevVerType = initial.versioning?.type ?? ""
+      const sameVerType = values.versioningType === prevVerType
+      const verParams: Record<string, string> = sameVerType ? { ...(initial.versioning?.params ?? {}) } : {}
       if (values.versioningType === "trashcan") verParams.cleanoutDays = values.versioningParam || "0"
       if (values.versioningType === "simple") verParams.keep = values.versioningParam || "5"
       if (values.versioningType === "staggered") verParams.maxAge = values.versioningParam || "31536000"
@@ -116,7 +119,9 @@ export function SyncthingFolderDrawer({
         rescanIntervalS: values.rescanIntervalS,
         order: values.order,
         minDiskFree: { value: values.minDiskFreeValue, unit: initial.minDiskFree?.unit || "%" },
-        versioning: { type: values.versioningType, params: verParams },
+        versioning: sameVerType
+          ? { ...(initial.versioning ?? {}), type: values.versioningType, params: verParams }
+          : { type: values.versioningType, params: verParams },
         devices,
       }
       await syncthingApi.upsertFolder(next, isNew, myDeviceId)
@@ -253,10 +258,14 @@ export function SyncthingFolderDrawer({
               { value: "trashcan", label: "回收站版本控制" },
               { value: "simple", label: "简易版本控制" },
               { value: "staggered", label: "阶梯版本控制" },
+              ...(initial?.versioning?.type &&
+              !["", "trashcan", "simple", "staggered"].includes(initial.versioning.type)
+                ? [{ value: initial.versioning.type, label: `保留现有模式 (${initial.versioning.type})` }]
+                : []),
             ]}
           />
         </Form.Item>
-        {versioningType && (
+        {versioningType && ["trashcan", "simple", "staggered"].includes(versioningType) && (
           <Form.Item
             name="versioningParam"
             label={
@@ -287,11 +296,19 @@ export function SyncthingIgnoresModal({ folder, onClose, onSaved }: IgnoresModal
   const { message } = App.useApp()
   const [content, setContent] = useState("")
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (!folder) return
+    if (!folder) {
+      setContent("")
+      setLoadError(null)
+      setLoading(false)
+      return
+    }
     let active = true
+    setContent("")
+    setLoadError(null)
     setLoading(true)
     syncthingApi
       .getFolderIgnores(folder.id)
@@ -299,7 +316,11 @@ export function SyncthingIgnoresModal({ folder, onClose, onSaved }: IgnoresModal
         if (active) setContent((res.ignore ?? []).join("\n"))
       })
       .catch((err) => {
-        if (active) message.error(err instanceof Error ? err.message : "读取忽略规则失败")
+        if (active) {
+          const msg = err instanceof Error ? err.message : "读取忽略规则失败"
+          setLoadError(msg)
+          message.error(msg)
+        }
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -309,8 +330,10 @@ export function SyncthingIgnoresModal({ folder, onClose, onSaved }: IgnoresModal
     }
   }, [folder, message])
 
+  const inputDisabled = loading || Boolean(loadError) || saving
+
   const handleSave = async () => {
-    if (!folder) return
+    if (!folder || loading || loadError || saving) return
     setSaving(true)
     try {
       const lines = content.trim() ? content.split(/\r?\n/) : []
@@ -328,18 +351,26 @@ export function SyncthingIgnoresModal({ folder, onClose, onSaved }: IgnoresModal
   return (
     <Modal
       open={Boolean(folder)}
-      onCancel={onClose}
+      onCancel={() => {
+        if (!saving) onClose()
+      }}
+      closable={!saving}
+      keyboard={!saving}
+      mask={{ closable: !saving }}
       onOk={handleSave}
       confirmLoading={saving}
+      okButtonProps={{ disabled: loading || Boolean(loadError) }}
       okText="保存"
       title={`忽略规则 (.stignore) · ${folder?.label || folder?.id || ""}`}
     >
+      {loadError && <Alert type="error" showIcon title={loadError} className="mb-2" />}
       <div className="mb-2 flex flex-wrap gap-1.5">
         {IGNORE_PRESETS.map((preset) => (
           <Tag
             key={preset}
-            className="cursor-pointer"
+            className={inputDisabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}
             onClick={() => {
+              if (inputDisabled) return
               const existing = content.split(/\r?\n/).map((s) => s.trim())
               if (!existing.includes(preset)) {
                 setContent((prev) => (prev.trim() ? `${prev.trimEnd()}\n${preset}` : preset))
@@ -352,7 +383,7 @@ export function SyncthingIgnoresModal({ folder, onClose, onSaved }: IgnoresModal
       </div>
       <Input.TextArea
         rows={10}
-        disabled={loading}
+        disabled={inputDisabled}
         value={content}
         onChange={(e) => setContent(e.target.value)}
         placeholder="每行一条 .stignore 匹配规则"

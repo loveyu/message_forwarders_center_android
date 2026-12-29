@@ -179,6 +179,24 @@ class SyncthingManagementTest {
             "http://127.0.0.1:18384/assets/",
             DebugApiSyncthingHandlers.buildUpstreamUrl(18384, "/assets/", "").toString(),
         )
+        assertEquals(
+            "http://127.0.0.1:18384/",
+            DebugApiSyncthingHandlers.buildUpstreamUrl(18384, "//", "").toString(),
+        )
+        assertEquals(
+            "/api/debug/syncthing-ui/rest/config/folders/%E7%85%A7%E7%89%87?a=1",
+            DebugApiSyncthingHandlers.buildRedirectLocation("/api/debug/syncthing-ui/rest/config/folders/照片", "a=1"),
+        )
+        assertEquals(
+            "/api/debug/syncthing-ui/",
+            DebugApiSyncthingHandlers.buildRedirectLocation("/api/debug/syncthing-ui", ""),
+        )
+        assertNull(
+            DebugApiSyncthingHandlers.buildRedirectLocation("/api/debug/syncthing-ui/foo\r\nSet-Cookie: evil=1", ""),
+        )
+        assertNull(
+            DebugApiSyncthingHandlers.buildRedirectLocation("/api/debug/syncthing-ui/", "a=1\nb=2"),
+        )
     }
 
     @Test

@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.IBinder
@@ -301,9 +302,11 @@ internal class SyncthingPluginService : Service() {
     private fun resolveGatewayIpv4(context: Context): String? {
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-            val (physicalNet, _) = NetworkChecker.resolveEffectivePhysicalNetwork(cm)
-            val targetNet = physicalNet ?: return null
-            val props = cm.getLinkProperties(targetNet) ?: return null
+            val (physicalNet, physicalCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(cm)
+            if (physicalNet == null || physicalCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                return null
+            }
+            val props = cm.getLinkProperties(physicalNet) ?: return null
             for (route in props.routes) {
                 val gw = route.gateway
                 if (route.isDefaultRoute && gw is Inet4Address) {

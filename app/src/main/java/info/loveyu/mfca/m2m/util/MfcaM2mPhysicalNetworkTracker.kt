@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -73,7 +74,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
                         val ttlMs = maxMsToLive.toLong().coerceAtLeast(1_000L)
                         synchronized(registerLock) {
                             if (callback !== this) return
-                            losingUntilMs[network] = System.currentTimeMillis() + ttlMs
+                            losingUntilMs[network] = MonotonicClock.elapsedRealtimeMs() + ttlMs
                         }
                         refreshSelection(this, cm, reason = "losing")
                     }
@@ -126,7 +127,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
     /** 优先将出站 socket 绑定到当前最优物理网络，失败时短暂退避并回退 VpnService.protect(fd)。 */
     fun bindSocketOrFallback(fd: Int, fallbackProtect: (Int) -> Boolean): Boolean {
         val net = currentNetwork
-        if (net != null && !bindFailureGuard.isBackedOff(net, System.currentTimeMillis())) {
+        if (net != null && !bindFailureGuard.isBackedOff(net, MonotonicClock.elapsedRealtimeMs())) {
             try {
                 ParcelFileDescriptor.fromFd(fd).use { pfd ->
                     net.bindSocket(pfd.fileDescriptor)
@@ -134,7 +135,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
                 bindFailureGuard.onSuccess(net)
                 return true
             } catch (e: Exception) {
-                val shouldWarn = bindFailureGuard.onFailure(net, System.currentTimeMillis())
+                val shouldWarn = bindFailureGuard.onFailure(net, MonotonicClock.elapsedRealtimeMs())
                 val msg = "Network.bindSocket failed: ${e.message}, falling back to VpnService.protect()"
                 if (shouldWarn) {
                     LogManager.logWarn("VPN", msg)
@@ -227,7 +228,7 @@ internal class MfcaM2mPhysicalNetworkTracker(
     }
 
     private fun selectBestPhysicalNetwork(cm: ConnectivityManager): Network? {
-        val nowMs = System.currentTimeMillis()
+        val nowMs = MonotonicClock.elapsedRealtimeMs()
         @Suppress("DEPRECATION")
         val allNetworks = cm.allNetworks
         if (allNetworks.isEmpty()) return null

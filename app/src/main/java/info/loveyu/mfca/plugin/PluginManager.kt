@@ -221,7 +221,9 @@ object PluginManager {
             val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
             try {
                 stream.use { input ->
-                    staged.outputStream().buffered().use { out -> input.copyTo(out) }
+                    staged.outputStream().buffered().use { out ->
+                        copyBounded(input, out, MAX_EXTRACTED_SO_BYTES)
+                    }
                 }
                 stageAndReplaceSo(staged, dest)
             } catch (e: Exception) {
@@ -292,7 +294,9 @@ object PluginManager {
                 try {
                     if (isGz) {
                         GZIPInputStream(tempFile.inputStream().buffered()).use { gis ->
-                            staged.outputStream().buffered().use { out -> gis.copyTo(out) }
+                            staged.outputStream().buffered().use { out ->
+                                copyBounded(gis, out, MAX_EXTRACTED_SO_BYTES)
+                            }
                         }
                     } else {
                         tempFile.copyTo(staged, overwrite = true)

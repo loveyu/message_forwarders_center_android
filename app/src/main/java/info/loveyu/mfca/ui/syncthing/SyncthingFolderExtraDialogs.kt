@@ -46,6 +46,7 @@ private val COMMON_IGNORE_PRESETS = listOf("(?d).DS_Store", "(?d)Thumbs.db", "*.
 @Composable
 internal fun SyncthingIgnoresDialog(
     folder: SyncthingFolderDetail,
+    busy: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
@@ -84,6 +85,7 @@ internal fun SyncthingIgnoresDialog(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     COMMON_IGNORE_PRESETS.forEach { preset ->
                         AssistChip(
+                            enabled = !loading && loadError == null && !busy,
                             onClick = {
                                 val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
                                 if (preset !in lines) {
@@ -97,7 +99,7 @@ internal fun SyncthingIgnoresDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    enabled = !loading,
+                    enabled = !loading && loadError == null && !busy,
                     label = { Text(".stignore 内容") },
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     minLines = 6,
@@ -108,7 +110,7 @@ internal fun SyncthingIgnoresDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !loading,
+                enabled = !loading && loadError == null && !busy,
                 onClick = {
                     val lines =
                         if (text.isBlank()) {

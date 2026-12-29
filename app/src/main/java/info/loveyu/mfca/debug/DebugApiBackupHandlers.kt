@@ -59,6 +59,13 @@ internal class DebugApiBackupHandlers(
             if (segments.size < 2) return null
             if (segments[0] !in ALLOWED_ROOT_DIRS) return null
             if (segments.any { it == "." || it == ".." }) return null
+            val normalizedLower = segments.joinToString("/").lowercase()
+            if (
+                normalizedLower.startsWith("files/plugins/syncthing/home/") ||
+                normalizedLower.startsWith("files/plugins/syncthing/home.bak/")
+            ) {
+                return null
+            }
             return try {
                 val rootCanon = dataRootDir.canonicalFile
                 val targetCanon = File(rootCanon, segments.joinToString(File.separator)).canonicalFile
@@ -241,6 +248,7 @@ internal class DebugApiBackupHandlers(
             ).apply { addHeader("Connection", "close") }
         }
         val tempZip = File(context.cacheDir, "debug_import_${System.nanoTime()}.zip")
+        val stageRoot = File(context.cacheDir, "debug_restore_stage_${System.nanoTime()}")
         val dataDir = appDataDir()
         var restoredCount = 0
         var restoredBytes = 0L
@@ -293,7 +301,45 @@ internal class DebugApiBackupHandlers(
                 throw IllegalArgumentException("备份包中没有可恢复的文件")
             }
 
-            // 3. 覆盖数据库或配置前先停止前台转发服务，并关闭活跃 SQLiteOpenHelper 单例
+            // 3. 全量预解压并校验大小上限与 .so ELF 合法性至临时暂存目录，全部通过前不触碰线上文件
+            stageRoot.mkdirs()
+            val stagedEntries = mutableListOf<Triple<String, File, File>>()
+            var extractedEntries = 0
+            ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (++extractedEntries > MAX_ZIP_ENTRIES) {
+                        throw IllegalArgumentException("备份包条目数超过 $MAX_ZIP_ENTRIES 安全上限")
+                    }
+                    if (!entry.isDirectory) {
+                        val target = resolveSafeRestoreTarget(dataDir, entry.name)!!
+                        val staged = File(stageRoot, "entry_${extractedEntries}_${target.name}")
+                        FileOutputStream(staged).use { out ->
+                            while (true) {
+                                val n = zis.read(buffer)
+                                if (n <= 0) break
+                                restoredBytes += n
+                                if (restoredBytes > MAX_EXTRACTED_BYTES) {
+                                    throw PayloadTooLargeException(
+                                        "解压后数据超过上限 (${MAX_EXTRACTED_BYTES / (1024 * 1024)} MB)",
+                                    )
+                                }
+                                out.write(buffer, 0, n)
+                            }
+                            out.flush()
+                        }
+                        val isSo = target.name.endsWith(".so", ignoreCase = true)
+                        if (isSo && !info.loveyu.mfca.plugin.PluginManager.isValidElfFile(staged)) {
+                            throw IllegalArgumentException("备份包中的共享库无效或架构不匹配: ${entry.name}")
+                        }
+                        stagedEntries.add(Triple(entry.name, staged, target))
+                    }
+                    zis.closeEntry()
+                }
+            }
+
+            // 4. 全部校验通过后再停止前台转发服务并关闭所有活跃 SQLiteOpenHelper 单例（含 WAL 清理）
             if (hasDatabaseEntries || validEntries.any { it.startsWith("shared_prefs/") }) {
                 runCatching { info.loveyu.mfca.service.ForwardService.serviceInstance?.stopAll(preserveM2mRuntime = false) }
             }
@@ -317,65 +363,39 @@ internal class DebugApiBackupHandlers(
                 }
             }
 
-            // 4. 逐文件写同目录临时文件后原子 rename 覆盖
-            var extractedEntries = 0
-            ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
-                val buffer = ByteArray(COPY_BUFFER_BYTES)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (++extractedEntries > MAX_ZIP_ENTRIES) {
-                        throw IllegalArgumentException("备份包条目数超过 $MAX_ZIP_ENTRIES 安全上限")
+            // 5. 逐文件写同目录临时文件后原子 rename 覆盖
+            for ((entryName, stagedFile, target) in stagedEntries) {
+                val parent = target.parentFile
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs()
+                }
+                val isSo = target.name.endsWith(".so", ignoreCase = true)
+                val sameDirTmp = File(parent, ".${target.name}.${System.nanoTime()}.restore.tmp")
+                try {
+                    if (!stagedFile.renameTo(sameDirTmp)) {
+                        stagedFile.copyTo(sameDirTmp, overwrite = true)
                     }
-                    if (!entry.isDirectory) {
-                        val target = resolveSafeRestoreTarget(dataDir, entry.name)!!
-                        val parent = target.parentFile
-                        if (parent != null && !parent.exists()) {
-                            parent.mkdirs()
+                    if (!sameDirTmp.renameTo(target)) {
+                        if (isSo) {
+                            throw IOException("无法原子替换共享库: ${target.name}")
                         }
-                        val staged = File(parent, ".${target.name}.${System.nanoTime()}.restore.tmp")
-                        try {
-                            FileOutputStream(staged).use { out ->
-                                while (true) {
-                                    val n = zis.read(buffer)
-                                    if (n <= 0) break
-                                    restoredBytes += n
-                                    if (restoredBytes > MAX_EXTRACTED_BYTES) {
-                                        throw PayloadTooLargeException(
-                                            "解压后数据超过上限 (${MAX_EXTRACTED_BYTES / (1024 * 1024)} MB)",
-                                        )
-                                    }
-                                    out.write(buffer, 0, n)
-                                }
-                                out.flush()
-                            }
-                            val isSo = target.name.endsWith(".so", ignoreCase = true)
-                            if (isSo && !info.loveyu.mfca.plugin.PluginManager.isValidElfFile(staged)) {
-                                throw IllegalArgumentException("备份包中的共享库无效或架构不匹配: ${entry.name}")
-                            }
-                            if (!staged.renameTo(target)) {
-                                if (isSo) {
-                                    throw IOException("无法原子替换共享库: ${target.name}")
-                                }
-                                staged.copyTo(target, overwrite = true)
-                                staged.delete()
-                            }
-                            if (isSo) {
-                                runCatching { target.setWritable(false, false) }
-                            }
-                            if (entry.name.startsWith("shared_prefs/") && target.name.endsWith(".xml")) {
-                                restoredPrefsFiles.add(target)
-                            }
-                            restoredCount++
-                        } catch (t: Throwable) {
-                            runCatching { staged.delete() }
-                            throw t
-                        }
+                        sameDirTmp.copyTo(target, overwrite = true)
+                        sameDirTmp.delete()
                     }
-                    zis.closeEntry()
+                    if (isSo) {
+                        runCatching { target.setWritable(false, false) }
+                    }
+                    if (entryName.startsWith("shared_prefs/") && target.name.endsWith(".xml")) {
+                        restoredPrefsFiles.add(target)
+                    }
+                    restoredCount++
+                } catch (t: Throwable) {
+                    runCatching { sameDirTmp.delete() }
+                    throw t
                 }
             }
 
-            // 5. 同步刷新进程内 SharedPreferences 内存缓存，防止后续 prefs 写盘将旧内存反覆写回磁盘
+            // 6. 同步刷新进程内 SharedPreferences 内存缓存，防止后续 prefs 写盘将旧内存反覆写回磁盘
             restoredPrefsFiles.forEach { prefsFile ->
                 syncRestoredSharedPrefs(prefsFile)
             }
@@ -404,6 +424,7 @@ internal class DebugApiBackupHandlers(
             if (tracePaused) {
                 RuleTraceRecorder.resumeAfterRestore()
             }
+            runCatching { stageRoot.deleteRecursively() }
             runCatching { tempZip.delete() }
             backupLock.unlock()
         }
@@ -429,6 +450,8 @@ internal class DebugApiBackupHandlers(
         runCatching { info.loveyu.mfca.notification.CapturedNotificationDbHelper.getInstance(context).close() }
         runCatching { info.loveyu.mfca.notification.NotifyHistoryDbHelper.getInstance(context).close() }
         runCatching { info.loveyu.mfca.clipboard.ClipboardHistoryDbHelper.getInstance(context).close() }
+        runCatching { info.loveyu.mfca.util.cache.IconCacheManager.getInstance(context).closeDb() }
+        runCatching { info.loveyu.mfca.pipeline.enrich.IconUploadEnricher.closeCacheDb() }
     }
 
     @Suppress("UNCHECKED_CAST")

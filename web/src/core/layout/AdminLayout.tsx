@@ -26,6 +26,7 @@ const NAV_TITLES: Record<string, string> = {
   "/": "概览",
   "/components": "组件状态",
   "/m2m-proxies": "M2M 代理",
+  "/syncthing": "Syncthing",
   "/plugins": "插件状态",
   "/scripts": "动态脚本",
   "/notifications": "通知数据",

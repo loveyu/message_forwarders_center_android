@@ -6,6 +6,7 @@ import info.loveyu.mfca.output.OutputType
 import info.loveyu.mfca.output.InternalOutput
 import info.loveyu.mfca.queue.QueueItem
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.StoragePathResolver
 import java.io.BufferedWriter
 import java.io.File
@@ -257,7 +258,7 @@ class FileOutput(
         private var outputStream: java.io.BufferedOutputStream? = null
         private var openedDev: Long = -1L
         private var openedIno: Long = -1L
-        @Volatile var lastAccessMs: Long = System.currentTimeMillis()
+        @Volatile var lastAccessMs: Long = MonotonicClock.elapsedRealtimeMs()
         var isDirty: Boolean = false
         private var closed: Boolean = false
         private val lock = Any()
@@ -290,7 +291,7 @@ class FileOutput(
                 }
                 os.write(data)
                 isDirty = true
-                lastAccessMs = System.currentTimeMillis()
+                lastAccessMs = MonotonicClock.elapsedRealtimeMs()
                 return true
             }
         }
@@ -311,7 +312,7 @@ class FileOutput(
         fun closeIfIdle(maxIdleMs: Long): Boolean {
             synchronized(lock) {
                 flushIfDirty()
-                val idle = System.currentTimeMillis() - lastAccessMs
+                val idle = MonotonicClock.elapsedRealtimeMs() - lastAccessMs
                 if (idle <= maxIdleMs) return false
                 closed = true
                 runCatching { outputStream?.close() }

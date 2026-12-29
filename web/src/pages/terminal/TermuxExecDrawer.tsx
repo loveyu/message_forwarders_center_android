@@ -138,11 +138,18 @@ export function TermuxExecDrawer({ open, env, onClose, onEnvUpdated }: TermuxExe
     }
   }
 
+  const busy = saving || installingCli || running
+
   return (
     <Drawer
       title="单次命令执行与 Termux 插件配置"
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+      closable={!busy}
+      keyboard={!busy}
+      mask={{ closable: !busy }}
       size={520}
       destroyOnHidden={false}
     >

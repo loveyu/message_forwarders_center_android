@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +43,7 @@ fun DebugApiSettingsCard(
     onRegenerateToken: () -> Unit,
 ) {
     val context = LocalContext.current
+    var showRegenConfirm by remember { mutableStateOf(false) }
     var remainingMs by remember(state.isRunning, state.expiresAtMs) {
         mutableLongStateOf(state.remainingMs())
     }
@@ -150,7 +153,7 @@ fun DebugApiSettingsCard(
                     ) {
                         Text("复制 CLI 配置")
                     }
-                    TextButton(onClick = onRegenerateToken) { Text("重置 Token") }
+                    TextButton(onClick = { showRegenConfirm = true }) { Text("重置 Token") }
                 }
             } else if (state.port > 0 || state.token.isNotBlank()) {
                 val hint = buildString {
@@ -167,6 +170,25 @@ fun DebugApiSettingsCard(
                 )
             }
         }
+    }
+
+    if (showRegenConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRegenConfirm = false },
+            title = { Text("确认重置调试 Token") },
+            text = { Text("重置后原有 Token 与 Web GUI 会话将立即失效，所有已连接的 PC 控制台和 CLI 需重新认证。确定继续吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRegenConfirm = false
+                        onRegenerateToken()
+                    },
+                ) { Text("确认重置", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRegenConfirm = false }) { Text("取消") }
+            },
+        )
     }
 }
 

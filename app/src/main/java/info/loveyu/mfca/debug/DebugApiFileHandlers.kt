@@ -30,7 +30,7 @@ internal class DebugApiFileHandlers(
         private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val MIME_JSON = "application/json; charset=utf-8"
 
-        // data 根下高敏凭据文件黑名单，禁止通过远程调试文件接口浏览、下载、上传或删除
+        // data 根下高敏凭据文件与 Syncthing 私有目录黑名单，禁止通过远程调试文件接口浏览、下载、上传或删除
         private val RESTRICTED_DATA_PATHS =
             setOf(
                 "plugins/syncthing/.api_key",
@@ -38,10 +38,19 @@ internal class DebugApiFileHandlers(
                 "plugins/syncthing/home/cert.pem",
             )
 
+        private val RESTRICTED_DATA_PREFIXES =
+            listOf(
+                "plugins/syncthing/home",
+                "plugins/syncthing/home.bak",
+            )
+
         internal fun isRestrictedFile(rootKey: String, relativePath: String): Boolean {
             if (rootKey != "data") return false
             val normalized = relativePath.trim().trim('/').replace('\\', '/').lowercase()
-            return normalized in RESTRICTED_DATA_PATHS
+            if (normalized in RESTRICTED_DATA_PATHS) return true
+            return RESTRICTED_DATA_PREFIXES.any { prefix ->
+                normalized == prefix || normalized.startsWith("$prefix/")
+            }
         }
 
         internal fun isRestrictedTarget(rootKey: String, rootDir: File, targetCanon: File): Boolean {

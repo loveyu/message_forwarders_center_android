@@ -19,6 +19,7 @@ import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
 import info.loveyu.mfca.m2m.models.M2mTrafficStats
 import info.loveyu.mfca.m2m.process.M2mProcessManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -55,7 +56,7 @@ internal class M2mTrafficStatsCollector {
             }
             prevRxBytes = baselineRxBytes
             prevTxBytes = baselineTxBytes
-            prevTimestampMs = System.currentTimeMillis()
+            prevTimestampMs = MonotonicClock.elapsedRealtimeMs()
             rateBaselineStale = false
             trafficStatsFlow.value = null
         }
@@ -134,7 +135,7 @@ internal class M2mTrafficStatsCollector {
     }
 
     fun refreshTrafficStats() {
-        val now = System.currentTimeMillis()
+        val now = MonotonicClock.elapsedRealtimeMs()
 
         // 优先走 JNI 无锁原子读取（统一覆盖 VPN 与 proxyOnly 模式，微秒级且零 Socket/JSON 开销）
         val nativeStats = M2mProcessManager.queryTrafficStats()
@@ -172,7 +173,7 @@ internal class M2mTrafficStatsCollector {
         downRate: Long,
         upTotal: Long,
         downTotal: Long,
-        now: Long = System.currentTimeMillis(),
+        now: Long = MonotonicClock.elapsedRealtimeMs(),
     ): Unit = synchronized(stateLock) {
         if (prevTimestampMs == 0L) {
             baselineRxBytes = downTotal.coerceAtLeast(0L)

@@ -85,9 +85,11 @@ export function ScriptEditorDrawer({
   const hydratedKeyRef = useRef<string | null>(null)
   const targetKeyRef = useRef<string | null>(null)
   const dirtyRef = useRef(false)
+  const openEpochRef = useRef(0)
 
   useEffect(() => {
     if (!open) {
+      openEpochRef.current += 1
       hydratedKeyRef.current = null
       targetKeyRef.current = null
       dirtyRef.current = false
@@ -95,6 +97,7 @@ export function ScriptEditorDrawer({
     }
     const targetKey = mode === "create" ? "create" : detail ? `edit:${detail.name}` : null
     if (targetKey !== targetKeyRef.current) {
+      openEpochRef.current += 1
       targetKeyRef.current = targetKey
       dirtyRef.current = false
     }
@@ -152,9 +155,10 @@ export function ScriptEditorDrawer({
   }
 
   const validateMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (epoch: number) => {
       try {
-        return await debugApi.validateScript({ script: content })
+        const res = await debugApi.validateScript({ script: content })
+        return { epoch, res }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         // 兼容旧版手机端：不支持 /scripts/validate 时回退到远程无副作用编译检查
@@ -165,14 +169,17 @@ export function ScriptEditorDrawer({
               script: `new Function(${JSON.stringify(content)}); "ok";`,
               timeoutMs: 3_000,
             })
-            return { valid: run.scriptOk, error: run.error, durationMs: run.durationMs }
+            return { epoch, res: { valid: run.scriptOk, error: run.error, durationMs: run.durationMs } }
           } catch (runErr) {
             const extracted = extractScriptRunFromError(runErr)
             if (extracted) {
               return {
-                valid: false,
-                error: extracted.error,
-                durationMs: extracted.durationMs,
+                epoch,
+                res: {
+                  valid: false,
+                  error: extracted.error,
+                  durationMs: extracted.durationMs,
+                },
               }
             }
             throw runErr
@@ -181,7 +188,8 @@ export function ScriptEditorDrawer({
         throw err
       }
     },
-    onSuccess: (res) => {
+    onSuccess: ({ epoch, res }) => {
+      if (epoch !== openEpochRef.current) return
       setRemoteCheck(res)
       if (res.valid) {
         message.success(`远程 QuickJS 语法校验通过 (${res.durationMs}ms)`)
@@ -189,7 +197,8 @@ export function ScriptEditorDrawer({
         message.error(`远程 QuickJS 语法错误：${res.error ?? "未知错误"}`)
       }
     },
-    onError: (err) => {
+    onError: (err, epoch) => {
+      if (epoch !== openEpochRef.current) return
       const errMsg = err instanceof Error ? err.message : "远程校验失败"
       setRemoteCheck({ valid: false, error: errMsg, durationMs: 0 })
       message.error(errMsg)
@@ -227,14 +236,17 @@ export function ScriptEditorDrawer({
   })
 
   const runMutation = useMutation({
-    mutationFn: () =>
-      debugApi.runScript({
+    mutationFn: async (epoch: number) => {
+      const res = await debugApi.runScript({
         name: name.trim() || "inline",
         script: content,
         config: detail?.config ?? undefined,
         timeoutMs,
-      }),
-    onSuccess: (res) => {
+      })
+      return { epoch, res }
+    },
+    onSuccess: ({ epoch, res }) => {
+      if (epoch !== openEpochRef.current) return
       setRunError(null)
       setRunResult(res)
       if (res.scriptOk) {
@@ -243,7 +255,8 @@ export function ScriptEditorDrawer({
         message.warning(res.error ?? "脚本执行失败")
       }
     },
-    onError: (err) => {
+    onError: (err, epoch) => {
+      if (epoch !== openEpochRef.current) return
       const extracted = extractScriptRunFromError(err)
       if (extracted) {
         setRunError(null)
@@ -268,10 +281,12 @@ export function ScriptEditorDrawer({
     if (!localCheck.valid) {
       message.warning(`本地语法检查未通过：${localCheck.error}`)
     }
-    validateMutation.mutate()
+    validateMutation.mutate(openEpochRef.current)
   }
 
-  const canSubmit = Boolean(name.trim() && content.trim() && !loadingDetail)
+  const canSubmit = Boolean(
+    name.trim() && content.trim() && !loadingDetail && !(mode === "edit" && detailError && !detailLoaded),
+  )
 
   const syntaxBadge = (
     <Space size={4} className="ml-1">
@@ -303,7 +318,12 @@ export function ScriptEditorDrawer({
     <ResizableDrawer
       storageKey="script-editor-drawer"
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (!saveMutation.isPending) onClose()
+      }}
+      closable={!saveMutation.isPending}
+      keyboard={!saveMutation.isPending}
+      mask={{ closable: !saveMutation.isPending }}
       defaultWidth={820}
       styles={{
         body: {
@@ -338,7 +358,7 @@ export function ScriptEditorDrawer({
             icon={<PlayCircleOutlined />}
             loading={runMutation.isPending}
             disabled={!content.trim() || loadingDetail}
-            onClick={() => runMutation.mutate()}
+            onClick={() => runMutation.mutate(openEpochRef.current)}
           >
             试跑
           </Button>

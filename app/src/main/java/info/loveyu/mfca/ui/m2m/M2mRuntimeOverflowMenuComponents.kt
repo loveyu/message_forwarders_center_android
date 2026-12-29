@@ -11,11 +11,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +78,8 @@ internal fun M2mCoreMaintenanceGroup(
     }
 
     val coreItemCount = listOf(showCoreDownload, showCoreRollback, showCoreDelete).count { it }
+    var pendingConfirmOp by remember { mutableStateOf<String?>(null) }
+
     MenuGroup(title = "核心维护") {
         MenuGridRow {
             if (showCoreDownload) {
@@ -90,7 +98,7 @@ internal fun M2mCoreMaintenanceGroup(
                 SheetGridItem(
                     label = "回滚上一核心",
                     enabled = !coreActionWorking && !uiState.isBusy,
-                    onClick = { runCoreAction(true) { M2mManager.rollbackCorePlugin(context) } },
+                    onClick = { pendingConfirmOp = "rollback" },
                 )
             }
             if (showCoreDelete) {
@@ -98,13 +106,50 @@ internal fun M2mCoreMaintenanceGroup(
                     label = stringResource(R.string.vpn_core_delete),
                     enabled = !coreActionWorking && !uiState.isBusy,
                     isDanger = true,
-                    onClick = { runCoreAction(false) { M2mManager.deleteCorePlugin(context) } },
+                    onClick = { pendingConfirmOp = "delete" },
                 )
             }
             repeat((3 - coreItemCount).coerceAtLeast(0)) {
                 Spacer(modifier = Modifier.weight(1f))
             }
         }
+    }
+
+    pendingConfirmOp?.let { op ->
+        val isDelete = op == "delete"
+        AlertDialog(
+            onDismissRequest = { pendingConfirmOp = null },
+            title = { Text(if (isDelete) "确认删除 m2m 核心" else "确认回滚上一版本核心") },
+            text = {
+                Text(
+                    if (isDelete) {
+                        "将删除已安装的 m2m 核心插件文件，删除后需重新下载才能启动 VPN/代理。确定继续吗？"
+                    } else {
+                        "将恢复上次更新前保留的备份核心，若当前 VPN 已开启将自动重启生效。确定继续吗？"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingConfirmOp = null
+                        if (isDelete) {
+                            runCoreAction(false) { M2mManager.deleteCorePlugin(context) }
+                        } else {
+                            runCoreAction(true) { M2mManager.rollbackCorePlugin(context) }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (isDelete) "确认删除" else "确认回滚",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirmOp = null }) { Text("取消") }
+            },
+        )
     }
 }
 

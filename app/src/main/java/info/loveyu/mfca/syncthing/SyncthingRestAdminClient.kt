@@ -290,7 +290,7 @@ internal object SyncthingRestAdminClient {
             val (port, key) = resolveConn(context)
             val obj =
                 SyncthingRestClient.getJsonObject(port, key, listOf("rest", "db", "ignores"), query = mapOf("folder" to folderId))
-                    ?: return@runCatching emptyList()
+                    ?: throw IllegalStateException("读取目录忽略规则失败，请稍后重试")
             val arr = obj.optJSONArray("ignore") ?: return@runCatching emptyList()
             List(arr.length()) { arr.optString(it, "") }
         }
@@ -411,7 +411,9 @@ internal object SyncthingRestAdminClient {
         }
 
     private fun syncDeviceFolderShares(guiPort: Int, apiKey: String, deviceId: String, targetFolderIds: Set<String>) {
-        val foldersArr = SyncthingRestClient.getJsonArray(guiPort, apiKey, listOf("rest", "config", "folders")) ?: return
+        val foldersArr =
+            SyncthingRestClient.getJsonArray(guiPort, apiKey, listOf("rest", "config", "folders"))
+                ?: throw IllegalStateException("读取目录列表失败，共享目录变更未同步")
         for (i in 0 until foldersArr.length()) {
             val f = foldersArr.optJSONObject(i) ?: continue
             val folderId = f.optString("id").takeIf { it.isNotBlank() } ?: continue

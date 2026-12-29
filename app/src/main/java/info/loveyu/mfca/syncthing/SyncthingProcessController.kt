@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.Process
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.StoragePathResolver
 import java.util.zip.GZIPInputStream
 import org.json.JSONObject
@@ -54,7 +55,8 @@ internal object SyncthingProcessController {
     ) {
         val guiPort = options.guiPort
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(context)
-        val startMs = System.currentTimeMillis()
+        val startWallMs = System.currentTimeMillis()
+        val startMonoMs = MonotonicClock.elapsedRealtimeMs()
         val intent =
             Intent(context, SyncthingPluginService::class.java).apply {
                 action = SyncthingPluginService.ACTION_START
@@ -77,14 +79,14 @@ internal object SyncthingProcessController {
                 LogManager.logDebug(TAG, "startService 降级走已绑定通道: ${e.message}")
             }
 
-            val deadline = startMs + START_WAIT_MS
-            while (System.currentTimeMillis() < deadline) {
+            val deadline = startMonoMs + START_WAIT_MS
+            while (MonotonicClock.elapsedRealtimeMs() < deadline) {
                 if (SyncthingRestClient.isAlive(guiPort, apiKey)) {
                     return
                 }
                 val snap = SyncthingRuntimeProbe.readStateJson(context)
                 val err = snap?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
-                if (err != null && snap.optBoolean("running", false).not() && snap.optLong("updatedAtMs", 0L) >= startMs) {
+                if (err != null && snap.optBoolean("running", false).not() && snap.optLong("updatedAtMs", 0L) >= startWallMs) {
                     throw IllegalStateException(err)
                 }
                 Thread.sleep(150)
@@ -139,9 +141,9 @@ internal object SyncthingProcessController {
         unbind(context)
         runCatching { context.stopService(Intent(context, SyncthingPluginService::class.java)) }
 
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadline = MonotonicClock.elapsedRealtimeMs() + timeoutMs
         var stopped = false
-        while (System.currentTimeMillis() < deadline) {
+        while (MonotonicClock.elapsedRealtimeMs() < deadline) {
             if (!SyncthingRuntimeProbe.isCoreRunning(context, runningGuiPort)) {
                 stopped = true
                 break
@@ -258,16 +260,16 @@ internal object SyncthingProcessController {
     private fun waitForProcessExit(context: Context, guiPort: Int, pid: Int) {
         if (pid <= 0) return
         val pkg = context.packageName
-        val exitDeadline = System.currentTimeMillis() + PROCESS_EXIT_WAIT_MS
-        while (System.currentTimeMillis() < exitDeadline) {
+        val exitDeadline = MonotonicClock.elapsedRealtimeMs() + PROCESS_EXIT_WAIT_MS
+        while (MonotonicClock.elapsedRealtimeMs() < exitDeadline) {
             if (!SyncthingRuntimeProbe.isProcessAlive(pid, pkg)) return
             Thread.sleep(100)
         }
         if (SyncthingRuntimeProbe.isProcessAlive(pid, pkg) && !SyncthingRuntimeProbe.isCoreRunning(context, guiPort)) {
             LogManager.logInfo(TAG, "Syncthing 核心已停机，兜底结束残留进程 pid=$pid 以释放内存")
             runCatching { Process.killProcess(pid) }
-            val killDeadline = System.currentTimeMillis() + 1_000L
-            while (System.currentTimeMillis() < killDeadline) {
+            val killDeadline = MonotonicClock.elapsedRealtimeMs() + 1_000L
+            while (MonotonicClock.elapsedRealtimeMs() < killDeadline) {
                 if (!SyncthingRuntimeProbe.isProcessAlive(pid, pkg)) return
                 Thread.sleep(50)
             }

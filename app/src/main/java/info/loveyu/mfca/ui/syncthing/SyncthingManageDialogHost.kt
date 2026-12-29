@@ -63,6 +63,7 @@ internal data class SyncthingModalState(
     val showImport: Boolean = false,
     val showInstall: Boolean = false,
     val showResetIndex: Boolean = false,
+    val showRollbackConfirm: Boolean = false,
 )
 
 /** 集中渲染 Syncthing 管理页的所有编辑/维护弹窗，保持主屏文件简洁。 */
@@ -91,8 +92,7 @@ internal fun SyncthingManageDialogHost(
             onDismiss = { onUpdateModal { it.copy(showMaintenanceSheet = false) } },
             onInstall = { onUpdateModal { it.copy(showMaintenanceSheet = false, showInstall = true) } },
             onRollback = {
-                onUpdateModal { it.copy(showMaintenanceSheet = false) }
-                onRunAction("回滚插件") { SyncthingPluginManager.rollbackPlugin(context) }
+                onUpdateModal { it.copy(showMaintenanceSheet = false, showRollbackConfirm = true) }
             },
             onImport = { onUpdateModal { it.copy(showMaintenanceSheet = false, showImport = true) } },
             onExport = { onUpdateModal { it.copy(showMaintenanceSheet = false, showExport = true) } },
@@ -183,8 +183,10 @@ internal fun SyncthingManageDialogHost(
     modal.ignoresFolder?.let { f ->
         SyncthingIgnoresDialog(
             folder = f,
+            busy = busy,
             onDismiss = { onUpdateModal { it.copy(ignoresFolder = null) } },
             onSave = { lines ->
+                if (busy) return@SyncthingIgnoresDialog
                 onUpdateModal { it.copy(ignoresFolder = null) }
                 onRunAction("保存忽略规则") { SyncthingRestAdminClient.saveFolderIgnores(context, f.config.id, lines) }
             },
@@ -240,6 +242,23 @@ internal fun SyncthingManageDialogHost(
                 onUpdateModal { it.copy(showResetIndex = false) }
                 onRunAction("重置索引库") { SyncthingBackupManager.resetIndexDatabase(context) }
             },
+        )
+    }
+    if (modal.showRollbackConfirm) {
+        AlertDialog(
+            onDismissRequest = { onUpdateModal { it.copy(showRollbackConfirm = false) } },
+            title = { Text("确认回滚 Syncthing 插件") },
+            text = { Text("将使用上次更新前保留的备份 (.so.bak) 覆盖当前插件并重启服务，回滚后备份文件将被移除。确定继续吗？") },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        onUpdateModal { it.copy(showRollbackConfirm = false) }
+                        onRunAction("回滚插件") { SyncthingPluginManager.rollbackPlugin(context) }
+                    },
+                ) { Text("确认回滚", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { onUpdateModal { it.copy(showRollbackConfirm = false) } }) { Text("取消") } },
         )
     }
 }

@@ -51,6 +51,11 @@ class IconCacheManager private constructor(private val context: Context) {
         }
     }
 
+    /** 关闭底层 SQLite 连接（供全量备份恢复前释放 WAL 文件句柄）。 */
+    fun closeDb() {
+        runCatching { dbHelper.close() }
+    }
+
     /**
      * 获取图标位图，如果缓存存在且有效则直接返回，否则下载并缓存
      * @param iconUrl 图标 URL，可以是网络 URL 或本地路径

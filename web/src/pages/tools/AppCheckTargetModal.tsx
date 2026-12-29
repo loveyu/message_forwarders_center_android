@@ -82,7 +82,12 @@ export function AppCheckTargetModal({
     <Modal
       title={editing ? "编辑检查项" : "新增检查项"}
       open={open}
-      onCancel={onCancel}
+      onCancel={() => {
+        if (!confirmLoading) onCancel()
+      }}
+      closable={!confirmLoading}
+      keyboard={!confirmLoading}
+      mask={{ closable: !confirmLoading }}
       onOk={() => void handleOk()}
       confirmLoading={confirmLoading}
       destroyOnHidden

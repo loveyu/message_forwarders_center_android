@@ -46,7 +46,7 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
     private val failureCooldownUntilMs = ConcurrentHashMap<String, Long>()
     // 协程条纹 Mutex：挂起排队避免并发上传失败阻塞全局 Dispatchers.IO 线程池
     private val stripedLocks = Array(64) { Mutex() }
-    private val dbHelperLazy = lazy { context?.let { IconUploadCacheDbHelper(it.applicationContext) } }
+    private val dbHelperLazy = lazy { context?.let { IconUploadCacheDbHelper.getInstance(it.applicationContext) } }
     private val dbHelper get() = dbHelperLazy.value
 
     private fun lockFor(key: String): Mutex =
@@ -264,11 +264,35 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
 
         private fun buildUrl(base: String, endpoint: String): String =
             "${base.trimEnd('/')}/${endpoint.trimStart('/')}"
+
+        /** 关闭共享上传缓存 SQLite 连接（供全量备份恢复前释放 WAL 文件句柄）。 */
+        fun closeCacheDb() {
+            IconUploadCacheDbHelper.closeInstance()
+        }
     }
 }
 
-private class IconUploadCacheDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "icon_upload_url_cache.db", null, 1) {
+private class IconUploadCacheDbHelper private constructor(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, 1) {
+
+    companion object {
+        const val DATABASE_NAME = "icon_upload_url_cache.db"
+
+        @Volatile
+        private var instance: IconUploadCacheDbHelper? = null
+
+        fun getInstance(context: Context): IconUploadCacheDbHelper =
+            instance ?: synchronized(this) {
+                instance ?: IconUploadCacheDbHelper(context.applicationContext).also { instance = it }
+            }
+
+        fun closeInstance() {
+            synchronized(this) {
+                runCatching { instance?.close() }
+                instance = null
+            }
+        }
+    }
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)

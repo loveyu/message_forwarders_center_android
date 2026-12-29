@@ -60,6 +60,18 @@ class DebugApiPathSafetyTest {
             assertNull(DebugApiBackupHandlers.resolveSafeRestoreTarget(dataRoot, "files"))
             assertNull(DebugApiBackupHandlers.resolveSafeRestoreTarget(dataRoot, "files/../databases/a.db"))
             assertNull(DebugApiBackupHandlers.resolveSafeRestoreTarget(dataRoot, "files\\a.json"))
+            assertNull(
+                DebugApiBackupHandlers.resolveSafeRestoreTarget(
+                    dataRoot,
+                    "files/plugins/syncthing/home/config.xml",
+                ),
+            )
+            assertNull(
+                DebugApiBackupHandlers.resolveSafeRestoreTarget(
+                    dataRoot,
+                    "files/plugins/syncthing/home.bak/key.pem",
+                ),
+            )
         } finally {
             dataRoot.deleteRecursively()
         }
@@ -68,8 +80,12 @@ class DebugApiPathSafetyTest {
     @Test
     fun `isRestrictedFile blocks syncthing credential files under data root`() {
         assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/.api_key"))
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home"))
         assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home/key.pem"))
         assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home/cert.pem"))
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home/config.xml"))
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home/https-key.pem"))
+        assertTrue(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/home.bak/key.pem"))
         assertFalse(DebugApiFileHandlers.isRestrictedFile("data", "plugins/syncthing/syncthing.log"))
         assertFalse(DebugApiFileHandlers.isRestrictedFile("sdcard", "plugins/syncthing/.api_key"))
     }

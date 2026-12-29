@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -47,10 +48,21 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
   const [modalPassword, setModalPassword] = useState("")
   const [includeIndexDb, setIncludeIndexDb] = useState(true)
   const lastSyncedSigRef = useRef<string | null>(null)
+  const lastMyIdRef = useRef<string | null>(null)
   const dirtyRef = useRef(false)
 
   useEffect(() => {
-    if (!bundle) return
+    if (!bundle) {
+      dirtyRef.current = false
+      lastSyncedSigRef.current = null
+      lastMyIdRef.current = null
+      return
+    }
+    if (lastMyIdRef.current !== null && lastMyIdRef.current !== bundle.systemStatus.myID) {
+      dirtyRef.current = false
+      lastSyncedSigRef.current = null
+    }
+    lastMyIdRef.current = bundle.systemStatus.myID
     const o = bundle.options
     const nextValues: OptionsFormValues = {
       localDeviceName: bundle.localDeviceName,
@@ -114,14 +126,16 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
     }
   }
 
-  const runMaint = async (label: string, fn: () => Promise<unknown>) => {
+  const runMaint = async (label: string, fn: () => Promise<unknown>): Promise<boolean> => {
     setMaintBusy(true)
     try {
       await fn()
       message.success(`${label}成功`)
       onRefresh()
+      return true
     } catch (err) {
       message.error(err instanceof Error ? err.message : `${label}失败`)
+      return false
     } finally {
       setMaintBusy(false)
     }
@@ -129,9 +143,10 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
 
   const handleModalSubmit = async () => {
     const kind = modalKind
-    setModalKind(null)
+    if (!kind || maintBusy) return
+    let ok = false
     if (kind === "export") {
-      await runMaint("导出备份", () =>
+      ok = await runMaint("导出备份", () =>
         syncthingApi.exportBackup({
           outputPath: modalPath.trim() || undefined,
           password: modalPassword || undefined,
@@ -139,16 +154,23 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
         }),
       )
     } else if (kind === "import") {
-      await runMaint("导入备份", () =>
+      ok = await runMaint("导入备份", () =>
         syncthingApi.importBackup({
           sourcePath: modalPath.trim() || undefined,
           password: modalPassword || undefined,
         }),
       )
+      if (ok) {
+        dirtyRef.current = false
+        lastSyncedSigRef.current = null
+      }
     } else if (kind === "install") {
-      await runMaint("安装插件", () =>
+      ok = await runMaint("安装插件", () =>
         syncthingApi.runPluginAction("install", { source: modalPath.trim() }, 120_000),
       )
+    }
+    if (ok) {
+      setModalKind(null)
     }
   }
 
@@ -283,9 +305,16 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
 
       <Modal
         open={modalKind !== null}
-        onCancel={() => setModalKind(null)}
+        onCancel={() => {
+          if (!maintBusy) setModalKind(null)
+        }}
+        closable={!maintBusy}
+        keyboard={!maintBusy}
+        mask={{ closable: !maintBusy }}
+        confirmLoading={maintBusy}
         onOk={handleModalSubmit}
-        okText="确认执行"
+        okText={modalKind === "import" ? "确认覆盖导入" : "确认执行"}
+        okButtonProps={{ danger: modalKind === "import" }}
         title={
           modalKind === "export"
             ? "导出 Syncthing 备份"
@@ -295,6 +324,13 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
         }
       >
         <div className="flex flex-col gap-3">
+          {modalKind === "import" && (
+            <Alert
+              type="warning"
+              showIcon
+              title="将覆盖手机当前 Syncthing 配置、设备密钥与索引数据，操作不可撤销。"
+            />
+          )}
           <Input
             value={modalPath}
             onChange={(e) => setModalPath(e.target.value)}

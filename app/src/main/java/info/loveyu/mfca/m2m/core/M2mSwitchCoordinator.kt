@@ -8,6 +8,7 @@ import info.loveyu.mfca.m2m.models.M2mSwitchMode
 import info.loveyu.mfca.m2m.models.M2mSwitchRecord
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.concurrent.ConcurrentHashMap
 
@@ -31,7 +32,7 @@ internal class M2mSwitchCoordinator(
     /** 将连续启动失败的候选加入故障冷却窗口，自动规则将优先降级至其他健康候选。 */
     fun markCandidateCooldown(
         name: String,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = MonotonicClock.elapsedRealtimeMs(),
         durationMs: Long = CANDIDATE_FAILURE_COOLDOWN_MS,
     ) {
         failedCooldownUntilMs[name] = nowMs + durationMs
@@ -54,7 +55,7 @@ internal class M2mSwitchCoordinator(
     /** 观测最新网络指纹并返回当前生效的冷却候选集；切网时自动清空旧网络下的故障冷却。 */
     fun activeCooldownNamesForNetwork(
         networkFingerprint: String,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = MonotonicClock.elapsedRealtimeMs(),
     ): Set<String> {
         val prevFp = lastObservedNetworkFingerprint
         lastObservedNetworkFingerprint = networkFingerprint
@@ -66,7 +67,7 @@ internal class M2mSwitchCoordinator(
         return activeCooldownNames(nowMs)
     }
 
-    fun activeCooldownNames(nowMs: Long = System.currentTimeMillis()): Set<String> {
+    fun activeCooldownNames(nowMs: Long = MonotonicClock.elapsedRealtimeMs()): Set<String> {
         if (failedCooldownUntilMs.isEmpty()) return emptySet()
         val active = mutableSetOf<String>()
         val iter = failedCooldownUntilMs.entries.iterator()
