@@ -66,6 +66,11 @@ class Preferences(context: Context) {
         get() = prefs.getBoolean("battery_opt_prompted", false)
         set(value) = prefs.edit().putBoolean("battery_opt_prompted", value).apply()
 
+    /** 记录已完成原生电池优化引导的版本号（修复旧版被 OEM 安全中心劫持后永久锁死问题）。 */
+    var batteryOptPromptedVersion: Int
+        get() = prefs.getInt("battery_opt_prompted_version", 0)
+        set(value) = prefs.edit().putInt("battery_opt_prompted_version", value).apply()
+
     var insecureConfigDownload: Boolean
         get() = prefs.getBoolean("insecure_config_download", false)
         set(value) = prefs.edit().putBoolean("insecure_config_download", value).apply()

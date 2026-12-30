@@ -89,11 +89,16 @@ class SharedHttpInput(
     }
 
     fun findMatchingVirtualInputs(uri: String): List<HttpVirtualInput> {
-        val highestPriority = virtualInputs.maxOfOrNull { it.matchPriority(uri) } ?: return emptyList()
-        if (highestPriority == HttpVirtualInput.NO_MATCH_PRIORITY) {
-            return emptyList()
-        }
-        return virtualInputs.filter { it.matchPriority(uri) == highestPriority }
+        // 先剔除当前网络条件（when/deny）未启用的虚拟输入，再按路径优先级选取最高优先级组，
+        // 既允许高优先级路径未启用时回退到 catch-all，又保持同路径认证/方法隔离不被低优先级接管
+        val candidates =
+            virtualInputs.mapNotNull { input ->
+                if (!input.isNetworkEnabled()) return@mapNotNull null
+                val priority = input.matchPriority(uri)
+                if (priority == HttpVirtualInput.NO_MATCH_PRIORITY) null else input to priority
+            }
+        val maxPriority = candidates.maxOfOrNull { it.second } ?: return emptyList()
+        return candidates.filter { it.second == maxPriority }.map { it.first }
     }
 
     override fun serve(session: IHTTPSession): Response {

@@ -48,10 +48,16 @@ internal fun ForwardService.stopAllComponents(
         val newGen = ForwardService.lifecycleGeneration.incrementAndGet()
         ForwardService.pendingStopCleanup.set(false)
         InputManager.clear()
-        QueueManager.stopAll()
+        // 先停止规则引擎并清空队列，再断开连接与清理输出表，避免在途消费者命中已清空 OutputManager 丢消息
+        ruleEngineRef?.shutdown()
+        ruleEngineRef = null
+        QueueManager.clear()
         LinkManager.clear()
         OutputManager.clear()
         if (!preserveM2mRuntime) {
+            runCatching {
+                stopService(Intent(applicationContext, info.loveyu.mfca.m2m.service.MfcaM2mService::class.java))
+            }
             M2mManager.clear()
             info.loveyu.mfca.syncthing.SyncthingPluginManager.stopOnHostServiceShutdown(applicationContext)
             info.loveyu.mfca.shell.CliPluginManager.stopOnHostServiceShutdown(applicationContext)
@@ -62,8 +68,6 @@ internal fun ForwardService.stopAllComponents(
         ForwardService.isStarting = false
         ForwardService.receivedCount = 0
         ForwardService.forwardedCount = 0
-        ruleEngineRef?.shutdown()
-        ruleEngineRef = null
         DeadLetterHandler.clear()
         LogManager.logInfo("SERVICE", "All components stopped")
         return newGen
@@ -95,7 +99,9 @@ internal fun ForwardService.performOnDestroyCleanup() {
     }
     tickController.stop()
     appScheduler.shutdownNow()
-    // 主线程同步释放当前实例持有的 WakeLock/WifiLock，防止自重启后新代次跳过 stopAllAsync 造成锁泄漏
+    // 主线程同步释放当前实例持有的 WakeLock/WifiLock 与实例私有的 RuleEngine，防止自重启后新代次跳过 stopAllAsync 造成线程与锁泄漏
+    ruleEngineRef?.shutdown()
+    ruleEngineRef = null
     releaseLocks()
     markStoppedState()
     val finalStopGen = ForwardService.lifecycleGeneration.get()

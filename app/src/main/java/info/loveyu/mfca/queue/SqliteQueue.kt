@@ -35,6 +35,7 @@ class SqliteQueue(
     private val stopped = AtomicBoolean(false)
     private val dbClosed = AtomicBoolean(false)
     private val dbLifecycleLock = Any()
+    private val processingDoneLock = Object()
     @Volatile private var consumer: QueueConsumer? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     @Volatile private var lastProcessTime = 0L
@@ -48,6 +49,7 @@ class SqliteQueue(
         private const val MAX_ITEM_DATA_BYTES = 1_500_000
         private const val CLEANUP_INTERVAL_MS = 5 * 60 * 1000L
         private const val MAX_CONSECUTIVE_OUTPUT_FAILURES_PER_BATCH = 2
+        private const val STOP_DRAIN_WAIT_MS = 1_500L
     }
 
     init {
@@ -259,13 +261,29 @@ class SqliteQueue(
     }
 
     override fun stop() {
-        val shouldCloseNow: Boolean
+        val waitForDrain: Boolean
         synchronized(dbLifecycleLock) {
             if (!stopped.compareAndSet(false, true)) return
             scope.cancel()
-            shouldCloseNow = !isProcessing.get()
+            waitForDrain = isProcessing.get()
         }
-        if (shouldCloseNow) {
+        if (waitForDrain) {
+            // 短时等待在途批处理释放租约并收口，避免配置热重载紧接打开同一 DB 文件发生双连接池锁冲突
+            val deadline = MonotonicClock.elapsedRealtimeMs() + STOP_DRAIN_WAIT_MS
+            synchronized(processingDoneLock) {
+                while (isProcessing.get()) {
+                    val remaining = deadline - MonotonicClock.elapsedRealtimeMs()
+                    if (remaining <= 0L) break
+                    try {
+                        processingDoneLock.wait(remaining)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+        }
+        if (!isProcessing.get()) {
             closeDbSafely()
         }
         LogManager.logDebug("QUEUE", "SQLite queue $name stopped")
@@ -304,6 +322,7 @@ class SqliteQueue(
         job?.invokeOnCompletion {
             isProcessing.set(false)
             if (stopped.get()) closeDbSafely()
+            synchronized(processingDoneLock) { processingDoneLock.notifyAll() }
         }
     }
 
@@ -369,8 +388,25 @@ class SqliteQueue(
                     releaseLease(item.id)
                     throw e
                 } catch (e: NonRetryableQueueException) {
+                    if (stopped.get()) {
+                        // 停机/热重载清空 OutputManager 导致的 Output not found 属于停服竞态，归还租约绝不删除合法消息
+                        releaseLease(item.id)
+                        return
+                    }
                     ackItem(item.id)
                     finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
+                } catch (e: DeferredQueueException) {
+                    // 输出因网络条件暂不满足：仅延后调度不消耗 retryCount、不进死信，并熔断本批同目标避免空转
+                    if (outName != null) {
+                        outputFailures[outName] = MAX_CONSECUTIVE_OUTPUT_FAILURES_PER_BATCH
+                    }
+                    val deferDelayMs =
+                        info.loveyu.mfca.output.applyRetryJitterMs(calculateBackoff(item.retryCount).coerceAtLeast(15_000L))
+                    LogManager.logDebug(
+                        "QUEUE",
+                        "Deferred item ${item.id} in queue $name for ${deferDelayMs}ms (network condition unmet): ${e.message}",
+                    )
+                    rescheduleItem(item.id, item.retryCount, System.currentTimeMillis() + deferDelayMs)
                 } catch (e: Exception) {
                     if (stopped.get()) {
                         releaseLease(item.id)

@@ -263,4 +263,58 @@ class SecurityAndHttpDownloaderTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun `SensitiveRedactor masks dns schemes, sdns stamps, query keys, and yaml authentication blocks`() {
+        assertEquals(
+            "tls://***@dns.corp.local:853",
+            SensitiveRedactor.redactUrl("tls://alice:secret@dns.corp.local:853"),
+        )
+        assertEquals(
+            "quic://***@dns.corp.local:853?auth_token=***",
+            SensitiveRedactor.redactUrl("quic://user:pass@dns.corp.local:853?auth_token=tok123"),
+        )
+        assertEquals(
+            "h3://dns.corp.local/dns-query?api_key=***",
+            SensitiveRedactor.redactUrl("h3://dns.corp.local/dns-query?api_key=key999"),
+        )
+        assertEquals(
+            "[https://***@example.com/hook]",
+            SensitiveRedactor.redactUrl("[https://u:p@example.com/hook]"),
+        )
+        assertEquals(
+            "sdns://***",
+            SensitiveRedactor.redactUrl("sdns://AgcAAAAAAAAABzguOC44Ljg"),
+        )
+
+        val yaml =
+            """
+            authentication:
+              - "admin:superSecretPass"
+              - "guest:guestPass"
+            proxy-groups:
+              - name: g1
+            dns:
+              nameserver-policy:
+                "*.corp.local":
+                  - https://dns.corp.local/dns-query?token=dnsSecretToken
+            inlineAuth:
+              authentication: ["u1:p1", "u2:p2"]
+            zeroIndentAuth:
+              authentication:
+              - "zeroUser:zeroPass"
+            wrappedFlowAuth:
+              authentication: ["w1:p1",
+                "w2:wrappedSecret"]
+            """.trimIndent()
+        val masked = SensitiveRedactor.redactYamlSecrets(yaml)
+        assertFalse(masked.contains("superSecretPass"))
+        assertFalse(masked.contains("guestPass"))
+        assertFalse(masked.contains("dnsSecretToken"))
+        assertFalse(masked.contains("u1:p1"))
+        assertFalse(masked.contains("u2:p2"))
+        assertFalse(masked.contains("zeroPass"))
+        assertFalse(masked.contains("wrappedSecret"))
+        assertTrue(masked.contains("name: g1"))
+    }
 }

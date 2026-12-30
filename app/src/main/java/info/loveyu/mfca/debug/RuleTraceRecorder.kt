@@ -248,7 +248,7 @@ internal object RuleTraceRecorder {
             }
         }
         val sliceLen = minOf(data.size, MAX_INPUT_PREVIEW_BYTES)
-        val text = String(data, 0, sliceLen, Charsets.UTF_8)
+        val text = info.loveyu.mfca.util.SensitiveRedactor.redactText(String(data, 0, sliceLen, Charsets.UTF_8))
         return if (data.size <= MAX_INPUT_PREVIEW_BYTES && text.length <= MAX_INPUT_PREVIEW_CHARS) {
             text
         } else {

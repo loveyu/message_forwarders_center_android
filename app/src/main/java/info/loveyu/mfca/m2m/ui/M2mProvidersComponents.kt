@@ -234,7 +234,7 @@ fun ProviderDetailDialog(
                     HorizontalDivider()
                     DetailRow(
                         label = stringResource(R.string.providers_detail_url),
-                        value = provider.subscriptionUrl,
+                        value = info.loveyu.mfca.util.SensitiveRedactor.redactUrl(provider.subscriptionUrl),
                         mono = true,
                     )
                 }

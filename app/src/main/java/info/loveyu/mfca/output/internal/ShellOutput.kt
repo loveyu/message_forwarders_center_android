@@ -42,12 +42,12 @@ internal class ShellOutput(
             ThreadPoolExecutor(
                 4,
                 4,
-                0L,
-                TimeUnit.MILLISECONDS,
+                60L,
+                TimeUnit.SECONDS,
                 ArrayBlockingQueue(MAX_QUEUED_TASKS),
             ) { r ->
                 Thread(r, "fg-shell-output").apply { isDaemon = true }
-            }
+            }.apply { allowCoreThreadTimeOut(true) }
 
         /** 解析 options 中的 Shell 执行规格（方便单测直接验证）。 */
         internal fun parseOptions(options: Map<String, Any>?): ShellOutputSpec {
@@ -151,6 +151,12 @@ internal class ShellOutput(
             if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
         }
 
+        val eval = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+        if (!eval.enabled) {
+            LogManager.logDebug(TAG, "[$name] 跳过执行: output 网络条件不满足: ${eval.reason ?: "disabled"}")
+            deliverOnce(false)
+            return
+        }
         val reason = unavailableReason()
         if (reason != null) {
             LogManager.logWarn(TAG, "[$name] 跳过执行: $reason")

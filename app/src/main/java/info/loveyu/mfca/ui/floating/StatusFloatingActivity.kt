@@ -132,13 +132,20 @@ class StatusFloatingActivity : ComponentActivity() {
         setContentView(root)
     }
 
-    private fun buildSummary(): String {
+    private fun buildSummary(
+        overrideAction: String? = null,
+        overrideState: Boolean? = null,
+    ): String {
         if (!ForwardService.isRunning) return "服务未运行"
+        val receiving = if (overrideAction == ForwardService.ACTION_TOGGLE_RECEIVE) overrideState!! else ForwardService.isReceivingEnabled
+        val forwarding = if (overrideAction == ForwardService.ACTION_TOGGLE_FORWARD) overrideState!! else ForwardService.isForwardingEnabled
+        val wakeLock = if (overrideAction == ForwardService.ACTION_TOGGLE_WAKELOCK) overrideState!! else ForwardService.isWakeLockEnabled
+        val wifiLock = if (overrideAction == ForwardService.ACTION_TOGGLE_WIFILOCK) overrideState!! else ForwardService.isWifiLockEnabled
         val parts = mutableListOf<String>()
-        if (!ForwardService.isReceivingEnabled) parts.add("接收暂停")
-        if (!ForwardService.isForwardingEnabled) parts.add("转发暂停")
-        if (ForwardService.isWakeLockEnabled) parts.add("唤醒锁开启")
-        if (ForwardService.isWifiLockEnabled) parts.add("WiFi锁开启")
+        if (!receiving) parts.add("接收暂停")
+        if (!forwarding) parts.add("转发暂停")
+        if (wakeLock) parts.add("唤醒锁开启")
+        if (wifiLock) parts.add("WiFi锁开启")
         return if (parts.isEmpty()) "一切正常" else parts.joinToString(" · ")
     }
 
@@ -222,7 +229,7 @@ class StatusFloatingActivity : ComponentActivity() {
 
             setOnClickListener {
                 val oldState = stateProvider()
-                toggleAction(action)
+                if (!toggleAction(action)) return@setOnClickListener
                 val newState = !oldState
                 text = if (newState) "已开启" else "已关闭"
                 setTextColor(if (newState) Color.WHITE else Color.parseColor("#757575"))
@@ -234,7 +241,7 @@ class StatusFloatingActivity : ComponentActivity() {
                     shape = GradientDrawable.OVAL
                     setColor(if (newState) accentOn else accentOff)
                 }
-                updateSummary()
+                updateSummary(overrideAction = action, overrideState = newState)
             }
         }
 
@@ -242,15 +249,26 @@ class StatusFloatingActivity : ComponentActivity() {
         return container
     }
 
-    private fun toggleAction(action: String) {
-        startService(Intent(this, ForwardService::class.java).apply { this.action = action })
+    private fun toggleAction(action: String): Boolean {
+        val intent = Intent(this, ForwardService::class.java).apply { this.action = action }
+        return runCatching {
+            if (ForwardService.isServiceAlive()) {
+                startService(intent)
+            } else {
+                startForegroundService(intent)
+            }
+            true
+        }.getOrElse { e ->
+            info.loveyu.mfca.util.LogManager.logWarn("UI", "StatusFloatingActivity toggleAction($action) failed: ${e.message}")
+            false
+        }
     }
 
-    private fun updateSummary() {
+    private fun updateSummary(overrideAction: String? = null, overrideState: Boolean? = null) {
         val card = cardView as? LinearLayout ?: return
         val header = card.getChildAt(0) as? LinearLayout ?: return
         if (header.childCount >= 2) {
-            (header.getChildAt(1) as? TextView)?.text = buildSummary()
+            (header.getChildAt(1) as? TextView)?.text = buildSummary(overrideAction, overrideState)
         }
     }
 

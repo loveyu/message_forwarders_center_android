@@ -31,7 +31,6 @@ export default function ConfigPage() {
   const yamlDirtyRef = useRef(false)
   const yamlTextRef = useRef(yamlText)
   yamlTextRef.current = yamlText
-  const urlInitializedRef = useRef(false)
 
   const markDirty = (dirty: boolean) => {
     yamlDirtyRef.current = dirty
@@ -66,10 +65,6 @@ export default function ConfigPage() {
     if (!configQ.data) return
     if (!yamlDirtyRef.current) {
       setYamlText(configQ.data.yaml)
-    }
-    if (!urlInitializedRef.current && configQ.data.configUrl) {
-      urlInitializedRef.current = true
-      setDownloadUrl(configQ.data.configUrl)
     }
   }, [configQ.data, configQ.dataUpdatedAt])
 
@@ -119,6 +114,7 @@ export default function ConfigPage() {
     onSuccess: (res) => {
       markDirty(false)
       setValidation(null)
+      setDownloadUrl("")
       message.success(`远程配置拉取并应用成功 (${res.elapsedMs ?? 0}ms)`)
       void configQ.refetch().then((r) => {
         if (r.data && !yamlDirtyRef.current) {
@@ -224,6 +220,7 @@ export default function ConfigPage() {
         <Col xs={24} xl={8}>
           <ConfigSidebarCards
             downloadUrl={downloadUrl}
+            savedConfigUrlHint={configQ.data?.configUrl ?? ""}
             downloadInsecure={downloadInsecure}
             isConfigBusy={isConfigBusy}
             downloading={downloadMutation.isPending}

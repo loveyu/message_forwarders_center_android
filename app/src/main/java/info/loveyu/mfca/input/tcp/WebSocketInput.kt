@@ -65,10 +65,8 @@ class WebSocketInput(
                     }
                 }
             }
+            replay?.start()
         }
-
-        if (!running || lifecycleGen != myGen) return
-        replay?.start()
 
         if (!running || lifecycleGen != myGen) return
         if (!link.isConnected()) {

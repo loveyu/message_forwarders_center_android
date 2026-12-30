@@ -11,21 +11,30 @@ object SensitiveRedactor {
     private const val REDACTED = "***"
 
     private val URL_USERINFO_REGEX =
-        Regex("""((?:https?|wss?|mqtts?|tcp|ssl|udp2raw|socks[45][ah]?)://)([^/?#\s'",}\]>]+)@""", RegexOption.IGNORE_CASE)
+        Regex(
+            """((?:https?|wss?|mqtts?|tcp|ssl|udp2raw|tls|quic|h3|udp|doh|dot|doq|socks(?:[45][ah]?)?|ss|trojan|vless|vmess|hysteria2|hy2|tuic)://)([^/?#\s'",}\]>\[()]+)@""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    private val SDNS_STAMP_REGEX =
+        Regex("""sdns://[^\s'",}\])]+""", RegexOption.IGNORE_CASE)
 
     private val QUERY_SECRET_REGEX =
         Regex(
-            """([?&#])(token|key|api[_-]?key|secret|password|pwd|pass|auth|access[_-]?token|client[_-]?secret|bearer[_-]?token|query[_-]?token[_-]?value|cookie[_-]?token[_-]?value)=([^&\s#'",}\])]+)""",
+            """([?&#])(token|key|api[_-]?key|api[_-]?secret|secret|secret[_-]?key|private[_-]?key|password|pwd|pass|auth|auth[_-]?token|access[_-]?token|client[_-]?secret|bearer[_-]?token|query[_-]?token[_-]?value|cookie[_-]?token[_-]?value)=([^&\s#'",}\])]+)""",
             RegexOption.IGNORE_CASE,
         )
 
     private val CLI_SECRET_FLAG_REGEX =
         Regex("""(^|\s)(?:(-k|--key|-p|--password)(\s+|=)(\S+)|(-k)(\S+))""")
 
+    private val BEARER_TOKEN_REGEX =
+        Regex("""\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})""", RegexOption.IGNORE_CASE)
+
     private const val YAML_SECRET_KEY_PATTERN =
-        "secret|password|token|uuid|psk|auth|private[_-]?key|api[_-]?key|access[_-]?key|" +
+        "secret|password|token|uuid|psk|auth|authentication|private[_-]?key|api[_-]?key|api[_-]?secret|access[_-]?key|" +
             "pre[_-]?shared[_-]?key|obfs[_-]?password|auth[_-]?str|" +
-            "client[_-]?secret|access[_-]?token|bearer[_-]?token|" +
+            "client[_-]?secret|access[_-]?token|bearer[_-]?token|auth[_-]?token|" +
             "passphrase|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|" +
             "x[_-]?api[_-]?key|x[_-]?gotify[_-]?key|x[_-]?auth[_-]?token|x[_-]?debug[_-]?token|x[_-]?access[_-]?token"
 
@@ -40,10 +49,10 @@ object SensitiveRedactor {
 
     private val YAML_BLOCK_SCALAR_VALUE_REGEX = Regex("""^[|>][+-]?\d*[+-]?$""")
 
-    // 匹配 Clash/mihomo 订阅高频使用的 YAML Flow-Style 单行节点密钥（支持转义引号与引号键名）
+    // 匹配 Clash/mihomo 订阅高频使用的 YAML Flow-Style 单行节点密钥（支持列表值、转义引号与引号键名）
     private val YAML_FLOW_SECRET_REGEX =
         Regex(
-            """([{,]\s*["']?(?:$YAML_SECRET_KEY_PATTERN)["']?\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,}\r\n]+)""",
+            """([{,]\s*["']?(?:$YAML_SECRET_KEY_PATTERN)["']?\s*:\s*)(?:\[[^\]\r\n]*\]|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,}\r\n]+)""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -77,12 +86,13 @@ object SensitiveRedactor {
             lower.contains("authorization")
     }
 
-    /** 脱敏 URL 中的 userinfo（含 http/ws/mqtt/socks 代理）与敏感查询参数。 */
+    /** 脱敏 URL 中的 userinfo（含 http/ws/mqtt/dns/socks 等协议）、sdns stamp 与敏感查询参数。 */
     fun redactUrl(url: String): String {
         if (url.isBlank()) return url
         var masked = URL_USERINFO_REGEX.replace(url) { match ->
             "${match.groupValues[1]}$REDACTED@"
         }
+        masked = SDNS_STAMP_REGEX.replace(masked, "sdns://$REDACTED")
         masked = QUERY_SECRET_REGEX.replace(masked) { match ->
             "${match.groupValues[1]}${match.groupValues[2]}=$REDACTED"
         }
@@ -159,6 +169,9 @@ object SensitiveRedactor {
                 "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[3]}$REDACTED"
             }
         }
+        result = BEARER_TOKEN_REGEX.replace(result) { match ->
+            "${match.groupValues[1]}$REDACTED"
+        }
         return result
     }
 
@@ -179,7 +192,11 @@ object SensitiveRedactor {
                     continue
                 }
                 val indent = line.indexOfFirst { it != ' ' && it != '\t' }.let { if (it < 0) line.length else it }
-                if (indent > skipBlockIndent) {
+                val trimmed = line.substring(indent)
+                // 同时覆盖零缩进块序列（如 SnakeYAML / Go yaml.v3 输出 `authentication:\n- "user:pass"`）
+                val isSameIndentSequenceItem =
+                    indent == skipBlockIndent && (trimmed == "-" || trimmed.startsWith("- "))
+                if (indent > skipBlockIndent || isSameIndentSequenceItem) {
                     continue
                 }
                 skipBlockIndent = null
@@ -191,15 +208,16 @@ object SensitiveRedactor {
                 val keyColon = match.groupValues[3]
                 val rawVal = match.groupValues[4]
                 val valNoComment = rawVal.substringBefore(" #").trim()
-                if (YAML_BLOCK_SCALAR_VALUE_REGEX.matches(valNoComment)) {
+                val hasUnclosedFlow =
+                    valNoComment.count { it == '[' } > valNoComment.count { it == ']' } ||
+                        valNoComment.count { it == '{' } > valNoComment.count { it == '}' }
+                if (YAML_BLOCK_SCALAR_VALUE_REGEX.matches(valNoComment) || valNoComment.isEmpty() || hasUnclosedFlow) {
                     skipBlockIndent = leading.length + listPrefix.length
                     out.add("""$leading$listPrefix$keyColon"$REDACTED"$cr""")
                     continue
                 }
-                if (rawVal.isNotBlank()) {
-                    out.add("""$leading$listPrefix$keyColon"$REDACTED"$cr""")
-                    continue
-                }
+                out.add("""$leading$listPrefix$keyColon"$REDACTED"$cr""")
+                continue
             }
             out.add(rawLine)
         }

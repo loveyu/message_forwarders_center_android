@@ -33,7 +33,7 @@ class SplitProtocol(
         onInvalid: (String) -> Unit
     ) {
         val delimLen = delimiter.size
-        val buffer = ByteArrayOutputStream()
+        var buffer = ByteArrayOutputStream()
         val readBuf = ByteArray(4096)
         var matchPos = 0
 
@@ -56,7 +56,12 @@ class SplitProtocol(
                         if (data.isNotEmpty()) {
                             onMessage(data)
                         }
-                        buffer.reset()
+                        if (buffer.size() > 64 * 1024) {
+                            // 释放曾扩容到 MB 级的底层数组，避免长连接永久钉住大缓冲
+                            buffer = ByteArrayOutputStream()
+                        } else {
+                            buffer.reset()
+                        }
                         matchPos = 0
                     }
                 } else {

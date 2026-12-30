@@ -84,6 +84,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     @Volatile internal var lastConnectAttempt = 0L
 
     private var maxLength: Int = 1048576
+    internal val maxPacketLength: Int get() = maxLength
     // 长连接默认不设读超时（0 = 无限等待），避免空闲 30s 无下行数据被 soTimeout 强拆
     private var readTimeoutMs: Long = 0L
     private var writeTimeoutMs: Long = 10_000L  // coroutine timeout
@@ -124,8 +125,8 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         readTimeoutMs = (params["readTimeout"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1000L
         writeTimeoutMs = (params["writeTimeout"]?.toLongOrNull() ?: 10L).coerceAtLeast(0L) * 1000L
 
-        // Protocol
-        maxLength = params["maxLength"]?.toIntOrNull() ?: 1048576
+        // Protocol（限制单帧上限在 4KB..16MB，防止误配导致超大数据分配 OOM）
+        maxLength = (params["maxLength"]?.toIntOrNull() ?: 1048576).coerceIn(4 * 1024, 16 * 1024 * 1024)
         val protocolStr = params["protocol"]
         val splitStr = params["split"]
         frameProtocol = TcpProtocolFactory.create(protocolStr, splitStr)
@@ -325,7 +326,17 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     // ---- Send ----
 
     override fun send(data: ByteArray): Boolean {
+        if (data.size > maxLength) {
+            LogManager.logWarn("TCP", "Rejecting oversized frame for $id: ${data.size}B > maxLength=${maxLength}B")
+            return false
+        }
         var stateChanged = false
+        val effectiveWriteTimeoutMs =
+            if (writeTimeoutMs > 0L) {
+                (writeTimeoutMs + (data.size.toLong() / 262_144L) * 4_000L).coerceAtMost(50_000L)
+            } else {
+                0L
+            }
         val sent =
             synchronized(sendLock) {
                 val currentSocket = socket
@@ -335,15 +346,15 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 }
                 val writeCompleted = AtomicBoolean(false)
                 val timeoutFuture =
-                    if (writeTimeoutMs > 0L) {
+                    if (effectiveWriteTimeoutMs > 0L) {
                         writeTimeoutScheduler.schedule(
                             {
                                 if (writeCompleted.compareAndSet(false, true)) {
-                                    LogManager.logWarn("TCP", "Write timeout for $id (${writeTimeoutMs}ms), closing socket")
+                                    LogManager.logWarn("TCP", "Write timeout for $id (${effectiveWriteTimeoutMs}ms), closing socket")
                                     closeTcpSocketQuietly(currentSocket)
                                 }
                             },
-                            writeTimeoutMs,
+                            effectiveWriteTimeoutMs,
                             TimeUnit.MILLISECONDS,
                         )
                     } else {

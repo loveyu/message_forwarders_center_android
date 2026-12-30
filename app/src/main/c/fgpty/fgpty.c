@@ -12,7 +12,14 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
+
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
 
 static char **copy_string_array(JNIEnv *env, jobjectArray array, jsize *out_len) {
     if (array == NULL) {
@@ -187,6 +194,12 @@ Java_info_loveyu_mfca_shell_PtyNative_nativeCreateSubprocess(
         _exit(127);
     }
 
+    // 启用非阻塞模式，使 masterFd 写满时由 poll(POLLOUT, timeout) 有限等待而非无限阻塞持有 fdLock
+    int ptm_flags = fcntl(ptm, F_GETFL, 0);
+    if (ptm_flags >= 0) {
+        fcntl(ptm, F_SETFL, ptm_flags | O_NONBLOCK);
+    }
+
     // 父进程清理拷贝的内存
     free(cmd);
     free(cwd);
@@ -355,36 +368,42 @@ Java_info_loveyu_mfca_shell_PtyNative_nativeReadWithWake(
     (void)clazz;
     if (masterFd < 0 || buffer == NULL || maxLen <= 0) return -EINVAL;
 
-    if (wakeFd >= 0) {
-        struct pollfd pfds[2];
-        pfds[0].fd = masterFd;
-        pfds[0].events = POLLIN;
-        pfds[1].fd = wakeFd;
-        pfds[1].events = POLLIN;
+    for (;;) {
+        if (wakeFd >= 0) {
+            struct pollfd pfds[2];
+            pfds[0].fd = masterFd;
+            pfds[0].events = POLLIN;
+            pfds[1].fd = wakeFd;
+            pfds[1].events = POLLIN;
 
-        for (;;) {
-            pfds[0].revents = 0;
-            pfds[1].revents = 0;
-            int pr = poll(pfds, 2, -1);
-            if (pr < 0) {
-                if (errno == EINTR) continue;
-                return -errno;
-            }
-            if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
-                uint8_t drain[32];
-                while (read(wakeFd, drain, sizeof(drain)) > 0) {}
-                return 0;
-            }
-            if (pfds[0].revents & POLLNVAL) {
-                return -EBADF;
-            }
-            if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-                break;
+            for (;;) {
+                pfds[0].revents = 0;
+                pfds[1].revents = 0;
+                int pr = poll(pfds, 2, -1);
+                if (pr < 0) {
+                    if (errno == EINTR) continue;
+                    return -errno;
+                }
+                if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
+                    uint8_t drain[32];
+                    while (read(wakeFd, drain, sizeof(drain)) > 0) {}
+                    return 0;
+                }
+                if (pfds[0].revents & POLLNVAL) {
+                    return -EBADF;
+                }
+                if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+                    break;
+                }
             }
         }
-    }
 
-    return read_fd_into_jbytearray(env, masterFd, buffer, maxLen);
+        jint n = read_fd_into_jbytearray(env, masterFd, buffer, maxLen);
+        if (wakeFd >= 0 && (n == -EAGAIN || n == -EWOULDBLOCK)) {
+            continue;
+        }
+        return n;
+    }
 }
 
 JNIEXPORT jint JNICALL
@@ -409,18 +428,50 @@ Java_info_loveyu_mfca_shell_PtyNative_nativeWrite(
     size_t remaining = (size_t)length;
     size_t written = 0;
     int err = 0;
+    const int64_t deadline_ms = monotonic_ms() + 3000LL;
 
     while (remaining > 0) {
         ssize_t n = write(fd, ptr + written, remaining);
         if (n > 0) {
             written += (size_t)n;
             remaining -= (size_t)n;
-        } else if (n < 0 && errno == EINTR) {
             continue;
-        } else {
-            err = n < 0 ? errno : EIO;
-            break;
         }
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t wait_ms = deadline_ms - monotonic_ms();
+            if (wait_ms <= 0) {
+                err = EAGAIN;
+                break;
+            }
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, (int)wait_ms);
+            if (pr == 0) {
+                err = EAGAIN;
+                break;
+            }
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                err = errno;
+                break;
+            }
+            if (pfd.revents & POLLNVAL) {
+                err = EBADF;
+                break;
+            }
+            if (pfd.revents & (POLLERR | POLLHUP)) {
+                err = EIO;
+                break;
+            }
+            continue;
+        }
+        err = n < 0 ? errno : EIO;
+        break;
     }
 
     (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);

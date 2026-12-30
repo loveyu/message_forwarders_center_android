@@ -33,14 +33,16 @@ import java.util.concurrent.atomic.AtomicInteger
 class IconUploadEnricher(private val context: Context?) : Enricher {
 
     override val type: String = "iconUpload"
+    override val hasWriteSideEffect: Boolean = true
 
-    private val client =
-        OkHttpClient.Builder()
+    private val client: OkHttpClient by lazy {
+        info.loveyu.mfca.output.http.HttpOutput.newSharedClientBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
+    }
 
     private val memoryCache = ConcurrentHashMap<String, String>()
     private val failureCooldownUntilMs = ConcurrentHashMap<String, Long>()
@@ -54,16 +56,20 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
 
     override suspend fun enrich(json: JSONObject, parameter: String): JSONObject? {
         if (json.optString("iconUrl", "").isNotBlank()) {
-            json.remove("iconBase64")
-            return json
+            return if (json.has("iconBase64")) {
+                json.remove("iconBase64")
+                json
+            } else {
+                null
+            }
         }
         val iconMd5 = json.optString("iconMd5", "").trim()
         val iconBase64 = json.optString("iconBase64", "").trim()
-        if (iconMd5.isEmpty() || iconBase64.isEmpty()) return json
+        if (iconMd5.isEmpty() || iconBase64.isEmpty()) return null
 
         val uploadCfg = InputManager.getNotificationInputConfigByName(parameter)?.iconUpload
         if (uploadCfg == null || !uploadCfg.enabled || uploadCfg.baseUrl.isBlank()) {
-            return json
+            return null
         }
 
         val appName = json.optString("appName", json.optString("appname", "app"))
@@ -122,7 +128,10 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
                 throw e
             } catch (e: Exception) {
                 recordFailureCooldown(cacheKey)
-                LogManager.logWarn("ENRICH", "iconUpload failed for md5=$iconMd5: ${e.message}")
+                LogManager.logWarn(
+                    "ENRICH",
+                    "iconUpload failed for md5=$iconMd5: ${info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message.orEmpty())}",
+                )
                 null
             }
         }
@@ -157,12 +166,8 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         dbHelper?.clear()
     }
 
-    /** 释放 OkHttpClient 资源（共享缓存 DB 生命周期由 closeCacheDb() 统一管理，避免热重载误关新实例在用的单例连接）。 */
+    /** 共享 HttpOutput 连接池与缓存 DB 生命周期由全局管理，此处不再销毁共享线程池。 */
     fun shutdown() {
-        runCatching {
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
-        }
     }
 
     internal companion object {

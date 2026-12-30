@@ -241,15 +241,17 @@ internal class MfcaM2mPhysicalNetworkTracker(
             val caps = cm.getNetworkCapabilities(net) ?: continue
             if (
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             ) {
                 continue
             }
             val transportRank = resolveTransportRank(caps)
+            val foreground = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_FOREGROUND)
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val losing = (losingUntilMs[net] ?: 0L) > nowMs
             val isDefaultBonus = if (net == active) 1 else 0
-            val score = scorePhysicalNetwork(transportRank, validated, losing) + isDefaultBonus
+            val score = scorePhysicalNetwork(transportRank, validated, losing, foreground) + isDefaultBonus
             if (score > bestScore) {
                 bestScore = score
                 bestNetwork = net
@@ -278,10 +280,12 @@ internal class MfcaM2mPhysicalNetworkTracker(
             transportRank: Int,
             validated: Boolean,
             losing: Boolean,
+            foreground: Boolean = true,
         ): Int {
+            val foregroundBonus = if (foreground) 200 else 0
             val validatedBonus = if (validated) 100 else 0
             val losingPenalty = if (losing) 50 else 0
-            return validatedBonus - losingPenalty + transportRank * 2
+            return foregroundBonus + validatedBonus - losingPenalty + transportRank * 2
         }
 
         internal fun resolveTransportRank(caps: NetworkCapabilities): Int =

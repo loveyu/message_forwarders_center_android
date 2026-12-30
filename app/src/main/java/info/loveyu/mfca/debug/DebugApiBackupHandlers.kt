@@ -58,6 +58,8 @@ internal class DebugApiBackupHandlers(
             if (segments.any { it == "." || it == ".." }) return null
             val normalizedLower = segments.joinToString("/").lowercase()
             if (
+                normalizedLower == "files/certs" ||
+                normalizedLower.startsWith("files/certs/") ||
                 normalizedLower == "files/plugins/syncthing/.api_key" ||
                 normalizedLower.startsWith("files/plugins/syncthing/home/") ||
                 normalizedLower.startsWith("files/plugins/syncthing/home.bak/")
@@ -341,6 +343,10 @@ internal class DebugApiBackupHandlers(
                     if (!stagedFile.renameTo(sameDirTmp)) {
                         stagedFile.copyTo(sameDirTmp, overwrite = true)
                     }
+                    if (isSo) {
+                        // Android 14+ SAFER_DYNAMIC_CODE_LOADING：在原子 rename 前即设为只读，消除可写窗口
+                        runCatching { sameDirTmp.setWritable(false, false) }
+                    }
                     if (!sameDirTmp.renameTo(target)) {
                         if (isSo) {
                             throw IOException("无法原子替换共享库: ${target.name}")
@@ -356,7 +362,10 @@ internal class DebugApiBackupHandlers(
                     }
                     restoredCount++
                 } catch (t: Throwable) {
-                    runCatching { sameDirTmp.delete() }
+                    runCatching {
+                        sameDirTmp.setWritable(true, false)
+                        sameDirTmp.delete()
+                    }
                     throw t
                 }
             }

@@ -4,10 +4,12 @@ import android.content.Context
 import info.loveyu.mfca.config.models.SyncthingConfig
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,10 +31,13 @@ internal class SyncthingPolicyCoordinator(
         private const val PREF_NAME = "syncthing_plugin_prefs"
         private const val KEY_CONTROL_MODE = "control_mode"
         private const val KEY_PROXY_ENABLED = "proxy_enabled"
+        private const val AUTO_DOWNLOAD_BACKOFF_MS = 5 * 60 * 1000L
     }
 
     val stopDebouncer = SyncthingConditionStopDebouncer(conditionStopDelayMs)
     val proxyChangeDebouncer = SyncthingValueChangeDebouncer<String>(proxyChangeDebounceMs)
+    private val autoDownloadInFlight = AtomicBoolean(false)
+    @Volatile private var autoDownloadBackoffUntilMs: Long = 0L
 
     private val _stateVersion = MutableStateFlow(0L)
     val stateVersion: StateFlow<Long> = _stateVersion.asStateFlow()
@@ -81,6 +86,31 @@ internal class SyncthingPolicyCoordinator(
         if (coreUrl.isEmpty() || !shouldRunNow(context, config)) return null
         val soFile = info.loveyu.mfca.plugin.PluginManager.getInstalledPath(context, SyncthingPaths.PLUGIN_NAME)
         return if (!soFile.exists() || soFile.length() == 0L) coreUrl to downloadProxy.ifBlank { null } else null
+    }
+
+    /** 允许在网络切换至满足 when 条件后按需触发单飞自动补下载（失败 5 分钟退避）。 */
+    fun claimPendingAutoDownload(
+        context: Context,
+        config: SyncthingConfig,
+        coreUrl: String,
+        downloadProxy: String,
+        ignoreBackoff: Boolean = false,
+    ): Pair<String, String?>? {
+        val pending = resolvePendingAutoDownload(context, config, coreUrl, downloadProxy) ?: return null
+        if (!ignoreBackoff && MonotonicClock.elapsedRealtimeMs() < autoDownloadBackoffUntilMs) {
+            return null
+        }
+        return if (autoDownloadInFlight.compareAndSet(false, true)) pending else null
+    }
+
+    fun finishAutoDownload(success: Boolean) {
+        autoDownloadBackoffUntilMs =
+            if (success) 0L else MonotonicClock.elapsedRealtimeMs() + AUTO_DOWNLOAD_BACKOFF_MS
+        autoDownloadInFlight.set(false)
+    }
+
+    fun resetAutoDownloadBackoff() {
+        autoDownloadBackoffUntilMs = 0L
     }
 
     fun resolveLaunchOptions(context: Context, config: SyncthingConfig, guiPort: Int): SyncthingLaunchOptions {

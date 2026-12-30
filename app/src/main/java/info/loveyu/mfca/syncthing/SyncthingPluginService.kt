@@ -222,7 +222,7 @@ internal class SyncthingPluginService : Service() {
                 )
             } catch (t: Throwable) {
                 releaseMulticastLock()
-                val err = t.message ?: t::class.java.simpleName
+                val err = info.loveyu.mfca.util.SensitiveRedactor.redactText(t.message ?: t::class.java.simpleName)
                 lastError = err
                 writeState(running = false, guiPort = guiPort, proxy = activeProxyDisplay, launchHash = activeLaunchHash, error = err)
                 Log.e(TAG, ":syncthing 启动失败: $err")

@@ -1,13 +1,15 @@
 package info.loveyu.mfca.pipeline.enrich
 
 import android.content.Context
-
 import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.link.LinkManager
-import info.loveyu.mfca.util.http.GotifyApiConfig
-import info.loveyu.mfca.util.http.GotifyApiSupport
+import info.loveyu.mfca.util.CertResolver
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.MonotonicClock
+import info.loveyu.mfca.util.http.GotifyApiConfig
+import info.loveyu.mfca.util.http.GotifyApiSupport
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,8 +17,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 /**
  * Gotify 应用图标丰富器
@@ -32,14 +32,18 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
 
     override val type = "gotifyIcon"
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        info.loveyu.mfca.output.http.HttpOutput.newSharedClientBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
     // 内存缓存: linkId -> (appid -> iconUrl)
     private val appIconCache = ConcurrentHashMap<String, Pair<Long, Map<Int, String>>>()
+    // 按 linkId 缓存继承 TLS/insecure 后的 OkHttpClient（共享全局连接池）
+    private val linkClients = ConcurrentHashMap<String, OkHttpClient>()
     // 失败冷却负缓存：避免 Gotify 接口不可用时突发消息串行超时雪崩
     private val failureCooldownUntilMs = ConcurrentHashMap<String, Long>()
     private val fetchLocks = Array(16) { Mutex() }
@@ -68,7 +72,10 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
 
         // Inject icon field
         json.put("icon", iconUrl)
-        LogManager.logDebug("ENRICH", "Injected icon URL for appid=$appid: $iconUrl")
+        LogManager.logDebug(
+            "ENRICH",
+            "Injected icon URL for appid=$appid: ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(iconUrl)}",
+        )
         return json
     }
 
@@ -99,7 +106,7 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
      * - link ID（linkId）：从 link DSN 中解析 baseUrl/token（适用于 WebSocket link）
      */
     private suspend fun fetchAppIcons(parameter: String): Map<Int, String>? {
-        val apiConfig = resolveApiConfig(parameter) ?: return null
+        val (linkId, apiConfig) = resolveApiConfig(parameter) ?: return null
         if ((failureCooldownUntilMs[parameter] ?: 0L) > MonotonicClock.elapsedRealtimeMs()) {
             return null
         }
@@ -124,7 +131,7 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
                                 .addHeader("X-Gotify-Key", apiConfig.token)
                                 .get()
                                 .build()
-                        client.newCall(request).execute().use { response ->
+                        resolveHttpClient(linkId).newCall(request).execute().use { response ->
                             if (!response.isSuccessful) {
                                 LogManager.logWarn(
                                     "ENRICH",
@@ -153,9 +160,34 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
             throw e
         } catch (e: Exception) {
             failureCooldownUntilMs[parameter] = MonotonicClock.elapsedRealtimeMs() + FAILURE_COOLDOWN_MS
-            LogManager.logWarn("ENRICH", "Failed to fetch Gotify apps: ${e.message}")
+            LogManager.logWarn(
+                "ENRICH",
+                "Failed to fetch Gotify apps: ${info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message.orEmpty())}",
+            )
             null
         }
+    }
+
+    /** 继承对应 Link 的 TLS / insecure 配置（与 GotifyReplayClient 保持一致，避免自签证书拉取图标失败）。 */
+    private fun resolveHttpClient(linkId: String?): OkHttpClient {
+        if (linkId.isNullOrBlank()) return client
+        val appCtx = context?.applicationContext ?: return client
+        val linkConfig = LinkManager.getLinkConfig(linkId) ?: return client
+        val isInsecure =
+            linkConfig.dsn?.contains("insecure=true", ignoreCase = true) == true ||
+                linkConfig.tls?.insecure == true
+        if (!isInsecure && linkConfig.tls == null) return client
+        linkClients[linkId]?.let { return it }
+        val ssl = CertResolver.createSslConfig(linkConfig.tls, appCtx, "ENRICH", isInsecure)
+            ?: return client
+        val built =
+            client
+                .newBuilder()
+                .sslSocketFactory(ssl.socketFactory, ssl.trustManager)
+                .apply { if (isInsecure) hostnameVerifier { _, _ -> true } }
+                .build()
+        linkClients[linkId] = built
+        return built
     }
 
     /**
@@ -163,14 +195,15 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
      * 1. 若 parameter 是 input 名称且该 input 有 replayConfig，从 replayConfig 读取
      * 2. 否则将 parameter 视为 linkId，从 link DSN 解析（WebSocket link）
      */
-    private fun resolveApiConfig(parameter: String): GotifyApiConfig? {
+    private fun resolveApiConfig(parameter: String): Pair<String, GotifyApiConfig>? {
         val inputConfig = InputManager.getLinkInputConfigByName(parameter)
         if (inputConfig?.replay != null) {
             val apiConfig = GotifyApiSupport.resolveApiConfig(inputConfig.linkId, inputConfig.replay)
             if (apiConfig == null) {
                 LogManager.logWarn("ENRICH", "No Gotify API config in replay config for input=$parameter")
+                return null
             }
-            return apiConfig
+            return inputConfig.linkId to apiConfig
         }
 
         if (LinkManager.getLinkConfig(parameter) == null) {
@@ -180,8 +213,9 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
         val apiConfig = GotifyApiSupport.resolveApiConfig(parameter)
         if (apiConfig == null) {
             LogManager.logWarn("ENRICH", "No Gotify API config found for link=$parameter")
+            return null
         }
-        return apiConfig
+        return parameter to apiConfig
     }
 
     /**
@@ -213,15 +247,12 @@ class GotifyIconEnricher(private val context: Context?) : Enricher {
      */
     fun clearCache() {
         appIconCache.clear()
+        linkClients.clear()
         failureCooldownUntilMs.clear()
         LogManager.logDebug("ENRICH", "GotifyIconEnricher cache cleared")
     }
 
-    /** 释放 OkHttpClient 资源（供 RuleEngine.shutdown 调用）。 */
+    /** 共享 HttpOutput 连接池与 Dispatcher 由全局管理，此处不再销毁共享线程池。 */
     fun shutdown() {
-        runCatching {
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
-        }
     }
 }

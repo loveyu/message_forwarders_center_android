@@ -6,6 +6,7 @@ import info.loveyu.mfca.config.schema.nodes.DeadLetterNodes.deadLetter
 import info.loveyu.mfca.config.schema.nodes.GeoNode.geo
 import info.loveyu.mfca.config.schema.nodes.InputNodes.inputs
 import info.loveyu.mfca.config.schema.nodes.LinkNodes.links
+import info.loveyu.mfca.config.schema.nodes.M2mDnsNode.m2mDns
 import info.loveyu.mfca.config.schema.nodes.NetworkGroupsNode.networkGroups
 import info.loveyu.mfca.config.schema.nodes.OutputNodes.outputs
 import info.loveyu.mfca.config.schema.nodes.PluginNode.plugin
@@ -25,6 +26,7 @@ object AppConfigSchema {
         }
         networkGroups()
         appMatchProfiles()
+        m2mDns()
         plugin()
         scheduler()
         geo()

@@ -12,6 +12,8 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -29,8 +31,10 @@ import kotlinx.coroutines.withContext
  */
 object PluginManager {
     private const val TAG = "PluginManager"
+    private const val PLUGIN_DOWNLOAD_CALL_TIMEOUT_MS = 120_000L
 
     private val downloadLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val installMutexes = ConcurrentHashMap<String, Mutex>()
 
     /**
      * The preferred ABI for this device, chosen from [Build.SUPPORTED_ABIS].
@@ -137,13 +141,25 @@ object PluginManager {
             // 写同目录临时文件、校验 ELF 并备份旧版后原子 rename，避免原地覆写已 dlopen 映射的 .so
             val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
             try {
-                source.copyTo(staged, overwrite = true)
+                source.inputStream().buffered().use { input ->
+                    staged.outputStream().buffered().use { out ->
+                        PluginArchiveExtractor.copyBounded(input, out, PluginArchiveExtractor.MAX_EXTRACTED_SO_BYTES)
+                    }
+                }
                 stageAndReplaceSo(staged, dest)
             } catch (e: Exception) {
-                runCatching { staged.delete() }
+                runCatching {
+                    staged.setWritable(true, false)
+                    staged.delete()
+                }
                 throw e
             }
-            sourceUrl?.let { sourceMarkerFile(context, pluginName).writeText(it) }
+            if (sourceUrl != null) {
+                sourceMarkerFile(context, pluginName).writeText(sourceUrl)
+            } else {
+                // 本地/匿名覆盖安装清除旧远端 .source_url 标记，避免缓存命中旧版本 URL
+                runCatching { sourceMarkerFile(context, pluginName).delete() }
+            }
             LogManager.logInfo(TAG, "Installed plugin '$pluginName' from ${source.absolutePath}")
             return dest
         } finally {
@@ -180,6 +196,7 @@ object PluginManager {
                 }
                 throw e
             }
+            runCatching { sourceMarkerFile(context, pluginName).delete() }
             LogManager.logInfo(TAG, "Installed plugin '$pluginName' from stream")
             return dest
         } finally {
@@ -229,6 +246,8 @@ object PluginManager {
                     HttpDownloader.Config(
                         connectTimeoutMs = 30_000L,
                         readTimeoutMs = 30_000L,
+                        callTimeoutMs = PLUGIN_DOWNLOAD_CALL_TIMEOUT_MS,
+                        maxSizeBytes = PluginArchiveExtractor.MAX_EXTRACTED_SO_BYTES,
                         proxyAddress = proxyAddress,
                         tag = "plugin_$pluginName",
                     ),
@@ -249,7 +268,11 @@ object PluginManager {
                             }
                         }
                     } else {
-                        tempFile.copyTo(staged, overwrite = true)
+                        tempFile.inputStream().buffered().use { input ->
+                            staged.outputStream().buffered().use { out ->
+                                PluginArchiveExtractor.copyBounded(input, out, PluginArchiveExtractor.MAX_EXTRACTED_SO_BYTES)
+                            }
+                        }
                     }
                     stageAndReplaceSo(staged, dest)
                 } catch (e: Exception) {
@@ -372,44 +395,50 @@ object PluginManager {
         proxyAddress: String? = null,
     ): File =
         withContext(Dispatchers.IO) {
-            val isLocal =
-                url.startsWith("data://") || url.startsWith("sdcard://") ||
-                    url.startsWith("cache://") || url.startsWith("file://")
-            val format = PluginArchiveExtractor.detectFormat(url)
-
-            val sourceFile =
-                if (isLocal) {
-                    StoragePathResolver.resolveFile(context, url, allowRawPath = true)
-                } else {
-                    val tempFile =
-                        File(context.cacheDir, "plugin_download_${pluginName}_${System.nanoTime()}")
-                    try {
-                        downloadToTempFile(url, pluginName, proxyAddress, tempFile)
-                    } catch (e: Exception) {
-                        tempFile.delete()
-                        throw e
-                    }
-                    tempFile
+            val mutex = installMutexes.computeIfAbsent(pluginName) { Mutex() }
+            mutex.withLock {
+                if (isInstalledFrom(context, pluginName, url)) {
+                    return@withLock getInstalledPath(context, pluginName)
                 }
+                val isLocal =
+                    url.startsWith("data://") || url.startsWith("sdcard://") ||
+                        url.startsWith("cache://") || url.startsWith("file://")
+                val format = PluginArchiveExtractor.detectFormat(url)
 
-            ensureActive()
-
-            val extractWorkDir = File(context.cacheDir, "plugin_extract_${System.nanoTime()}")
-            try {
-                val soFile =
-                    when (format) {
-                        "so" -> sourceFile
-                        "zip" -> PluginArchiveExtractor.extractSoFromZip(sourceFile, extractWorkDir, deviceAbi)
-                        "gz" -> PluginArchiveExtractor.extractSoFromGzip(sourceFile, extractWorkDir)
-                        else -> throw IllegalArgumentException("Unsupported file format: $format")
+                val sourceFile =
+                    if (isLocal) {
+                        StoragePathResolver.resolveFile(context, url, allowRawPath = true)
+                    } else {
+                        val tempFile =
+                            File(context.cacheDir, "plugin_download_${pluginName}_${System.nanoTime()}")
+                        try {
+                            downloadToTempFile(url, pluginName, proxyAddress, tempFile)
+                        } catch (e: Exception) {
+                            tempFile.delete()
+                            throw e
+                        }
+                        tempFile
                     }
 
                 ensureActive()
 
-                installFromFile(context, pluginName, soFile, sourceUrl = url)
-            } finally {
-                if (!isLocal) runCatching { sourceFile.delete() }
-                runCatching { extractWorkDir.deleteRecursively() }
+                val extractWorkDir = File(context.cacheDir, "plugin_extract_${System.nanoTime()}")
+                try {
+                    val soFile =
+                        when (format) {
+                            "so" -> sourceFile
+                            "zip" -> PluginArchiveExtractor.extractSoFromZip(sourceFile, extractWorkDir, deviceAbi)
+                            "gz" -> PluginArchiveExtractor.extractSoFromGzip(sourceFile, extractWorkDir)
+                            else -> throw IllegalArgumentException("Unsupported file format: $format")
+                        }
+
+                    ensureActive()
+
+                    installFromFile(context, pluginName, soFile, sourceUrl = url)
+                } finally {
+                    if (!isLocal) runCatching { sourceFile.delete() }
+                    runCatching { extractWorkDir.deleteRecursively() }
+                }
             }
         }
 
@@ -420,6 +449,8 @@ object PluginManager {
             HttpDownloader.Config(
                 connectTimeoutMs = 30_000L,
                 readTimeoutMs = 30_000L,
+                callTimeoutMs = PLUGIN_DOWNLOAD_CALL_TIMEOUT_MS,
+                maxSizeBytes = PluginArchiveExtractor.MAX_EXTRACTED_SO_BYTES,
                 proxyAddress = proxyAddress,
                 tag = "plugin_$pluginName",
             ),

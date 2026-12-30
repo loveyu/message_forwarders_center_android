@@ -24,6 +24,8 @@ internal object TermuxCommandExecutor {
     private const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
     private const val EXTRA_SESSION_ACTION = "com.termux.RUN_COMMAND_SESSION_ACTION"
     private const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
+    // 控制内联 stdin 字节上限，避免跨应用 Intent 触发 E2BIG / TransactionTooLargeException
+    internal const val MAX_INLINE_STDIN_BYTES = 64 * 1024
 
     private val pendingIntentSeq = AtomicInteger(1)
     private val ENV_KEY_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
@@ -201,13 +203,29 @@ internal object TermuxCommandExecutor {
                     append('\n')
                 }
             }
-            val cmdPart = if (isPlainAbsolutePath) shellSingleQuote(raw) else raw
-            val stdinVal = request.stdin
-            if (!stdinVal.isNullOrEmpty()) {
+            val cmdPart =
+                if (isPlainAbsolutePath) {
+                    val quoted = shellSingleQuote(raw)
+                    if (request.args.isNotEmpty()) "$quoted \"\$@\"" else quoted
+                } else {
+                    raw
+                }
+            val rawStdin = request.stdin
+            if (!rawStdin.isNullOrEmpty()) {
+                val (stdinVal, stdinTruncated) = truncateUtf8(rawStdin, MAX_INLINE_STDIN_BYTES)
+                if (stdinTruncated) {
+                    LogManager.logWarn(
+                        TAG,
+                        "Termux inline stdin exceeded ${MAX_INLINE_STDIN_BYTES}B, truncated to avoid E2BIG/Binder limit",
+                    )
+                }
                 append("printf '%s' ")
                 append(shellSingleQuote(stdinVal))
                 append(" | ( ")
                 append(cmdPart)
+                if (cmdPart.contains('#')) {
+                    append('\n')
+                }
                 append(" )")
             } else {
                 append(cmdPart)
@@ -226,6 +244,10 @@ internal object TermuxCommandExecutor {
     private fun truncateUtf8(text: String, maxBytes: Int): Pair<String, Boolean> {
         val bytes = text.toByteArray(Charsets.UTF_8)
         if (bytes.size <= maxBytes) return text to false
-        return String(bytes, 0, maxBytes, Charsets.UTF_8) to true
+        var end = maxBytes
+        while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) {
+            end--
+        }
+        return String(bytes, 0, end, Charsets.UTF_8) to true
     }
 }

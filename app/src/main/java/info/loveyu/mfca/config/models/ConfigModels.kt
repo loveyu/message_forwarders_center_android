@@ -19,6 +19,17 @@ data class AppMatchProfileConfig(
     val packages: List<String> = emptyList(),
 )
 
+/** 按网络条件生效的 m2m 域名固定 IP（hosts）与上游 DNS（nameserverPolicy）规则；m2m 未启用或未使用时自动忽略。 */
+data class M2mDnsRuleConfig(
+    val name: String = "",
+    val enabled: Boolean = true,
+    val whenCondition: String? = null,
+    val deny: String? = null,
+    val direct: Boolean = false,
+    val hosts: Map<String, List<String>> = emptyMap(),
+    val nameserverPolicy: Map<String, List<String>> = emptyMap(),
+)
+
 data class ScriptItemConfig(
     val name: String,
     val enabled: Boolean = true,
@@ -38,6 +49,7 @@ data class AppConfig(
     val version: String = "",
     val networkGroups: Map<String, NetworkGroupConfig> = emptyMap(),
     val appMatchProfiles: Map<String, AppMatchProfileConfig> = emptyMap(),
+    val m2mDns: List<M2mDnsRuleConfig> = emptyList(),
     val plugin: PluginConfig = PluginConfig(),
     val scheduler: SchedulerConfig = SchedulerConfig(),
     val geo: GeoConfig = GeoConfig(),

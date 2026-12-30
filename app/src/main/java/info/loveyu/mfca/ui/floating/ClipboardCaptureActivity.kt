@@ -10,9 +10,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import info.loveyu.mfca.R
+import info.loveyu.mfca.input.InputManager
 import info.loveyu.mfca.input.action.ActionInput
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,9 +33,11 @@ class ClipboardCaptureActivity : ComponentActivity() {
         const val MODE_CLIPBOARD = "clipboard"
         const val MODE_LATEST_IMAGE = "latest_image"
         private const val CLIPBOARD_RETRY_COUNT = 3
+        private const val MAX_CLIPBOARD_TEXT_CHARS = 512 * 1024
     }
 
     private var handled = false
+    private var activeJob: Job? = null
 
     private val mediaPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -57,6 +61,8 @@ class ClipboardCaptureActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        activeJob?.cancel()
+        activeJob = null
         handled = false
         if (isLatestImageMode()) {
             handled = true
@@ -99,7 +105,9 @@ class ClipboardCaptureActivity : ComponentActivity() {
             return
         }
         // MIUI / Android 14+ 透明 Activity 首帧可能尚未拿到剪贴板权限，短暂延迟重试
-        lifecycleScope.launch {
+        activeJob?.cancel()
+        activeJob =
+            lifecycleScope.launch {
             var item: ClipData.Item? = null
             for (attempt in 1..CLIPBOARD_RETRY_COUNT) {
                 delay(150L * attempt)
@@ -115,10 +123,24 @@ class ClipboardCaptureActivity : ComponentActivity() {
         }
     }
 
+    private fun noActiveActionMessage(): String =
+        if (InputManager.hasConfiguredActionInputs()) {
+            "当前网络条件未启用 action 输入源"
+        } else {
+            "未配置 action 输入源"
+        }
+
     private fun handleClipItem(item: ClipData.Item) {
-        val uri = item.uri
-        if (uri != null && (contentResolver.getType(uri)?.startsWith("image/") == true)) {
+        activeJob?.cancel()
+        activeJob =
             lifecycleScope.launch {
+            val uri = item.uri
+            val isImageUri =
+                uri != null &&
+                    withContext(Dispatchers.IO) {
+                        runCatching { contentResolver.getType(uri)?.startsWith("image/") == true }.getOrDefault(false)
+                    }
+            if (uri != null && isImageUri) {
                 val result = withContext(Dispatchers.IO) { ClipboardImageEncoder.readUriImageAsBase64(contentResolver, uri) }
                 when (result) {
                     is EncodeResult.Success -> {
@@ -129,7 +151,7 @@ class ClipboardCaptureActivity : ComponentActivity() {
                         if (sent > 0) {
                             showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardImage, inputs=$sent")
                         } else {
-                            showToastAndLog("未配置 action 输入源", "clipboardImage, no active ActionInput")
+                            showToastAndLog(noActiveActionMessage(), "clipboardImage, no active ActionInput")
                         }
                     }
                     is EncodeResult.Failure -> {
@@ -137,29 +159,35 @@ class ClipboardCaptureActivity : ComponentActivity() {
                     }
                 }
                 finish()
+                return@launch
             }
-            return
-        }
 
-        val text = item.coerceToText(this)?.toString()
-        if (text.isNullOrEmpty()) {
-            showToastAndLog(getString(R.string.clipboard_action_empty), "clipboard text empty")
-            finish()
-            return
-        }
-        lifecycleScope.launch {
+            // coerceToText 在剪贴板为非图片 content:// URI 时会同步打开内容流，放 IO 线程并限制长度防 ANR/OOM
+            val text =
+                withContext(Dispatchers.IO) {
+                    runCatching { item.coerceToText(this@ClipboardCaptureActivity)?.toString() }.getOrNull()
+                }?.let { raw ->
+                    if (raw.length > MAX_CLIPBOARD_TEXT_CHARS) raw.substring(0, MAX_CLIPBOARD_TEXT_CHARS) else raw
+                }
+            if (text.isNullOrEmpty()) {
+                showToastAndLog(getString(R.string.clipboard_action_empty), "clipboard text empty")
+                finish()
+                return@launch
+            }
             val sent = withContext(Dispatchers.IO) { ActionInput.emitAction(ActionInput.TYPE_CLIPBOARD_TEXT, text) }
             if (sent > 0) {
                 showToastAndLog(getString(R.string.clipboard_action_sent), "clipboardText len=${text.length}, inputs=$sent")
             } else {
-                showToastAndLog("未配置 action 输入源", "clipboardText, no active ActionInput")
+                showToastAndLog(noActiveActionMessage(), "clipboardText, no active ActionInput")
             }
             finish()
         }
     }
 
     private fun dispatchLatestImage() {
-        lifecycleScope.launch {
+        activeJob?.cancel()
+        activeJob =
+            lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { ClipboardImageEncoder.readLatestGalleryImage(contentResolver) }
             when (result) {
                 is GalleryResult.Success -> {
@@ -174,7 +202,7 @@ class ClipboardCaptureActivity : ComponentActivity() {
                             "latestImage file=${img.fileName}, b64Len=${img.base64.length}, inputs=$sent",
                         )
                     } else {
-                        showToastAndLog("未配置 action 输入源", "latestImage, no active ActionInput")
+                        showToastAndLog(noActiveActionMessage(), "latestImage, no active ActionInput")
                     }
                 }
                 is GalleryResult.Failure -> {

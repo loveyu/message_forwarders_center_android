@@ -15,11 +15,15 @@ internal fun ExpressionEngine.compileFilter(expression: String): CompiledFilter 
     return compiled
 }
 
-internal fun compileFilterUncached(expression: String): CompiledFilter {
+internal fun compileFilterUncached(
+    expression: String,
+    redactExpressionInLog: Boolean = false,
+): CompiledFilter {
     return try {
         CompiledFilter(expression, parseFilterExpression(expression), null)
     } catch (e: Exception) {
-        LogManager.logWarn("EXPR", "Failed to compile filter: ${truncateForLog(expression)} - ${e.message}")
+        val safeExpr = if (redactExpressionInLog) "***" else truncateForLog(SensitiveRedactor.redactText(expression))
+        LogManager.logWarn("EXPR", "Failed to compile filter: $safeExpr - ${e.message}")
         CompiledFilter(expression, null, e)
     }
 }
@@ -60,15 +64,16 @@ private fun ExpressionEngine.executeFilterUncached(
     preParsedJson: JSONObject?,
     data: ByteArray,
     headers: Map<String, String>?,
+    redactLiterals: Boolean = false,
 ): Boolean {
-    val compiled = compileFilterUncached(expression)
+    val compiled = compileFilterUncached(expression, redactExpressionInLog = redactLiterals)
     if (compiled.error != null) return false
     val json = preParsedJson ?: try {
         JSONObject(String(data))
     } catch (e: Exception) {
         null
     }
-    return evaluateCompiledFilter(compiled.parsed!!, json, data, headers)
+    return evaluateCompiledFilter(compiled.parsed!!, json, data, headers, redactLiterals = redactLiterals)
 }
 
 internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, data: ByteArray, headers: Map<String, String>? = null): Boolean {
@@ -79,14 +84,19 @@ internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, data: By
     val dataStr = String(data)
     val json = try { JSONObject(dataStr) } catch (_: Exception) { null }
     val resolved = resolveFilterTemplate(expression, dataStr, json, headers ?: emptyMap())
+    val hasSensitiveHeaderRef = referencesSensitiveHeaderInTemplate(expression)
     if (LogManager.isDebugEnabled()) {
         LogManager.logDebug(
             "EXPR",
-            "TwoPhaseFilter: original=${truncateForLog(SensitiveRedactor.redactText(expression))}, resolved=${redactTwoPhaseResolvedForLog(expression, resolved)}",
+            if (hasSensitiveHeaderRef) {
+                "TwoPhaseFilter: original=<redacted sensitive header filter>, resolved=***"
+            } else {
+                "TwoPhaseFilter: original=${truncateForLog(SensitiveRedactor.redactText(expression.take(1024)))}, resolved=${truncateForLog(SensitiveRedactor.redactText(resolved.take(1024)))}"
+            },
         )
     }
     // 动态展开结果随消息内容变化，不写入 compiledFilters 缓存，避免长期运行 OOM 与滞留消息原文
-    return executeFilterUncached(resolved, json, data, headers)
+    return executeFilterUncached(resolved, json, data, headers, redactLiterals = hasSensitiveHeaderRef)
 }
 
 internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, preParsedJson: JSONObject?, data: ByteArray, headers: Map<String, String>? = null): Boolean {
@@ -97,30 +107,36 @@ internal fun ExpressionEngine.executeTwoPhaseFilter(expression: String, preParse
     val dataStr = String(data)
     val json = preParsedJson ?: try { JSONObject(dataStr) } catch (_: Exception) { null }
     val resolved = resolveFilterTemplate(expression, dataStr, json, headers ?: emptyMap())
+    val hasSensitiveHeaderRef = referencesSensitiveHeaderInTemplate(expression)
     if (LogManager.isDebugEnabled()) {
         LogManager.logDebug(
             "EXPR",
-            "TwoPhaseFilter: original=${truncateForLog(SensitiveRedactor.redactText(expression))}, resolved=${redactTwoPhaseResolvedForLog(expression, resolved)}",
+            if (hasSensitiveHeaderRef) {
+                "TwoPhaseFilter: original=<redacted sensitive header filter>, resolved=***"
+            } else {
+                "TwoPhaseFilter: original=${truncateForLog(SensitiveRedactor.redactText(expression.take(1024)))}, resolved=${truncateForLog(SensitiveRedactor.redactText(resolved.take(1024)))}"
+            },
         )
     }
-    return executeFilterUncached(resolved, json, data, headers)
+    return executeFilterUncached(resolved, json, data, headers, redactLiterals = hasSensitiveHeaderRef)
 }
 
-private val HEADER_REF_IN_TEMPLATE_REGEX = Regex("""\{\s*(headers|\$?headers\.([A-Za-z0-9_-]+))\s*\}""")
+private val HEADER_REF_IN_TEMPLATE_REGEX =
+    Regex("""\{\s*(?:(\$?headers)(?:\.([A-Za-z0-9_-]+))?)(?:\s*\|[^}]*)?\s*\}""")
 
-private fun redactTwoPhaseResolvedForLog(
-    expression: String,
-    resolved: String,
-): String {
-    val referencesSensitiveHeader =
-        HEADER_REF_IN_TEMPLATE_REGEX.findAll(expression).any { m ->
-            val whole = m.groupValues[1]
-            val key = m.groupValues[2]
-            whole == "headers" || SensitiveRedactor.isSensitiveHeader(key)
+private fun referencesSensitiveHeaderInTemplate(expression: String): Boolean =
+    HEADER_REF_IN_TEMPLATE_REGEX.findAll(expression).any { m ->
+        val root = m.groupValues[1]
+        val key = m.groupValues[2]
+        if (key.isEmpty()) {
+            root == "headers" || root == "\$headers"
+        } else {
+            val lower = key.lowercase()
+            SensitiveRedactor.isSensitiveHeader(key) ||
+                lower == "queryraw" ||
+                lower == "x-query-params"
         }
-    if (referencesSensitiveHeader) return "***"
-    return truncateForLog(SensitiveRedactor.redactText(resolved))
-}
+    }
 
 private val REGEX_QUANTIFIER_REGEX = Regex("""^\d+(?:,\d*)?$""")
 private val BARE_NUMBER_REGEX = Regex("""^-?\d+(?:\.\d+)?$""")
@@ -234,6 +250,7 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
     json: JSONObject?,
     data: ByteArray,
     headers: Map<String, String>?,
+    redactLiterals: Boolean = false,
 ): Boolean {
     val debugEnabled = LogManager.isDebugEnabled()
     return when (filter.type) {
@@ -288,14 +305,18 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
                 else -> false
             }
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Filter LITERAL_CMP [$left] ${filter.operator} [$right] -> result=$result")
+                val safeLeft =
+                    if (redactLiterals) "***" else truncateForLog(SensitiveRedactor.redactText(left.take(1024)))
+                val safeRight =
+                    if (redactLiterals) "***" else truncateForLog(SensitiveRedactor.redactText(right.take(1024)))
+                LogManager.logDebug("EXPR", "Filter LITERAL_CMP [$safeLeft] ${filter.operator} [$safeRight] -> result=$result")
             }
             result
         }
         ParsedNodeType.AND -> {
-            val left = filter.left?.let { evaluateCompiledFilter(it, json, data, headers) } ?: true
+            val left = filter.left?.let { evaluateCompiledFilter(it, json, data, headers, redactLiterals) } ?: true
             if (!left) return false
-            val right = filter.right?.let { evaluateCompiledFilter(it, json, data, headers) } ?: true
+            val right = filter.right?.let { evaluateCompiledFilter(it, json, data, headers, redactLiterals) } ?: true
             val result = left && right
             if (debugEnabled) {
                 LogManager.logDebug("EXPR", "Filter AND -> left=$left, right=$right, result=$result")
@@ -303,9 +324,9 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
             result
         }
         ParsedNodeType.OR -> {
-            val left = filter.left?.let { evaluateCompiledFilter(it, json, data, headers) } ?: false
+            val left = filter.left?.let { evaluateCompiledFilter(it, json, data, headers, redactLiterals) } ?: false
             if (left) return true
-            val right = filter.right?.let { evaluateCompiledFilter(it, json, data, headers) } ?: false
+            val right = filter.right?.let { evaluateCompiledFilter(it, json, data, headers, redactLiterals) } ?: false
             val result = left || right
             if (debugEnabled) {
                 LogManager.logDebug("EXPR", "Filter OR -> left=$left, right=$right, result=$result")
@@ -313,7 +334,7 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
             result
         }
         ParsedNodeType.NOT -> {
-            val operand = filter.left?.let { evaluateCompiledFilter(it, json, data, headers) } ?: false
+            val operand = filter.left?.let { evaluateCompiledFilter(it, json, data, headers, redactLiterals) } ?: false
             val result = !operand
             if (debugEnabled) {
                 LogManager.logDebug("EXPR", "Filter NOT -> operand=$operand, result=$result")
@@ -334,7 +355,10 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
                         fnResult == true || (fnResult is Number && fnResult.toLong() != 0L)
                     }
                 if (debugEnabled) {
-                    LogManager.logDebug("EXPR", "Filter RAW_FN [${filter.path}](${filter.args?.joinToString(",") ?: ""}) -> result=${truncateForLog(fnResult)}")
+                    val safeArgs =
+                        if (redactLiterals) "***"
+                        else truncateForLog(SensitiveRedactor.redactText((filter.args?.joinToString(",") ?: "").take(1024)))
+                    LogManager.logDebug("EXPR", "Filter RAW_FN [${filter.path}]($safeArgs) -> result=${truncateForLog(fnResult)}")
                 }
                 return result
             }
@@ -365,7 +389,10 @@ internal fun ExpressionEngine.evaluateCompiledFilter(
                     else -> fnValue == true || (fnValue is Number && fnValue.toLong() != 0L)
                 }
             if (debugEnabled) {
-                LogManager.logDebug("EXPR", "Filter FN [${filter.path}](${filter.args?.joinToString(",") ?: ""}) -> result=$result")
+                val safeArgs =
+                    if (redactLiterals) "***"
+                    else truncateForLog(SensitiveRedactor.redactText((filter.args?.joinToString(",") ?: "").take(1024)))
+                LogManager.logDebug("EXPR", "Filter FN [${filter.path}]($safeArgs) -> result=$result")
             }
             result
         }

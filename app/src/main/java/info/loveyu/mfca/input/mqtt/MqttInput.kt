@@ -97,10 +97,8 @@ class MqttInput(
                     }
                 }
             }
+            replay?.start()
         }
-
-        if (!running || lifecycleGen != myGen) return
-        replay?.start()
 
         if (!running || lifecycleGen != myGen) return
         // 先登记订阅表，建连统一交由 LinkManager 异步连接池执行，避免阻塞 appScheduler 导致配置加载超时

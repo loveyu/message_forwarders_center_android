@@ -163,7 +163,10 @@ class ForwardService : Service() {
 
     // 统一调度器：替代原来分散的 statsScheduler + configExecutor
     // 同时处理周期性 tick 和一次性 config 加载任务
-    internal val appScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    internal val appScheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "fg-app-scheduler").apply { isDaemon = true }
+        }
     internal val tickController by lazy { ForwardServiceTickController(this, appScheduler) }
     private val configManager by lazy { ForwardServiceConfigManager(this, tickController, lockController, appScheduler) }
 
@@ -238,22 +241,45 @@ class ForwardService : Service() {
         if (serviceInstance !== this || isDestroyedFlag) {
             return START_NOT_STICKY
         }
-        when (intent?.action) {
-            ACTION_STOP -> {
-                destroyReason = "user_stop"
-                preferences.userStoppedBootCount = ServiceWatchdogJob.currentBootCount(this)
-                if (!preferences.autoStart) {
-                    cancelWatchdogJob()
-                }
-                val stopGen = markStoppedState()
-                saveStatus()
-                updateNotification()
-                notifyStatsChanged()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                stopAllAsync(expectedGen = stopGen)
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            if (isStoppingFlag) {
+                stopSelfResult(startId)
                 return START_NOT_STICKY
             }
+            isStoppingFlag = true
+            destroyReason = "user_stop"
+            preferences.userStoppedBootCount = ServiceWatchdogJob.currentBootCount(this)
+            // 即使 autoStart=true，用户主动停服也必须取消待触发的一次性 boot retry 任务
+            ServiceWatchdogJob.cancelBootRetry(this)
+            if (!preferences.autoStart) {
+                cancelWatchdogJob()
+            }
+            val stopGen = markStoppedState()
+            saveStatus()
+            updateNotification()
+            notifyStatsChanged()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelfResult(startId)
+            stopAllAsync(expectedGen = stopGen)
+            return START_NOT_STICKY
+        }
+
+        // 若 ACTION_STOP 尚未走到 onDestroy 前又收到新的启动请求，必须重新进入前台并递增代次取消旧停服清理
+        if (isStoppingFlag) {
+            isStoppingFlag = false
+            lifecycleGeneration.incrementAndGet()
+            try {
+                notificationDelegate.startForegroundWithFallback(createNotification())
+            } catch (e: Exception) {
+                LogManager.logWarn("SERVICE", "Re-entering foreground after stop failed: ${e.message}")
+                isStoppingFlag = true
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+        }
+
+        when (action) {
             ACTION_TOGGLE_RECEIVE -> {
                 setReceivingEnabled(!isReceivingEnabled)
                 return START_STICKY
@@ -275,22 +301,9 @@ class ForwardService : Service() {
                 checkNotificationPresenceNow("reload_config")
                 return START_STICKY
             }
-            "OPEN_NOTIFICATION" -> {
-                val outputName = intent.getStringExtra("output_name") ?: ""
-                val notificationTag = intent.getStringExtra("notification_tag") ?: ""
-                val notificationId = intent.getIntExtra("notification_id", -1)
-                LogManager.logInfo("INTERNAL", "Notification opened: output=$outputName, tag=$notificationTag, id=$notificationId")
-                // 启动通知历史页面并定位到该通知
-                val activityIntent = Intent(this@ForwardService, MainActivity::class.java)
-                activityIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                activityIntent.putExtra("notify_id", notificationId)
-                activityIntent.putExtra("highlight", true)
-                startActivity(activityIntent)
-                return START_STICKY
-            }
         }
 
-        if (intent?.action == ACTION_START) {
+        if (action == ACTION_START) {
             preferences.userStoppedBootCount = -1
             if (isRunning || isStarting) {
                 LogManager.logDebug("SERVICE", "ACTION_START ignored: service already running/starting")
@@ -379,6 +392,9 @@ class ForwardService : Service() {
 
     @Volatile
     internal var isDestroyedFlag = false
+
+    @Volatile
+    internal var isStoppingFlag = false
 
     @androidx.annotation.WorkerThread
     internal fun stopAll(expectedGen: Long? = null, preserveM2mRuntime: Boolean = false): Long =

@@ -229,6 +229,12 @@ internal fun summarizeTraceExecution(rules: List<RuleExecutionTrace>): Pair<Stri
     }
 
     val hasRuleError = rules.any { !it.error.isNullOrBlank() }
+    val blockedEnrichRule =
+        rules.firstNotNullOfOrNull { r ->
+            r.steps.firstOrNull { it.enrich?.optBoolean("blocked") == true }?.let { step ->
+                r.ruleName to (step.enrich?.optString("error").orEmpty().ifBlank { "enrich aborted" })
+            }
+        }
     val allOutputs =
         rules.flatMap { r -> r.steps.flatMap { s -> s.outputs.map { r.ruleName to it } } }
 
@@ -236,6 +242,9 @@ internal fun summarizeTraceExecution(rules: List<RuleExecutionTrace>): Pair<Stri
         if (hasRuleError) {
             val firstErr = rules.first { !it.error.isNullOrBlank() }
             return RuleTraceRecord.STATUS_ERROR to "${firstErr.ruleName}: ${firstErr.error}"
+        }
+        if (blockedEnrichRule != null) {
+            return RuleTraceRecord.STATUS_ERROR to "${blockedEnrichRule.first}: enrich 阻断 (${blockedEnrichRule.second})"
         }
         val firstRule = rules.first()
         val skipReason = describeFirstSkipReason(firstRule.steps)
@@ -299,6 +308,10 @@ internal fun summarizeTraceExecution(rules: List<RuleExecutionTrace>): Pair<Stri
 private fun describeFirstSkipReason(steps: List<StepTrace>): String? {
     for (step in steps) {
         if (!step.skipped) continue
+        if (step.enrich?.optBoolean("blocked") == true) {
+            val err = step.enrich.optString("error").orEmpty()
+            return if (err.isNotBlank()) "enrich 阻断: $err" else "enrich 阻断"
+        }
         if (step.decode?.optBoolean("passed", true) == false) return "decode 未通过"
         if (step.detect?.optBoolean("passed", true) == false) return "detect 未匹配"
         if (step.filter?.optBoolean("passed", true) == false) return "filter 已过滤"

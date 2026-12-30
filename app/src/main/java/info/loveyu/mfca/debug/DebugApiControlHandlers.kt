@@ -70,7 +70,15 @@ internal class DebugApiControlHandlers(private val context: Context) {
             return ApiResult.error(Status.BAD_REQUEST, "请求体缺少 YAML 配置内容")
         }
         val persist = query["persist"]?.toBooleanStrictOrNull() ?: payload.persist ?: false
-        val configUrl = query["configUrl"]?.takeIf { it.isNotBlank() } ?: payload.configUrl
+        val rawConfigUrl = query["configUrl"]?.takeIf { it.isNotBlank() } ?: payload.configUrl
+        val savedConfigUrl = preferences.configFilePath.ifBlank { ForwardService.currentConfigUrl }
+        val configUrl =
+            if (isRedactedUrlEcho(rawConfigUrl, savedConfigUrl) || hasRedactedUrlPlaceholder(rawConfigUrl)) {
+                LogManager.logWarn("DEBUG_API", "忽略含脱敏占位符的 configUrl 回传，保留本地已保存配置 URL")
+                null
+            } else {
+                rawConfigUrl
+            }
 
         val validation = validateYamlDetailed(yamlText)
         val parsedConfig = validation.config
@@ -137,8 +145,8 @@ internal class DebugApiControlHandlers(private val context: Context) {
 
         val extra = JSONObject()
         when (action) {
-            "start" -> sendServiceAction(ForwardService.ACTION_START)
-            "stop" -> sendServiceAction(ForwardService.ACTION_STOP)
+            "start" -> sendServiceAction(ForwardService.ACTION_START)?.let { return ApiResult.error(Status.CONFLICT, it) }
+            "stop" -> sendServiceAction(ForwardService.ACTION_STOP)?.let { return ApiResult.error(Status.CONFLICT, it) }
             "reload" -> {
                 val savedYaml = preferences.loadFullConfig()
                 if (savedYaml.isNullOrBlank()) {
@@ -147,10 +155,10 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 return handleApplyConfig(mapOf("persist" to "false"), savedYaml)
             }
             "tick" -> ForwardService.triggerTick()
-            "toggleReceive" -> sendServiceAction(ForwardService.ACTION_TOGGLE_RECEIVE)
-            "toggleForward" -> sendServiceAction(ForwardService.ACTION_TOGGLE_FORWARD)
-            "toggleWakeLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WAKELOCK)
-            "toggleWifiLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WIFILOCK)
+            "toggleReceive" -> sendServiceAction(ForwardService.ACTION_TOGGLE_RECEIVE)?.let { return ApiResult.error(Status.CONFLICT, it) }
+            "toggleForward" -> sendServiceAction(ForwardService.ACTION_TOGGLE_FORWARD)?.let { return ApiResult.error(Status.CONFLICT, it) }
+            "toggleWakeLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WAKELOCK)?.let { return ApiResult.error(Status.CONFLICT, it) }
+            "toggleWifiLock" -> sendServiceAction(ForwardService.ACTION_TOGGLE_WIFILOCK)?.let { return ApiResult.error(Status.CONFLICT, it) }
             "clearLogs" -> LogManager.clearLogs()
             "clearAllLogs" -> LogManager.clearAllLogs(context)
             "clearIconCache" -> {
@@ -161,7 +169,13 @@ internal class DebugApiControlHandlers(private val context: Context) {
                 val ok = ConfigBackupManager.clearAllBackups(context)
                 extra.put("cleared", ok)
             }
-            "refreshNetwork" -> NetworkChecker.refreshCache(context)
+            "refreshNetwork" -> {
+                NetworkChecker.invalidateCache()
+                NetworkChecker.refreshCache(context)
+                info.loveyu.mfca.link.LinkManager.refreshNetworkState()
+                info.loveyu.mfca.m2m.core.M2mManager.refresh()
+                ForwardService.triggerTick()
+            }
             "refreshPluginConfigs" -> {
                 val kind =
                     (query["kind"]?.takeIf { it.isNotBlank() }
@@ -268,7 +282,8 @@ internal class DebugApiControlHandlers(private val context: Context) {
                     )
                 ApiResult.ok(trace.toJson().put("temporaryConfig", true))
             } finally {
-                tempEngine.shutdown()
+                // 临时演练引擎不得清空全局共享正则缓存，避免拖慢现网规则引擎
+                tempEngine.shutdown(clearGlobalCaches = false)
             }
         }
 
@@ -315,19 +330,34 @@ internal class DebugApiControlHandlers(private val context: Context) {
         val resultJson = trace.toJson().put("temporaryConfig", false)
         if (pluginDispatcher != null) {
             resultJson.put("inputPluginApplied", true)
-            resultJson.put("afterInputPluginData", String(effectiveMessage.data, Charsets.UTF_8))
+            val maxBytes = 64 * 1024
+            val sliceLen = minOf(effectiveMessage.data.size, maxBytes)
+            val preview = String(effectiveMessage.data, 0, sliceLen, Charsets.UTF_8)
+            resultJson.put(
+                "afterInputPluginData",
+                if (effectiveMessage.data.size > maxBytes) "$preview...(truncated, total=${effectiveMessage.data.size}B)" else preview,
+            )
         }
         return ApiResult.ok(resultJson)
     }
 
     // ── 辅助方法 ──
 
-    internal fun sendServiceAction(serviceAction: String) {
+    internal fun sendServiceAction(serviceAction: String): String? {
+        if (serviceAction == ForwardService.ACTION_STOP && !ForwardService.isServiceAlive()) {
+            return null
+        }
         val intent = Intent(context, ForwardService::class.java).apply { action = serviceAction }
-        if (serviceAction == ForwardService.ACTION_STOP) {
-            context.startService(intent)
-        } else {
-            context.startForegroundService(intent)
+        return runCatching {
+            if (serviceAction == ForwardService.ACTION_STOP) {
+                context.startService(intent)
+            } else {
+                context.startForegroundService(intent)
+            }
+            null
+        }.getOrElse { e ->
+            LogManager.logWarn("DEBUG_API", "派发服务动作 $serviceAction 失败: ${e.message}")
+            "无法派发服务动作 $serviceAction（可能受系统后台限制）: ${e.message ?: e::class.java.simpleName}"
         }
     }
 

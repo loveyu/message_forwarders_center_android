@@ -33,17 +33,23 @@ class RuleEngine(
 ) {
     private val rules = mutableMapOf<String, RuleConfig>()
     private val inputRulesMap = ConcurrentHashMap<String, MutableList<RuleConfig>>()
-    private val callConfigs = ConcurrentHashMap<String, CallConfig>()
+    internal val callConfigs = ConcurrentHashMap<String, CallConfig>()
 
     internal val expressionEngine = ExpressionEngine()
+    internal val clipboardCheckedTexts = ThreadLocal<MutableSet<String>>()
 
-    private val workerPool = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val workerPool =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "fg-rule-engine").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
     private val scope = CoroutineScope(workerPool + SupervisorJob())
 
     internal val enrichers = ConcurrentHashMap<String, Enricher>()
 
+    // 复用 HttpOutput 共享连接池与 Dispatcher，避免每个 RuleEngine 额外常驻独立 OkHttp 线程池
+    private val callTag = Any()
     private val callHttpClientLazy = lazy {
-        OkHttpClient.Builder()
+        info.loveyu.mfca.output.http.HttpOutput.newSharedClientBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -53,7 +59,7 @@ class RuleEngine(
         get() = callHttpClientLazy.value
 
     internal val callHandler by lazy {
-        RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine, context)
+        RuleEngineCallHandler(callConfigs, callHttpClient, expressionEngine, context, callTag)
     }
     internal val outputDispatcher =
         RuleEngineOutputDispatcher(
@@ -80,6 +86,7 @@ class RuleEngine(
             val appCtx = ctx.applicationContext
 
             expressionEngine.clipboardUpdateBeforeFn = { text ->
+                clipboardCheckedTexts.get()?.add(text)
                 ClipboardHistoryDbHelper.getSecondsSinceLastUpdate(appCtx, text)
             }
 
@@ -272,10 +279,10 @@ class RuleEngine(
         }
     }
 
-    fun shutdown() {
+    fun shutdown(clearGlobalCaches: Boolean = true) {
         scope.cancel()
         workerPool.close()
-        expressionEngine.shutdown()
+        expressionEngine.shutdown(clearRegexCache = clearGlobalCaches)
         enrichers.values.forEach { enricher ->
             when (enricher) {
                 is GotifyIconEnricher -> enricher.shutdown()
@@ -283,12 +290,13 @@ class RuleEngine(
                 is ClipboardRelayEnricher -> enricher.shutdown()
             }
         }
+        // 仅取消本 RuleEngine 发出的在途 HTTP call，绝不销毁全局共享的 HttpOutput Dispatcher/连接池
         runCatching {
             val client =
                 if (callHttpClientLazy.isInitialized()) callHttpClientLazy.value else null
-            client?.let {
-                it.dispatcher.executorService.shutdown()
-                it.connectionPool.evictAll()
+            client?.dispatcher?.let { d ->
+                d.queuedCalls().forEach { if (it.request().tag() === callTag) it.cancel() }
+                d.runningCalls().forEach { if (it.request().tag() === callTag) it.cancel() }
             }
         }
     }

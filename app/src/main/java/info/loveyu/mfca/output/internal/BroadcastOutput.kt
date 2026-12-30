@@ -41,7 +41,7 @@ class BroadcastOutput(
             broadcastReceivers.remove(channel)
         }
 
-        private const val MAX_BINDER_BROADCAST_BYTES = 512 * 1024
+        private const val MAX_BINDER_BROADCAST_BYTES = 256 * 1024
 
         fun sendBroadcast(channel: String, intent: Intent) {
             broadcastReceivers[channel]?.let { receiver ->
@@ -164,12 +164,17 @@ class BroadcastOutput(
             }
 
             val channel = config.channel ?: "global"
+            val allowExternal = (config.options?.get("allowExternal") as? Boolean) == true
 
             if (LogManager.isDebugEnabled()) {
-                LogManager.logDebug("BROADCAST", "send() - name=$name, channel=$channel, itemId=${item.id}, dataLen=${item.data.size}")
+                LogManager.logDebug("BROADCAST", "send() - name=$name, channel=$channel, itemId=${item.id}, dataLen=${item.data.size}, allowExternal=$allowExternal")
             }
 
             val intent = Intent("info.loveyu.mfca.broadcast.$channel").apply {
+                // 默认限定仅本应用可接收，防止同机零权限应用静默窃听明文广播；需跨应用时显式配置 options.allowExternal=true 或 explicit 模式
+                if (!allowExternal) {
+                    setPackage(context.packageName)
+                }
                 putExtra("data", item.data)
                 putExtra("source", name)
                 item.metadata.forEach { (key, value) ->
@@ -177,11 +182,9 @@ class BroadcastOutput(
                 }
             }
 
-            // Send to local receivers (in-process)
-            sendBroadcast(channel, intent)
-
-            // Also send as system broadcast for other apps
+            // 先发系统广播成功后再通知进程内监听，避免系统广播抛异常重试时重复投递本地接收器
             context.sendBroadcast(intent)
+            sendBroadcast(channel, intent)
 
             LogManager.logDebug("INTERNAL", "Broadcast sent via $name on channel: $channel, action=${intent.action}")
             callback?.invoke(true)

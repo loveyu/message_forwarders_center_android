@@ -171,4 +171,15 @@ class HttpOutputTest {
         assertEquals(8_000L, HttpOutput.computeRetryDelayMs(1_000L, 10))
         assertEquals(30_000L, HttpOutput.computeRetryDelayMs(10_000L, 4))
     }
+
+    @Test
+    fun `SystemCallContactHelper shutdown must not shut down shared HttpOutput dispatcher`() {
+        val helper = info.loveyu.mfca.input.system.SystemCallContactHelper(android.content.ContextWrapper(null))
+        helper.shutdown()
+        val sharedClient = HttpOutput.newSharedClientBuilder().build()
+        assertFalse(
+            "热重载调用 SystemCallContactHelper.shutdown() 不得销毁全局共享 OkHttp Dispatcher",
+            sharedClient.dispatcher.executorService.isShutdown,
+        )
+    }
 }

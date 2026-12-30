@@ -48,6 +48,8 @@ class ClipboardHistoryDbHelper private constructor(context: Context) :
 
         const val DEFAULT_MAX_RECORDS = 1000
         const val MAX_CONTENT_CHARS = 512 * 1024
+        // 按 UTF-8 字节封顶 512KB，避免大段多字节中文逼近 Android 2MB CursorWindow 硬上限
+        const val MAX_CONTENT_UTF8_BYTES = 512 * 1024
         private const val CLEANUP_INTERVAL = 20
         private const val PREVIEW_CONTENT_CHARS = 2000
         private const val MAX_LAST_PASSED_ENTRIES = 1000
@@ -146,11 +148,19 @@ class ClipboardHistoryDbHelper private constructor(context: Context) :
 
     fun insertOrUpdate(content: String, contentType: String? = null): Long {
         if (content.isEmpty()) return -1L
-        val safeContent =
+        val charTrimmed =
             if (content.length > MAX_CONTENT_CHARS) {
-                content.take(MAX_CONTENT_CHARS) + "\n...(truncated)"
+                content.take(MAX_CONTENT_CHARS)
             } else {
                 content
+            }
+        val (byteTrimmed, byteTruncated) =
+            info.loveyu.mfca.ui.component.truncateUtf8Safely(charTrimmed, MAX_CONTENT_UTF8_BYTES)
+        val safeContent =
+            if (content.length > MAX_CONTENT_CHARS || byteTruncated) {
+                "$byteTrimmed\n...(truncated)"
+            } else {
+                byteTrimmed
             }
         val db = writableDatabase
         val hash = sha1(safeContent)
@@ -259,15 +269,22 @@ class ClipboardHistoryDbHelper private constructor(context: Context) :
         limit: Int = 200,
         offset: Int = 0,
         previewOnly: Boolean = false,
+        maxContentChars: Int? = null,
     ): List<ClipboardRecord> {
         val (selection, selectionArgs) = buildFilterWhere(keyword, contentType, pinnedOnly)
         val orderBy = "$COL_PINNED DESC, $COL_PINNED_AT DESC, $COL_UPDATED_AT DESC"
+        val effectiveCap =
+            when {
+                previewOnly -> PREVIEW_CONTENT_CHARS
+                maxContentChars != null && maxContentChars > 0 -> maxContentChars
+                else -> null
+            }
         val columns =
-            if (previewOnly) {
+            if (effectiveCap != null) {
                 arrayOf(
                     COL_ID,
                     COL_CONTENT_HASH,
-                    "substr($COL_CONTENT, 1, $PREVIEW_CONTENT_CHARS) AS $COL_CONTENT",
+                    "substr($COL_CONTENT, 1, $effectiveCap) AS $COL_CONTENT",
                     "length($COL_CONTENT) AS $COL_CONTENT_LENGTH",
                     COL_CONTENT_TYPE,
                     COL_PINNED,

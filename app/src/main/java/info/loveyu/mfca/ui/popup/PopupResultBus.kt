@@ -51,18 +51,29 @@ internal object PopupResultBus {
         }
     }
 
+    private const val MAX_BROADCAST_RESULT_BYTES = 256 * 1024
+
     /** 发送结果到主进程（兼容同进程与 `:popup` 独立进程）。 */
     fun emitResult(
         context: Context,
         result: PopupResult,
     ) {
         complete(result)
+        val rawJson = result.toJsonString()
+        val safeJson =
+            if (rawJson.toByteArray(Charsets.UTF_8).size > MAX_BROADCAST_RESULT_BYTES) {
+                result.copy(data = result.data?.take(64 * 1024)?.plus("...(truncated)")).toJsonString()
+            } else {
+                rawJson
+            }
         val intent =
             Intent(ACTION_POPUP_RESULT).apply {
                 setPackage(context.packageName)
-                putExtra(EXTRA_RESULT_JSON, result.toJsonString())
+                putExtra(EXTRA_RESULT_JSON, safeJson)
             }
-        context.sendBroadcast(intent)
+        runCatching { context.sendBroadcast(intent) }.onFailure { e ->
+            info.loveyu.mfca.util.LogManager.logWarn("POPUP", "emitResult broadcast failed: ${e.message}")
+        }
     }
 
     fun register(requestId: String): CompletableFuture<PopupResult> {

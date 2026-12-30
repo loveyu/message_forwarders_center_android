@@ -170,20 +170,17 @@ internal object DebugApiHttpUtils {
         }
 
         val expected = contentLength.toInt()
-        val output = ByteArrayOutputStream(expected.coerceAtMost(65_536))
-        val buffer = ByteArray(8_192)
-        var remaining = expected
-
-        while (remaining > 0) {
-            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+        val data = ByteArray(expected)
+        var offset = 0
+        while (offset < expected) {
+            val read = input.read(data, offset, expected - offset)
             if (read == -1) break
-            output.write(buffer, 0, read)
-            remaining -= read
+            offset += read
         }
-        if (remaining > 0) {
+        if (offset < expected) {
             throw IOException("请求体未完整传输")
         }
-        return output.toString(Charsets.UTF_8.name())
+        return String(data, Charsets.UTF_8)
     }
 
     fun serveWebAsset(

@@ -27,12 +27,14 @@ internal data class CallContactInfo(
  */
 internal class SystemCallContactHelper(private val context: Context) {
 
-    private val client =
-        OkHttpClient.Builder()
+    private val client by lazy {
+        info.loveyu.mfca.output.http.HttpOutput.newSharedClientBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .build()
+    }
 
     fun lookup(phone: String): CallContactInfo? {
         if (phone.isBlank() || !hasReadContactsPermission()) return null
@@ -174,11 +176,8 @@ internal class SystemCallContactHelper(private val context: Context) {
             else -> ".png"
         }
 
+    /** 共享 HttpOutput 连接池与 Dispatcher 由全局统一管理，此处禁止销毁全局共享线程池（避免热重载配置后全仓 HttpOutput 报 executor rejected）。 */
     fun shutdown() {
-        runCatching {
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
-        }
     }
 
     private data class RawContact(

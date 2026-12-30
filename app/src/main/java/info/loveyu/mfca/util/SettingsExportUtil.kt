@@ -48,8 +48,9 @@ private fun zipDirectory(
 ) {
     val files = sourceDir.listFiles() ?: return
     for (file in files) {
-        // 跳过私钥/证书敏感目录、脱敏前调试目录及活跃 SQLite WAL/SHM/临时文件
+        // 跳过私钥/证书敏感目录、脱敏前调试目录、Syncthing 私有密钥/索引目录及活跃 SQLite WAL/SHM/临时文件
         if (file.isDirectory && file.name in EXCLUDED_EXPORT_DIRS) continue
+        if (file.isDirectory && file.name == "syncthing" && sourceDir.name == "plugins") continue
         if (file.isFile && (file.name.endsWith("-wal") || file.name.endsWith("-shm") || file.name.endsWith(".tmp"))) {
             continue
         }

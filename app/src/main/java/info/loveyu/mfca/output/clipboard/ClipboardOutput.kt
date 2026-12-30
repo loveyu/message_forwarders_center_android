@@ -93,8 +93,8 @@ class ClipboardOutput(
         private val logHistoryLock = Any()
         private val logHistory = mutableMapOf<String, ArrayDeque<String>>()
         private const val MAX_LOG_ENTRIES = 3
-        // 低于 Android 1MB Binder 事务硬上限，防大剪贴板负载抛 TransactionTooLargeException
-        internal const val MAX_BINDER_CLIP_BYTES = 512 * 1024
+        // 对齐 ClipboardCopyHelper（128KB UTF-8，UTF-16 编码约 256KB），安全低于 Android 1MB Binder 上限
+        internal const val MAX_BINDER_CLIP_BYTES = 128 * 1024
 
         @Synchronized
         private fun sha1(text: String): String = ClipboardHistoryDbHelper.sha1(text)

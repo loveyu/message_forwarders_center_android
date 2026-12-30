@@ -1,10 +1,8 @@
 package info.loveyu.mfca.syncthing
 
 import android.content.Context
-import android.os.SystemClock
 import info.loveyu.mfca.config.models.AppConfig
 import info.loveyu.mfca.config.models.SyncthingConfig
-import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.plugin.PluginManager
 import info.loveyu.mfca.ui.log.UnifiedLogDataSource
 import info.loveyu.mfca.util.LogManager
@@ -37,6 +35,25 @@ internal object SyncthingPluginManager {
     @Volatile private var currentConfig: SyncthingConfig = SyncthingConfig()
     @Volatile private var configuredCoreUrl: String = ""
     @Volatile private var configuredDownloadProxy: String = ""
+
+    private val syncExecutor =
+        SyncthingSyncExecutor(
+            lock = lock,
+            policy = policy,
+            lifecycleExecutor = lifecycleExecutor,
+            conditionStopDelayMs = CONDITION_STOP_DELAY_MS,
+            proxyChangeDebounceMs = PROXY_CHANGE_DEBOUNCE_MS,
+            stopWaitMs = STOP_WAIT_MS,
+            isHostShuttingDown = { hostShuttingDown },
+            getCurrentConfig = { currentConfig },
+            getConfiguredCoreUrl = { configuredCoreUrl },
+            getConfiguredDownloadProxy = { configuredDownloadProxy },
+            getActiveGuiPort = { activeGuiPort() },
+            getAppliedLaunchOptions = { appliedLaunchOptions },
+            isActuallyRunning = { ctx -> isActuallyRunning(ctx) },
+            startInternal = { ctx -> startInternal(ctx) },
+            stopAndWaitInternal = { ctx, timeout -> stopAndWaitInternal(ctx, timeout) },
+        )
 
     /** 状态变更版本号信号：启停、模式/代理切换、插件更新、配置同步或远端进程异常断连时递增。 */
     val stateVersion: StateFlow<Long> get() = policy.stateVersion
@@ -100,15 +117,24 @@ internal object SyncthingPluginManager {
                 configuredDownloadProxy = appConfig?.plugin?.downloadProxy?.trim().orEmpty()
                 policy.proxyChangeDebouncer.reset()
                 policy.cancelDebouncedSyncLocked()
-                policy.resolvePendingAutoDownload(appCtx, currentConfig, configuredCoreUrl, configuredDownloadProxy)
+                policy.resetAutoDownloadBackoff()
+                policy.claimPendingAutoDownload(
+                    appCtx,
+                    currentConfig,
+                    configuredCoreUrl,
+                    configuredDownloadProxy,
+                    ignoreBackoff = true,
+                )
             }
         // 远程下载在 lock 外执行，避免弱网分钟级下载阻塞控制操作与宿主停服
         if (pendingDownload != null) {
-            runCatching {
-                SyncthingProcessController.installCore(appCtx, pendingDownload.first, pendingDownload.second)
-            }.onFailure { e ->
-                LogManager.logWarn(TAG, "自动下载 syncthing 核心插件失败: ${e.message}")
-            }
+            val ok =
+                runCatching {
+                    SyncthingProcessController.installCore(appCtx, pendingDownload.first, pendingDownload.second)
+                }.onFailure { e ->
+                    LogManager.logWarn(TAG, "自动下载 syncthing 核心插件失败: ${e.message}")
+                }.isSuccess
+            policy.finishAutoDownload(ok)
         }
         synchronized(lock) {
             try {
@@ -308,13 +334,13 @@ internal object SyncthingPluginManager {
         )
     }
 
-    /** 读取最近 N 行 Syncthing 日志（按尾部字节窗口读取，避免全量加载整个日志文件）。 */
+    /** 读取最近 N 行 Syncthing 日志（按尾部字节窗口读取并脱敏，避免全量加载整个日志文件或暴露代理凭据）。 */
     fun readRecentLogs(context: Context, maxLines: Int = 200): String {
         val file = SyncthingPaths.logFile(context.applicationContext)
         if (!file.exists() || !file.isFile) return ""
         val lines = UnifiedLogDataSource.readTailLines(file)
         val tail = if (lines.size > maxLines) lines.takeLast(maxLines) else lines
-        return tail.joinToString("\n")
+        return info.loveyu.mfca.util.SensitiveRedactor.redactText(tail.joinToString("\n"))
     }
 
     // ── 内部实现 ──────────────────────────────────────────────────────────────
@@ -352,129 +378,7 @@ internal object SyncthingPluginManager {
         context: Context,
         immediateProxyChange: Boolean,
     ) {
-        if (hostShuttingDown) return
-        val mode = policy.getControlMode(context)
-        val condResult =
-            if (mode == SyncthingControlMode.AUTO && currentConfig.enabled) policy.evaluateConditions(context, currentConfig) else null
-        val shouldRun =
-            when (mode) {
-                SyncthingControlMode.FORCE_START -> true
-                SyncthingControlMode.FORCE_STOP -> false
-                SyncthingControlMode.AUTO -> currentConfig.enabled && (condResult?.enabled == true)
-            }
-
-        if (!PluginManager.isInstalled(context, SyncthingPaths.PLUGIN_NAME)) {
-            policy.stopDebouncer.reset()
-            if (isActuallyRunning(context)) stopAndWaitInternal(context, STOP_WAIT_MS)
-            return
-        }
-
-        val running = isActuallyRunning(context)
-        if (shouldRun) {
-            syncWhileShouldRunLocked(context, running, immediateProxyChange)
-            return
-        }
-
-        if (!running) {
-            policy.stopDebouncer.reset()
-            return
-        }
-
-        // 仅在 AUTO 且已启用但网络/充电等条件暂不满足时启用延迟防抖，避免网络波动频繁杀进程重扫
-        val isConditionTransientStop =
-            mode == SyncthingControlMode.AUTO && currentConfig.enabled && condResult?.enabled == false
-        if (isConditionTransientStop) {
-            val decision = policy.stopDebouncer.onConditionUnmatched(SystemClock.elapsedRealtime())
-            if (!decision.shouldStop) {
-                if (decision.justEntered) {
-                    val reason = condResult.reason ?: "条件不满足"
-                    LogManager.logInfo(TAG, "Syncthing 条件暂不满足（$reason），将在 ${CONDITION_STOP_DELAY_MS / 1000}s 后停止并退出进程")
-                    policy.notifyStateChanged()
-                }
-                val remainingMs = (CONDITION_STOP_DELAY_MS - decision.elapsedMs).coerceAtLeast(200L) + 200L
-                policy.scheduleDebouncedSyncLocked(remainingMs) {
-                    if (!hostShuttingDown) evaluateAndSyncLocked(context, immediateProxyChange = false)
-                }
-                return
-            }
-            LogManager.logInfo(TAG, "Syncthing 条件持续不满足已达 ${decision.elapsedMs / 1000}s，开始优雅停止并退出进程")
-        } else {
-            policy.stopDebouncer.reset()
-        }
-
-        if (stopAndWaitInternal(context, STOP_WAIT_MS)) {
-            policy.stopDebouncer.reset()
-        }
-    }
-
-    private fun syncWhileShouldRunLocked(context: Context, running: Boolean, immediateProxyChange: Boolean) {
-        if (policy.stopDebouncer.reset()) {
-            LogManager.logInfo(TAG, "Syncthing 运行条件已恢复，取消延迟停机")
-            policy.notifyStateChanged()
-        }
-        val desiredOptions = policy.resolveLaunchOptions(context, currentConfig, activeGuiPort())
-        val snap = SyncthingRuntimeProbe.readStateJson(context)
-        val runningGuiPort = snap?.optInt("guiPort", 0)?.takeIf { it > 0 }
-        val runningLaunchHash =
-            if (snap != null && snap.has("launchHash") && !snap.isNull("launchHash")) {
-                snap.optString("launchHash", "").ifBlank { null }
-            } else {
-                null
-            }
-
-        if (!running) {
-            policy.proxyChangeDebouncer.reset()
-            startInternal(context)
-            return
-        }
-        if (!desiredOptions.requiresRestart(runningGuiPort, appliedLaunchOptions, runningLaunchHash)) {
-            policy.proxyChangeDebouncer.reset()
-            return
-        }
-
-        val redactedProxy = SyncthingEnvHelper.redactProxy(desiredOptions.proxy)
-        val isDynamicProxyOnly =
-            !immediateProxyChange &&
-                policy.isProxyEnabled(context) &&
-                SyncthingEnvHelper.isM2mProxyTarget(currentConfig.proxy) &&
-                desiredOptions.isProxyOnlyChangeFrom(appliedLaunchOptions, runningGuiPort)
-        if (isDynamicProxyOnly) {
-            val decision =
-                policy.proxyChangeDebouncer.evaluate(
-                    currentValue = appliedLaunchOptions?.proxy.orEmpty(),
-                    targetValue = desiredOptions.proxy,
-                    nowMs = SystemClock.elapsedRealtime(),
-                )
-            if (!decision.shouldApply) {
-                if (decision.justChanged) {
-                    LogManager.logInfo(
-                        TAG,
-                        "检测到内置 m2m 代理变化（目标=${redactedProxy.ifEmpty { "直连" }}），防抖 ${PROXY_CHANGE_DEBOUNCE_MS / 1000}s 后复检生效",
-                    )
-                    // 主动排程防抖到期复检，避免干等下一轮 40s 系统大 Tick
-                    policy.scheduleDebouncedSyncLocked(PROXY_CHANGE_DEBOUNCE_MS + 200L) {
-                        if (!hostShuttingDown) {
-                            evaluateAndSyncLocked(
-                                context = context.applicationContext,
-                                immediateProxyChange = false,
-                            )
-                        }
-                    }
-                }
-                return
-            }
-        }
-
-        LogManager.logInfo(
-            TAG,
-            "Syncthing 运行参数已变更（guiPort=${desiredOptions.guiPort}, localDiscovery=${desiredOptions.localDiscovery}, proxy=${redactedProxy.ifEmpty { "direct" }}, envCount=${desiredOptions.env.size}），重启进程生效",
-        )
-        if (stopAndWaitInternal(context, STOP_WAIT_MS)) {
-            policy.proxyChangeDebouncer.reset()
-            startInternal(context)
-        } else {
-            LogManager.logWarn(TAG, "Syncthing 参数变更重启前停机超时，延后至下一周期重试")
-        }
+        syncExecutor.evaluateAndSyncLocked(context, immediateProxyChange)
     }
 
     private fun startInternal(context: Context) {

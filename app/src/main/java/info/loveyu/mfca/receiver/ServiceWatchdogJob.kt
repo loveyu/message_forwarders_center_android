@@ -79,6 +79,12 @@ class ServiceWatchdogJob : JobService() {
             LogManager.logDebug("WATCHDOG", "Watchdog job cancelled (user-initiated stop)")
         }
 
+        fun cancelBootRetry(context: Context) {
+            val scheduler =
+                context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+            scheduler.cancel(BOOT_RETRY_JOB_ID)
+        }
+
         fun currentBootCount(context: Context): Int {
             return runCatching {
                 Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)

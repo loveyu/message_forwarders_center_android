@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
@@ -19,12 +19,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,10 +42,13 @@ import kotlinx.coroutines.withContext
 
 /** DNS 主动查询、debug 日志快捷切换与 DNS 日志入口 Tab。 */
 @Composable
-internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
+internal fun M2mDnsTab(
+    apiReady: Boolean = true,
+    onShowMessage: (String) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val uiState by M2mManager.state.collectAsState()
+    val uiState by M2mManager.state.collectAsStateWithLifecycle()
     var domain by remember { mutableStateOf("example.com") }
     var recordType by remember { mutableStateOf("A") }
     var querying by remember { mutableStateOf(false) }
@@ -58,7 +61,7 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
 
     fun doQuery() {
         val target = domain.trim()
-        if (target.isEmpty()) return
+        if (target.isEmpty() || querying || !apiReady) return
         scope.launch {
             querying = true
             errorText = null
@@ -73,6 +76,7 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
     }
 
     fun toggleLogLevel(target: M2mLogLevel) {
+        if (switchingLog || !apiReady) return
         scope.launch {
             switchingLog = true
             val res = withContext(Dispatchers.IO) { M2mManager.applyRuntimeLogLevel(target) }
@@ -111,14 +115,14 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!isDebugLog) {
                             Button(
-                                enabled = !switchingLog,
+                                enabled = apiReady && !switchingLog,
                                 onClick = { toggleLogLevel(M2mLogLevel.debug) },
                             ) {
                                 Text("切换 debug")
                             }
                         } else {
                             OutlinedButton(
-                                enabled = !switchingLog,
+                                enabled = apiReady && !switchingLog,
                                 onClick = { toggleLogLevel(M2mLogLevel.info) },
                             ) {
                                 Text("切回 info")
@@ -140,6 +144,13 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
                     }
                 }
             }
+        }
+
+        item {
+            M2mDnsRulesCard(
+                effectiveDns = uiState.effectiveDns,
+                isDnsOutOfSync = uiState.isDnsOutOfSync,
+            )
         }
 
         item {
@@ -173,11 +184,17 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
                         }
                     }
                     Button(
-                        enabled = !querying && domain.isNotBlank(),
+                        enabled = apiReady && !querying && domain.isNotBlank(),
                         onClick = ::doQuery,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (querying) "查询中..." else "查询")
+                        Text(
+                            when {
+                                !apiReady -> "核心未就绪"
+                                querying -> "查询中..."
+                                else -> "查询"
+                            },
+                        )
                     }
                     if (querying) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -210,7 +227,10 @@ internal fun M2mDnsTab(onShowMessage: (String) -> Unit) {
                     )
                 }
             } else {
-                items(res.answers) { ans ->
+                itemsIndexed(
+                    items = res.answers,
+                    key = { idx, ans -> "$idx:${ans.name}:${ans.type}:${ans.data}:${ans.ttl}" },
+                ) { _, ans ->
                     ElevatedCard(shape = RoundedCornerShape(10.dp)) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),

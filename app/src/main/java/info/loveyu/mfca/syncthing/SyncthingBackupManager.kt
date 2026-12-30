@@ -294,8 +294,11 @@ internal object SyncthingBackupManager {
         val buf = ByteArray(16 * 1024)
         var totalWritten = 0L
         for (h in zf.fileHeaders) {
-            val relName = h.fileName.replace('\\', '/').trimStart('/')
-            if (relName.isEmpty()) continue
+            var relName = h.fileName.replace('\\', '/').trimStart('/')
+            while (relName.startsWith("./")) {
+                relName = relName.removePrefix("./")
+            }
+            if (relName.isEmpty() || relName == ".") continue
             val outFile = File(stagingDir, relName)
             val canon = outFile.canonicalPath
             require(canon.startsWith(stagingPrefix)) {

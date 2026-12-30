@@ -116,11 +116,12 @@ class WebSocketOutput(
             return SendResult.FAIL_FAST
         }
 
+        if (!LinkManager.shouldEnableLink(config.linkId)) {
+            LogManager.logDebug("WS", "[$name] Skipping: link network conditions not met")
+            return SendResult.SKIP
+        }
+
         if (!link.isConnected()) {
-            if (!LinkManager.shouldEnableLink(config.linkId)) {
-                LogManager.logDebug("WS", "[$name] Skipping: link network conditions not met")
-                return SendResult.SKIP
-            }
             if (link.isConnecting()) {
                 LogManager.logDebug("WS", "[$name] Skipping: link is connecting")
                 return SendResult.RETRY

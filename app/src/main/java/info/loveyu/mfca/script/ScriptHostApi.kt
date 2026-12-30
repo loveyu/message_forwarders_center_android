@@ -22,6 +22,17 @@ import org.json.JSONObject
 internal class ScriptHostApi(
     private val context: Context,
 ) {
+    companion object {
+        internal const val MAX_HOST_LOG_CHARS = 4_096
+        internal const val MAX_HOST_LOG_FORWARDS = 200
+
+        /** 截断并脱敏脚本日志，防止单次脚本循环刷屏或泄露凭据至全局 LogManager。 */
+        internal fun sanitizeLogMessage(raw: String): String {
+            val clipped = if (raw.length > MAX_HOST_LOG_CHARS) raw.take(MAX_HOST_LOG_CHARS) + "…(truncated)" else raw
+            return info.loveyu.mfca.util.SensitiveRedactor.redactText(clipped)
+        }
+    }
+
     private val storage = ScriptStorage(context)
 
     suspend fun install(
@@ -83,6 +94,7 @@ internal class ScriptHostApi(
         logs: MutableList<String>,
         control: ScriptExecutionControl,
     ) {
+        val forwardedLogCount = java.util.concurrent.atomic.AtomicInteger(0)
         quickJs.define("__fgHost") {
             function("getCurrentWifi") {
                 WifiEventMonitor.getCurrentWifi(context)?.toJsonString()
@@ -186,13 +198,21 @@ internal class ScriptHostApi(
             }
             function("log") { args ->
                 val level = args.getOrNull(0)?.toString() ?: "INFO"
-                val msg = args.getOrNull(1)?.toString().orEmpty()
-                logs += "[$level] $msg"
-                when (level) {
-                    "DEBUG" -> LogManager.logDebug("SCRIPT", "[${execCtx.scriptName}] $msg")
-                    "WARN" -> LogManager.logWarn("SCRIPT", "[${execCtx.scriptName}] $msg")
-                    "ERROR" -> LogManager.logError("SCRIPT", "[${execCtx.scriptName}] $msg")
-                    else -> LogManager.logInfo("SCRIPT", "[${execCtx.scriptName}] $msg")
+                val safeMsg = sanitizeLogMessage(args.getOrNull(1)?.toString().orEmpty())
+                logs += "[$level] $safeMsg"
+                val count = forwardedLogCount.incrementAndGet()
+                if (count <= MAX_HOST_LOG_FORWARDS) {
+                    when (level) {
+                        "DEBUG" -> LogManager.logDebug("SCRIPT", "[${execCtx.scriptName}] $safeMsg")
+                        "WARN" -> LogManager.logWarn("SCRIPT", "[${execCtx.scriptName}] $safeMsg")
+                        "ERROR" -> LogManager.logError("SCRIPT", "[${execCtx.scriptName}] $safeMsg")
+                        else -> LogManager.logInfo("SCRIPT", "[${execCtx.scriptName}] $safeMsg")
+                    }
+                } else if (count == MAX_HOST_LOG_FORWARDS + 1) {
+                    LogManager.logWarn(
+                        "SCRIPT",
+                        "[${execCtx.scriptName}] 脚本日志转发已达上限 ($MAX_HOST_LOG_FORWARDS 条)，本次执行后续日志不再写入全局日志",
+                    )
                 }
             }
         }

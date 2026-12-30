@@ -1,6 +1,8 @@
 package info.loveyu.mfca.m2m.config
 
 import android.content.Context
+import info.loveyu.mfca.m2m.core.M2mDnsResolver
+import info.loveyu.mfca.m2m.models.M2mEffectiveDnsConfig
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuleMode
 import info.loveyu.mfca.m2m.service.MfcaM2mService
@@ -16,6 +18,13 @@ object M2mProfileManager {
     private val loadSettings = LoadSettings.builder().build()
     private val dumpSettings = DumpSettings.builder().build()
 
+    /** 返回指定候选生成的运行时 `.runtime.yaml` 文件（不存在时返回 null）。 */
+    fun getRuntimeProfileFile(context: Context, candidateName: String): File? {
+        val safeName = SensitiveRedactor.sanitizeSafeFileName(candidateName)
+        val file = File(File(context.filesDir, "vpn/profiles"), "$safeName.runtime.yaml")
+        return file.takeIf { it.exists() && it.isFile }
+    }
+
     fun buildRuntimeProfile(
         context: Context,
         candidateName: String,
@@ -27,6 +36,7 @@ object M2mProfileManager {
         logLevel: M2mLogLevel? = null,
         externalProxyPorts: List<Int> = emptyList(),
         dnsListenPort: Int = MfcaM2mService.M2M_DNS_PORT,
+        effectiveDns: M2mEffectiveDnsConfig = M2mEffectiveDnsConfig.EMPTY,
     ): Result<File> {
         return runCatching {
             val targetDir = File(context.filesDir, "vpn/profiles")
@@ -43,6 +53,7 @@ object M2mProfileManager {
                     logLevel,
                     externalProxyPorts,
                     dnsListenPort,
+                    effectiveDns,
                 )
             val tmpFile = File(targetDir, ".$safeName.runtime.${System.nanoTime()}.tmp")
             try {
@@ -69,6 +80,7 @@ object M2mProfileManager {
         logLevel: M2mLogLevel? = null,
         externalProxyPorts: List<Int> = emptyList(),
         dnsListenPort: Int = MfcaM2mService.M2M_DNS_PORT,
+        effectiveDns: M2mEffectiveDnsConfig = M2mEffectiveDnsConfig.EMPTY,
     ): String {
         val root =
             Load(loadSettings).loadFromString(source) as? Map<*, *>
@@ -174,6 +186,7 @@ object M2mProfileManager {
                 "https://dns.alidns.com/dns-query",
             )
         }
+        applyEffectiveDnsOverrides(normalized, dns, effectiveDns)
         normalized["dns"] = dns
 
         // Fallback: inject default relative paths if source config has no geoip/geosite
@@ -185,6 +198,70 @@ object M2mProfileManager {
         }
 
         return Dump(dumpSettings).dumpToString(normalized)
+    }
+
+    private fun applyEffectiveDnsOverrides(
+        normalized: LinkedHashMap<String, Any?>,
+        dns: LinkedHashMap<String, Any?>,
+        effectiveDns: M2mEffectiveDnsConfig,
+    ) {
+        if (effectiveDns.isEmpty) return
+
+        if (effectiveDns.hosts.isNotEmpty()) {
+            val overrideHostKeys = effectiveDns.hosts.keys.map(M2mDnsResolver::normalizeHostKey).toSet()
+            val mergedHosts = LinkedHashMap<String, Any?>()
+            copyYamlMap(normalized["hosts"]).forEach { (k, v) ->
+                if (M2mDnsResolver.normalizeHostKey(k) !in overrideHostKeys) {
+                    mergedHosts[k] = v
+                }
+            }
+            effectiveDns.hosts.forEach { (domain, values) ->
+                if (values.isNotEmpty()) {
+                    mergedHosts[domain] = if (values.size == 1) values.first() else values
+                }
+            }
+            normalized["hosts"] = mergedHosts
+            // 显式开启 use-hosts，避免源配置显式设置 use-hosts: false 导致注入的 hosts 静默不生效
+            dns["use-hosts"] = true
+        }
+
+        if (effectiveDns.nameserverPolicy.isNotEmpty()) {
+            // mihomo 按声明顺序匹配 nameserver-policy，须将 FlowGate 规则前置于源订阅之前并去重大小写变体
+            val overridePolicyKeys = effectiveDns.nameserverPolicy.keys.map(M2mDnsResolver::normalizePolicyKey).toSet()
+            val mergedPolicy = LinkedHashMap<String, Any?>()
+            effectiveDns.nameserverPolicy.forEach { (pattern, values) ->
+                if (values.isNotEmpty()) {
+                    mergedPolicy[pattern] = if (values.size == 1) values.first() else values
+                }
+            }
+            copyYamlMap(dns["nameserver-policy"]).forEach { (k, v) ->
+                if (M2mDnsResolver.normalizePolicyKey(k) !in overridePolicyKeys) {
+                    mergedPolicy[k] = v
+                }
+            }
+            dns["nameserver-policy"] = mergedPolicy
+            // 避免源订阅配置 direct-nameserver 后，直连流量绕过 nameserver-policy
+            dns["direct-nameserver-follow-policy"] = true
+        }
+
+        if (effectiveDns.directRules.isNotEmpty()) {
+            val directSetLower = effectiveDns.directRules.map { it.lowercase() }.toSet()
+            val existingRules =
+                (normalized["rules"] as? List<*>)
+                    ?.filterNot { it is String && it.trim().lowercase() in directSetLower }
+                    .orEmpty()
+            normalized["rules"] = effectiveDns.directRules + existingRules
+        }
+    }
+
+    private fun copyYamlMap(raw: Any?): LinkedHashMap<String, Any?> {
+        val result = LinkedHashMap<String, Any?>()
+        (raw as? Map<*, *>)?.forEach { (key, value) ->
+            if (key != null) {
+                result[key.toString()] = normalizeYamlValue(value)
+            }
+        }
+        return result
     }
 
     private fun normalizeYamlValue(value: Any?): Any? {

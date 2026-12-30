@@ -5,6 +5,7 @@
 | `version` | string |  | `` | Config version identifier |
 | `networkGroups` | object |  |  | WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wifiGroup=... 复用） |
 | `appMatchProfiles` | object |  |  | 全局 m2m 分应用匹配方案定义（客户端可手动切换全局方案，并可按方案覆盖修改） |
+| `m2mDns` | list[object] |  |  | 按网络条件生效的 m2m 域名固定 IP（hosts）与指定上游 DNS（nameserverPolicy）规则；m2m 未启用或未使用时自动忽略 |
 | `plugin` | object |  |  | 插件下载配置 |
 | `scheduler` | object |  |  | Unified scheduler configuration |
 | `geo` | object |  |  | Global geo data file download URLs |
@@ -40,6 +41,45 @@ WiFi 分组定义（可同时包含 ssid 与 bssid 列表，供 when/deny 的 wi
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|:----:|--------|------|
 | `*` | any |  |  | 方案对象：{ mode: acceptAll\|include\|exclude, packages: [...] } |
+
+## `m2mDns`
+
+按网络条件生效的 m2m 域名固定 IP（hosts）与指定上游 DNS（nameserverPolicy）规则；m2m 未启用或未使用时自动忽略
+
+- **Type**: list[object]
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `name` | string |  |  | 可选规则名称，用于日志与 DNS 页面展示 |
+| `enabled` | boolean |  | `true` | 是否启用该条规则 |
+| `when` | string |  |  | 生效网络条件（复用 wifiGroup/ssid/bssid/network/ipRanges 语法；留空表示全部网络生效） |
+| `deny` | string |  |  | 禁用网络条件（命中时跳过该条规则） |
+| `direct` | boolean |  | `false` | 是否为本条规则中的 hosts 与 nameserverPolicy 域名在 mihomo rules 顶部自动插入 DIRECT 直连规则 |
+| `hosts` | object |  |  | 域名固定 IP 映射（合并写入 mihomo 顶层 hosts 并强制 dns.use-hosts=true），值为单个 IP 字符串或 IP 列表 |
+| `nameserverPolicy` | object |  |  | 按域名指定上游 DNS（合并写入 mihomo dns.nameserver-policy），值为单个 DNS 地址字符串或列表 |
+
+### `hosts`
+
+域名固定 IP 映射（合并写入 mihomo 顶层 hosts 并强制 dns.use-hosts=true），值为单个 IP 字符串或 IP 列表
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | 单个 IP/域名字符串或字符串列表（支持精确域名与 *. / +. 通配符） |
+
+### `nameserverPolicy`
+
+按域名指定上游 DNS（合并写入 mihomo dns.nameserver-policy），值为单个 DNS 地址字符串或列表
+
+- **Type**: object
+
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|:----:|--------|------|
+| `*` | any |  |  | 单个 DNS 地址字符串或字符串列表（如 10.10.0.53、https://...、tls://...） |
 
 ## `plugin`
 

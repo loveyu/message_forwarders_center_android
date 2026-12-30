@@ -126,22 +126,56 @@ internal class ForwardServiceTickController(
                             if (!ForwardService.isRunning) return@schedule
                             // 防抖到期前重新采样最新网络状态，防止 5s 内网络恢复后凭过期快照误切
                             M2mManager.refresh()
-                            val state = M2mManager.state.value
-                            if (state.isEnabled) {
-                                val recheckTarget = state.activeCandidateName
-                                if (recheckTarget == null && !state.hasActiveNetwork && state.runningCandidateName != null) {
-                                    return@schedule
-                                }
-                                if (M2mManager.checkSwitchDebounceRemainingMs(recheckTarget) <= 0L) {
-                                    MfcaM2mService.sync(appCtx)
-                                }
-                            }
+                            evaluateAndDispatchM2mSync(appCtx)
                         },
                         delayMs,
                         TimeUnit.MILLISECONDS,
                     )
             } catch (_: java.util.concurrent.RejectedExecutionException) {
             }
+        }
+    }
+
+    /** 统一评估 M2M 自动切换/DNS 防抖并决定是否调度复检或触发同步（onTick 与防抖回调共用）。 */
+    private fun evaluateAndDispatchM2mSync(appCtx: Context) {
+        val state = M2mManager.state.value
+        if (!state.isEnabled) {
+            cancelM2mDebounceRecheck()
+            return
+        }
+        // 正在准备/启停中时不排队派发新 sync，避免瞬态切网绕过防抖并在当前会话结束后立刻重复重启
+        if (state.isBusy) {
+            return
+        }
+        val target = state.activeCandidateName
+        if (target == null && !state.hasActiveNetwork && state.runningCandidateName != null) {
+            // 地铁等短暂无网期间保持原运行态不拆 TUN，取消待切换定时
+            cancelM2mDebounceRecheck()
+            return
+        }
+        val remainingMs =
+            M2mManager.checkSwitchDebounceRemainingMs(
+                targetCandidateName = target,
+                targetDnsFingerprint = state.effectiveDns.fingerprint,
+            )
+        if (remainingMs > 0L) {
+            // 5 秒防抖到期后再触发一次同步确认，避免网络抖动反复重建 TUN（支持 A→B→C 连续切网重排）
+            scheduleM2mDebounceRecheck(appCtx, remainingMs + 100L)
+            return
+        }
+        cancelM2mDebounceRecheck()
+        val alreadyHealthyRunning =
+            target != null &&
+                target == state.runningCandidateName &&
+                !state.isDnsOutOfSync &&
+                state.runtimeStatus == M2mRuntimeStatus.running
+        val alreadyIdleNoMatch =
+            target == null &&
+                state.runningCandidateName == null &&
+                state.runtimeStatus == M2mRuntimeStatus.idle &&
+                state.candidates.none { it.config.enabled && it.networkMatched && !it.configCacheState.isCached }
+        if (!alreadyHealthyRunning && !alreadyIdleNoMatch) {
+            MfcaM2mService.sync(appCtx)
         }
     }
 
@@ -239,37 +273,9 @@ internal class ForwardServiceTickController(
                     Thread({
                         try {
                             M2mManager.refresh()
-                            val state = M2mManager.state.value
-                            if (state.isEnabled) {
-                                val target = state.activeCandidateName
-                                if (target == null && !state.hasActiveNetwork && state.runningCandidateName != null) {
-                                    // 地铁等短暂无网期间保持原运行态不拆 TUN，取消待切换定时
-                                    cancelM2mDebounceRecheck()
-                                } else {
-                                    val remainingMs = M2mManager.checkSwitchDebounceRemainingMs(target)
-                                    if (remainingMs <= 0L) {
-                                        cancelM2mDebounceRecheck()
-                                        // needsRestart=true 表示等待显式重启；同候选已健康运行时不发无意义的 forceRestart=false sync
-                                        val alreadyHealthyRunning =
-                                            target != null &&
-                                                target == state.runningCandidateName &&
-                                                state.runtimeStatus == M2mRuntimeStatus.running
-                                        val alreadyIdleNoMatch =
-                                            target == null &&
-                                                state.runningCandidateName == null &&
-                                                state.runtimeStatus == M2mRuntimeStatus.idle &&
-                                                state.candidates.none { it.config.enabled && it.networkMatched && !it.configCacheState.isCached }
-                                        if (!alreadyHealthyRunning && !alreadyIdleNoMatch) {
-                                            MfcaM2mService.sync(appCtx)
-                                        }
-                                    } else {
-                                        // 5 秒防抖到期后再触发一次同步确认，避免网络抖动反复重建 TUN
-                                        scheduleM2mDebounceRecheck(appCtx, remainingMs + 100L)
-                                    }
-                                }
+                            evaluateAndDispatchM2mSync(appCtx)
+                            if (M2mManager.state.value.isEnabled) {
                                 MfcaM2mService.tryApplyPendingLogLevel()
-                            } else {
-                                cancelM2mDebounceRecheck()
                             }
                         } catch (e: Exception) {
                             LogManager.logWarn("SERVICE", "Async M2M sync tick error: ${e.message}")

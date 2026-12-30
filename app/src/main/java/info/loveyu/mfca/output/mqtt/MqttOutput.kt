@@ -76,7 +76,7 @@ class MqttOutput(
                         SendResult.FAIL_FAST -> {
                             deliverOnce(
                                 info.loveyu.mfca.output.OutputResult.Failure(
-                                    error = "MQTT output [$name] permanent configuration error",
+                                    error = "MQTT output [$name] non-retryable failure (config or maxPacketBytes limit)",
                                     retryable = false,
                                 ),
                             )
@@ -131,11 +131,24 @@ class MqttOutput(
             return SendResult.FAIL_FAST
         }
 
+        // 单包上限保护：超限包直接 FAIL_FAST，防止撞击 Broker max_packet_size 引发共享链路断连重连风暴
+        val estimatedPacketBytes = topic.toByteArray(Charsets.UTF_8).size.toLong() + item.data.size.toLong() + 16L
+        val maxPacketBytes = link.maxPacketBytes.toLong()
+        if (estimatedPacketBytes > maxPacketBytes) {
+            LogManager.logWarn(
+                "MQTT",
+                "[$name] Rejecting oversized payload on $topic: estimated=${estimatedPacketBytes}B > maxPacketBytes=${maxPacketBytes}B (data=${item.data.size}B)",
+            )
+            return SendResult.FAIL_FAST
+        }
+
+        // 无论 link 是否仍处于半开已连态，发送前先校验链路网络条件，防止切网窗口向失效连接发包并污染失败队列
+        if (!LinkManager.shouldEnableLink(config.linkId)) {
+            LogManager.logDebug("MQTT", "[$name] Skipping: link network conditions not met")
+            return SendResult.SKIP
+        }
+
         if (!link.isConnected()) {
-            if (!LinkManager.shouldEnableLink(config.linkId)) {
-                LogManager.logDebug("MQTT", "[$name] Skipping: link network conditions not met")
-                return SendResult.SKIP
-            }
             if (link.isConnecting()) {
                 LogManager.logDebug("MQTT", "[$name] Skipping: link is connecting")
                 return SendResult.RETRY
@@ -148,13 +161,16 @@ class MqttOutput(
 
         val qos = config.qos ?: 1
         val retain = config.retain
+        // 按每 256KB 线性放宽 ACK 预算，封顶 50s（严格低于队列 90s 消费超时，且 950KB 大包不再退化为 10s）
+        val extraTimeoutMs = ((item.data.size.toLong() + 262_143L) / 262_144L) * 4_000L
+        val publishTimeoutMs = (10_000L + extraTimeoutMs).coerceAtMost(50_000L)
         if (LogManager.isDebugEnabled()) {
             LogManager.logDebug(
                 "MQTT",
-                "[$name] Publishing to $topic qos=$qos retain=$retain dataLen=${item.data.size}",
+                "[$name] Publishing to $topic qos=$qos retain=$retain dataLen=${item.data.size} timeoutMs=$publishTimeoutMs",
             )
         }
-        return if (link.sendToTopicAwait(topic, item.data, qos, retain)) SendResult.SUCCESS else SendResult.RETRY
+        return if (link.sendToTopicAwait(topic, item.data, qos, retain, publishTimeoutMs)) SendResult.SUCCESS else SendResult.RETRY
     }
 
     private fun handleOnFailureQueue(item: QueueItem) {

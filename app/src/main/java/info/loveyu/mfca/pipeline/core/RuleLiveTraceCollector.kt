@@ -55,7 +55,7 @@ internal class RuleLiveTraceCollector(
     }
 
     fun recordCallError(stepCount: Int, error: Exception) {
-        val msg = error.message ?: error::class.java.simpleName
+        val msg = info.loveyu.mfca.util.SensitiveRedactor.redactText(error.message ?: error::class.java.simpleName)
         callTrace =
             JSONObject().apply {
                 put("executed", true)
@@ -109,12 +109,19 @@ internal class RuleLiveTraceCollector(
         }
     }
 
-    fun recordEnrich(spec: String, applied: Boolean, currentData: ByteArray? = null, error: String? = null) {
+    fun recordEnrich(
+        spec: String,
+        applied: Boolean,
+        currentData: ByteArray? = null,
+        error: String? = null,
+        blocked: Boolean = false,
+    ) {
         enrichTrace =
             JSONObject().apply {
                 put("spec", spec)
                 put("applied", applied)
                 if (applied && currentData != null) put("outputPreview", previewBytes(currentData))
+                if (blocked) put("blocked", true)
                 if (error != null) put("error", error)
             }
         if (error != null) {
@@ -123,7 +130,7 @@ internal class RuleLiveTraceCollector(
                 status = "error",
                 ruleName = ruleName,
                 stepIndex = currentStepIndex,
-                detail = "enrich [$spec] failed: $error",
+                detail = if (blocked) "enrich [$spec] blocked: $error" else "enrich [$spec] failed: $error",
             )
         }
     }

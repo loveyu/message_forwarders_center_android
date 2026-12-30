@@ -10,106 +10,7 @@ import info.loveyu.mfca.pipeline.expression.evaluateDecodePipeline
 import info.loveyu.mfca.pipeline.expression.executeTwoPhaseFilter
 import info.loveyu.mfca.service.ForwardService
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
 import org.json.JSONObject
-
-private const val MAX_PREVIEW_CHARS = 512
-
-// ── 追踪数据模型 ──
-
-internal data class RuleTraceResult(
-    val source: String,
-    val dryRun: Boolean,
-    val executeCalls: Boolean,
-    val elapsedMs: Long,
-    val matchedRules: List<RuleExecutionTrace>,
-) {
-    fun toJson(): JSONObject =
-        JSONObject().apply {
-            put("source", source)
-            put("dryRun", dryRun)
-            put("executeCalls", executeCalls)
-            put("elapsedMs", elapsedMs)
-            put("matchedRuleCount", matchedRules.size)
-            put("rules", JSONArray(matchedRules.map { it.toJson() }))
-        }
-}
-
-internal data class RuleExecutionTrace(
-    val ruleName: String,
-    val steps: List<StepTrace>,
-    val error: String? = null,
-    val skippedReason: String? = null,
-) {
-    fun toJson(): JSONObject =
-        JSONObject().apply {
-            put("ruleName", ruleName)
-            put("stepCount", steps.size)
-            if (error != null) put("error", error)
-            if (skippedReason != null) put("skippedReason", skippedReason)
-            put("steps", JSONArray(steps.map { it.toJson() }))
-        }
-}
-
-internal data class StepTrace(
-    val stepIndex: Int,
-    val call: JSONObject? = null,
-    val decode: JSONObject? = null,
-    val detect: JSONObject? = null,
-    val enrich: JSONObject? = null,
-    val filter: JSONObject? = null,
-    val transform: JSONObject? = null,
-    val skipped: Boolean = false,
-    val breakTriggered: Boolean = false,
-    val outputs: List<OutputTrace> = emptyList(),
-) {
-    fun toJson(): JSONObject =
-        JSONObject().apply {
-            put("stepIndex", stepIndex)
-            if (call != null) put("call", call)
-            if (decode != null) put("decode", decode)
-            if (detect != null) put("detect", detect)
-            if (enrich != null) put("enrich", enrich)
-            if (filter != null) put("filter", filter)
-            if (transform != null) put("transform", transform)
-            put("skipped", skipped)
-            put("breakTriggered", breakTriggered)
-            put("outputs", JSONArray(outputs.map { it.toJson() }))
-        }
-}
-
-internal data class OutputTrace(
-    val name: String,
-    val found: Boolean,
-    val type: String? = null,
-    val available: Boolean = false,
-    val queueName: String? = null,
-    val status: String,
-    val reason: String? = null,
-    val elapsedMs: Long? = null,
-    val dataLength: Int = 0,
-    val dataPreview: String? = null,
-    val headers: Map<String, String> = emptyMap(),
-) {
-    fun toJson(): JSONObject =
-        JSONObject().apply {
-            put("name", name)
-            put("found", found)
-            if (type != null) put("type", type)
-            put("available", available)
-            if (queueName != null) put("queueName", queueName)
-            put("status", status)
-            if (reason != null) put("reason", reason)
-            if (elapsedMs != null) put("elapsedMs", elapsedMs)
-            put("dataLength", dataLength)
-            if (dataPreview != null) put("dataPreview", dataPreview)
-            if (headers.isNotEmpty()) {
-                val hdr = JSONObject()
-                info.loveyu.mfca.util.SensitiveRedactor.redactHeaders(headers).forEach { (k, v) -> hdr.put(k, v) }
-                put("headers", hdr)
-            }
-        }
-}
 
 // ── 规则管道追踪执行 ──
 
@@ -148,7 +49,7 @@ internal fun RuleEngine.traceMessage(
                 RuleExecutionTrace(
                     ruleName = rule.name,
                     steps = emptyList(),
-                    error = e.message ?: e::class.java.simpleName,
+                    error = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName),
                 )
             }
         }
@@ -195,9 +96,10 @@ private fun RuleEngine.traceRule(
         var filterTrace: JSONObject? = null
         var transformTrace: JSONObject? = null
 
-        // 1. call 步骤
+        // 1. call 步骤（dryRun 即使勾选 executeCalls 也隔离本地 shell 写副作用命令）
         if (transform?.call != null) {
-            if (!dryRun || executeCalls) {
+            val hasShellCall = callHandler.hasShellCall(transform.call)
+            if (!dryRun || (executeCalls && !hasShellCall)) {
                 try {
                     val (newData, newHeaders) =
                         callHandler.executeCallStepsSync(
@@ -227,7 +129,7 @@ private fun RuleEngine.traceRule(
                         JSONObject().apply {
                             put("executed", true)
                             put("stepCount", transform.call.size)
-                            put("error", e.message ?: e::class.java.simpleName)
+                            put("error", info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName))
                         }
                 }
             } else {
@@ -235,7 +137,7 @@ private fun RuleEngine.traceRule(
                     JSONObject().apply {
                         put("executed", false)
                         put("stepCount", transform.call.size)
-                        put("skippedReason", "dry_run")
+                        put("skippedReason", if (dryRun && executeCalls && hasShellCall) "dry_run_shell_blocked" else "dry_run")
                     }
             }
         }
@@ -276,14 +178,17 @@ private fun RuleEngine.traceRule(
             }
         }
 
-        // 4. enrich 步骤
+        // 4. enrich 步骤（dryRun 下即使勾选 executeCalls 也强制隔离带外部写副作用的 Enricher，防覆盖线上中继槽位/写库）
         if (!skipStep && transform?.enrich != null) {
-            if (dryRun && !executeCalls) {
+            val enrichType = transform.enrich.substringBefore(':').trim()
+            val targetEnricher = enrichers[enrichType]
+            val blockedByDryRunSideEffect = dryRun && targetEnricher?.hasWriteSideEffect == true
+            if ((dryRun && !executeCalls) || blockedByDryRunSideEffect) {
                 enrichTrace =
                     JSONObject().apply {
                         put("spec", transform.enrich)
                         put("applied", false)
-                        put("skippedReason", "dry_run")
+                        put("skippedReason", if (blockedByDryRunSideEffect) "dry_run_side_effect" else "dry_run")
                     }
             } else {
                 try {
@@ -313,7 +218,7 @@ private fun RuleEngine.traceRule(
                             put("spec", transform.enrich)
                             put("applied", false)
                             put("blocked", true)
-                            put("error", e.message ?: e::class.java.simpleName)
+                            put("error", info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName))
                         }
                     skipStep = true
                 } catch (e: Exception) {
@@ -321,7 +226,7 @@ private fun RuleEngine.traceRule(
                         JSONObject().apply {
                             put("spec", transform.enrich)
                             put("applied", false)
-                            put("error", e.message ?: e::class.java.simpleName)
+                            put("error", info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName))
                         }
                 }
             }
@@ -329,13 +234,32 @@ private fun RuleEngine.traceRule(
 
         // 5. filter 步骤
         if (!skipStep && transform?.filter != null) {
+            val trackClipboard =
+                !dryRun &&
+                    (transform.filter!!.contains("clipboardUpdateBefore") ||
+                        transform.filter!!.contains("clipboardNew"))
+            val checkedTexts = if (trackClipboard) linkedSetOf<String>() else null
             val passed =
-                expressionEngine.executeTwoPhaseFilter(
-                    transform.filter!!,
-                    currentJson,
-                    currentData,
-                    currentHeaders,
-                )
+                if (checkedTexts != null) {
+                    clipboardCheckedTexts.set(checkedTexts)
+                    try {
+                        expressionEngine.executeTwoPhaseFilter(
+                            transform.filter!!,
+                            currentJson,
+                            currentData,
+                            currentHeaders,
+                        )
+                    } finally {
+                        clipboardCheckedTexts.remove()
+                    }
+                } else {
+                    expressionEngine.executeTwoPhaseFilter(
+                        transform.filter!!,
+                        currentJson,
+                        currentData,
+                        currentHeaders,
+                    )
+                }
             filterTrace =
                 JSONObject().apply {
                     put("spec", transform.filter)
@@ -343,11 +267,12 @@ private fun RuleEngine.traceRule(
                 }
             if (!passed) {
                 skipStep = true
-            } else if (
-                !dryRun &&
-                    (transform.filter!!.contains("clipboardUpdateBefore") || transform.filter!!.contains("clipboardNew"))
-            ) {
-                ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
+            } else if (checkedTexts != null) {
+                if (checkedTexts.isNotEmpty()) {
+                    checkedTexts.forEach { ClipboardHistoryDbHelper.updateLastPassedTime(it) }
+                } else {
+                    ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
+                }
             }
         }
 
@@ -480,20 +405,4 @@ private fun RuleEngine.traceRule(
     }
 
     return RuleExecutionTrace(ruleName = rule.name, steps = stepTraces)
-}
-
-internal fun previewBytes(data: ByteArray): String {
-    if (data.isEmpty()) return ""
-    val probeLen = minOf(data.size, 256)
-    for (i in 0 until probeLen) {
-        if (data[i].toInt() == 0) {
-            return "[binary ${data.size} bytes]"
-        }
-    }
-    val text = String(data, Charsets.UTF_8)
-    return if (text.length <= MAX_PREVIEW_CHARS) {
-        text
-    } else {
-        text.take(MAX_PREVIEW_CHARS) + "...(truncated, total=${data.size} bytes)"
-    }
 }

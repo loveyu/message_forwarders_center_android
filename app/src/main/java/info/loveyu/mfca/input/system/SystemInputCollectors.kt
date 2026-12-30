@@ -85,12 +85,12 @@ internal class SystemNetworkTowerCollector(
             ThreadPoolExecutor(
                 1,
                 1,
-                0L,
-                TimeUnit.MILLISECONDS,
+                60L,
+                TimeUnit.SECONDS,
                 LinkedBlockingQueue(64),
                 { r -> Thread(r, "sys-network-collector").apply { isDaemon = true } },
                 ThreadPoolExecutor.DiscardOldestPolicy(),
-            )
+            ).apply { allowCoreThreadTimeOut(true) }
         if (networkConfig.wifi) registerWifiCallback()
         if (networkConfig.wifi || networkConfig.bluetooth) registerBroadcastReceiver()
         if (cellTowerConfig.enabled) registerCellInfoListener()
@@ -160,7 +160,10 @@ internal class SystemNetworkTowerCollector(
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val caps = cm.getNetworkCapabilities(network)
-                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                    if (
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    ) {
                         wifiNetworks.add(network)
                         postEventTask { emitNetworkEvent(change = "wifi-connect", status = 1) }
                     }
@@ -273,7 +276,10 @@ internal class SystemNetworkTowerCollector(
     // ── WiFi Scan ──
 
     private fun startWifiScanTimer() {
-        val exec = Executors.newSingleThreadScheduledExecutor()
+        val exec =
+            Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "sys-wifi-scan").apply { isDaemon = true }
+            }
         scheduler = exec
         val intervalMs = wifiScanConfig.intervalMs.coerceAtLeast(30_000L)
         scanFuture =

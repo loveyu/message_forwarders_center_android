@@ -19,6 +19,7 @@ import java.io.File
 internal object PluginConfigStore {
     private const val TAG = "PluginManager"
     private const val MAX_PLUGIN_CONFIG_BYTES = 2L * 1024L * 1024L
+    private val SAFE_PLUGIN_NAME_REGEX = Regex("^[A-Za-z0-9._-]+$")
 
     fun getConfigPath(context: Context, pluginName: String): File =
         pluginRootDir(context, pluginName).resolve("config.json")
@@ -114,7 +115,7 @@ internal object PluginConfigStore {
         val trimmed = rawText.trim()
         require(trimmed.isNotEmpty()) { "插件配置内容为空" }
 
-        val directJson = runCatching { JSONTokener(trimmed).nextValue() }.getOrNull()
+        val directJson = info.loveyu.mfca.util.parseStrictJsonOrNull(trimmed)
         if (directJson is JSONObject || directJson is JSONArray) {
             return trimmed
         }
@@ -151,8 +152,12 @@ internal object PluginConfigStore {
         }
     }
 
-    private fun pluginRootDir(context: Context, pluginName: String): File =
-        File(context.filesDir, "plugins/$pluginName")
+    private fun pluginRootDir(context: Context, pluginName: String): File {
+        require(pluginName != "." && pluginName != ".." && SAFE_PLUGIN_NAME_REGEX.matches(pluginName)) {
+            "非法插件名: $pluginName"
+        }
+        return File(context.filesDir, "plugins/$pluginName")
+    }
 
     private fun configSourceMarkerFile(context: Context, pluginName: String): File =
         pluginRootDir(context, pluginName).resolve(".config_source_url")

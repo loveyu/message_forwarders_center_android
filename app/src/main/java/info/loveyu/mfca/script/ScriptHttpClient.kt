@@ -26,7 +26,10 @@ internal object ScriptHttpClient {
     private const val DEFAULT_TIMEOUT_MS = 10_000L
     private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 // 2MB 上限，防止大响应体 OOM
 
-    private val baseClient = OkHttpClient()
+    // 派生自 HttpOutput 共享连接池与 Dispatcher，避免额外常驻独立 OkHttp 线程池
+    private val baseClient: OkHttpClient by lazy {
+        info.loveyu.mfca.output.http.HttpOutput.newSharedClientBuilder().build()
+    }
 
     /** 执行请求并返回 JSON 字符串：`{ ok, status, url, body, headers, error? }`。 */
     fun request(
@@ -106,7 +109,15 @@ internal object ScriptHttpClient {
                 call.execute().use { resp ->
                     val respHeaders = JSONObject()
                     resp.headers.names().forEach { name ->
-                        respHeaders.put(name, resp.header(name).orEmpty())
+                        val values = resp.headers.values(name)
+                        val joined =
+                            when {
+                                values.isEmpty() -> ""
+                                values.size == 1 -> values[0]
+                                name.equals("set-cookie", ignoreCase = true) -> values.joinToString("\n")
+                                else -> values.joinToString(", ")
+                            }
+                        respHeaders.put(name, joined)
                     }
                     val (bodyText, truncated) = readBodyLimited(resp.body)
                     JSONObject()

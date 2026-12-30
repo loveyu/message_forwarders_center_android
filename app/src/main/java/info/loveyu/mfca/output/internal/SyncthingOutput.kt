@@ -121,6 +121,12 @@ internal class SyncthingOutput(
             if (delivered.compareAndSet(false, true)) callback?.invoke(ok)
         }
 
+        val eval = NetworkChecker.getEnableReason(context, config.whenCondition, config.deny)
+        if (!eval.enabled) {
+            LogManager.logDebug(TAG, "[$name] 跳过执行: output 网络条件不满足: ${eval.reason ?: "disabled"}")
+            deliverOnce(false)
+            return
+        }
         val reason = unavailableReason()
         if (reason != null) {
             LogManager.logWarn(TAG, "[$name] 跳过执行: $reason")

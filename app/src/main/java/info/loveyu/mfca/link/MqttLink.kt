@@ -46,6 +46,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
     internal val lastAckTimeoutAtMs = AtomicLong(0L)
     internal val reconnectTriggeredEpoch = AtomicLong(0L)
     @Volatile internal var effectiveMaxInflight = DEFAULT_MQTT_MAX_INFLIGHT
+    @Volatile internal var maxPacketBytes = DEFAULT_MQTT_MAX_PACKET_BYTES
     @Volatile internal var activeConnection: MqttConnectionSnapshot? = null
     private var retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS
     private var autoReconnect = true
@@ -73,6 +74,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             maxReconnectDelay = settings.maxReconnectDelay
             effectiveKeepAliveSeconds = settings.keepAliveSeconds
             effectiveMaxInflight = settings.maxInflight
+            maxPacketBytes = settings.maxPacketBytes
         }
     }
 
@@ -130,6 +132,7 @@ class MqttLink(override val config: LinkConfig, private val context: Context) : 
             val settings = resolveMqttRuntimeSettings(broker, config, DEFAULT_RETRY_INTERVAL_MS)
             effectiveKeepAliveSeconds = settings.keepAliveSeconds
             effectiveMaxInflight = settings.maxInflight
+            maxPacketBytes = settings.maxPacketBytes
             retryIntervalMs = settings.retryIntervalMs
             autoReconnect = settings.autoReconnect
             maxReconnectDelay = settings.maxReconnectDelay

@@ -20,7 +20,9 @@ import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -135,10 +137,17 @@ internal fun buildMqttDeviceId(): String {
 internal const val DEFAULT_MQTT_MAX_INFLIGHT = 64
 internal const val MIN_MQTT_MAX_INFLIGHT = 16
 internal const val MAX_MQTT_MAX_INFLIGHT = 1024
+internal const val DEFAULT_MQTT_MAX_PACKET_BYTES = 1024 * 1024
+internal const val MIN_MQTT_MAX_PACKET_BYTES = 4 * 1024
+internal const val MAX_MQTT_MAX_PACKET_BYTES = 64 * 1024 * 1024
 
 internal fun resolveMqttMaxInflight(rawValue: String?): Int =
     rawValue?.toIntOrNull()?.coerceIn(MIN_MQTT_MAX_INFLIGHT, MAX_MQTT_MAX_INFLIGHT)
         ?: DEFAULT_MQTT_MAX_INFLIGHT
+
+internal fun resolveMqttMaxPacketBytes(rawValue: String?): Int =
+    rawValue?.toIntOrNull()?.coerceIn(MIN_MQTT_MAX_PACKET_BYTES, MAX_MQTT_MAX_PACKET_BYTES)
+        ?: DEFAULT_MQTT_MAX_PACKET_BYTES
 
 /** 构建 Paho [MqttConnectOptions]（含凭据、keepAlive、maxInflight、超时与 TLS 配置）。 */
 internal fun buildMqttConnectOptions(
@@ -237,9 +246,15 @@ internal suspend fun publishMqttMessageAwait(
 
 private val mqttAsyncThreadIdx = AtomicInteger(0)
 private val mqttAsyncExecutor =
-    Executors.newFixedThreadPool(2) { runnable ->
+    ThreadPoolExecutor(
+        2,
+        2,
+        60L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(),
+    ) { runnable ->
         Thread(runnable, "mqtt-async-${mqttAsyncThreadIdx.incrementAndGet()}").apply { isDaemon = true }
-    }
+    }.apply { allowCoreThreadTimeOut(true) }
 
 /** 在受限后台线程执行 MQTT 非阻塞收尾任务（如 DNS 解析与连续 ACK 超时后的强制断连）。 */
 internal fun runMqttAsync(task: () -> Unit) {
@@ -297,6 +312,7 @@ internal data class MqttResolvedSettings(
     val clientId: String,
     val keepAliveSeconds: Int,
     val maxInflight: Int,
+    val maxPacketBytes: Int,
     val retryIntervalMs: Long,
     val autoReconnect: Boolean,
     val maxReconnectDelay: Long,
@@ -315,6 +331,7 @@ internal fun resolveMqttRuntimeSettings(
         clientId = params["clientId"] ?: config.clientId ?: buildMqttDeviceId(),
         keepAliveSeconds = MqttLink.resolveKeepAliveSeconds(params["keepAliveInterval"]),
         maxInflight = resolveMqttMaxInflight(params["maxInflight"]),
+        maxPacketBytes = resolveMqttMaxPacketBytes(params["maxPacketBytes"]),
         retryIntervalMs =
             params["reconnectInterval"]?.toLongOrNull()?.let { it * 1000 }
                 ?: (config.reconnect?.interval?.millis ?: defaultRetryIntervalMs),

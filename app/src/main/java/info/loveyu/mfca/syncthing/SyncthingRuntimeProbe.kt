@@ -1,10 +1,13 @@
 package info.loveyu.mfca.syncthing
 
+import android.app.ActivityManager
 import android.content.Context
 import info.loveyu.mfca.plugin.PluginManager
+import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.channels.OverlappingFileLockException
 import org.json.JSONObject
 
 /**
@@ -58,7 +61,7 @@ internal object SyncthingRuntimeProbe {
 
     fun isFileLockHeld(lockFile: File): Boolean {
         if (!lockFile.exists() || !lockFile.isFile) return false
-        return runCatching {
+        return try {
             RandomAccessFile(lockFile, "rw").use { raf ->
                 val fl = raf.channel.tryLock()
                 if (fl == null) {
@@ -68,6 +71,25 @@ internal object SyncthingRuntimeProbe {
                     false
                 }
             }
+        } catch (_: OverlappingFileLockException) {
+            true
+        } catch (e: Exception) {
+            // 无法安全获取或检测锁文件时 Fail-Closed，避免在持锁/建库窗口放行破坏性 SQLite 操作
+            LogManager.logWarn("SYNCTHING_PROBE", "检测文件锁异常，按已占用处理: ${e.message}")
+            true
+        }
+    }
+
+    /** 综合状态快照 PID 与本应用运行进程表判断 `:syncthing` 独立进程是否仍存活。 */
+    fun isSyncthingProcessRunning(context: Context, snapshotPid: Int = 0): Boolean {
+        val appCtx = context.applicationContext
+        if (snapshotPid > 0 && isProcessAlive(snapshotPid, appCtx.packageName)) {
+            return true
+        }
+        val expectedProcess = "${appCtx.packageName}:syncthing"
+        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        return runCatching {
+            am.runningAppProcesses?.any { it.processName == expectedProcess } == true
         }.getOrDefault(false)
     }
 
@@ -99,7 +121,7 @@ internal object SyncthingRuntimeProbe {
 
     /**
      * 导出/导入/索引重置前的硬性停机确认：
-     * 通过“状态快照 + 本地 GUI 端口探活 + syncthing.lock 文件锁”多重核验，
+     * 通过“`:syncthing` 进程存活 + 本地 GUI 端口探活 + syncthing.lock 文件锁（Fail-Closed）”多重核验，
      * 任一条件表明仍在运行即抛出异常，绝不在运行中读写 SQLite 数据库。
      */
     fun assertStoppedForDataOp(context: Context, fallbackGuiPort: Int) {
@@ -108,6 +130,10 @@ internal object SyncthingRuntimeProbe {
         val pid = snapshot?.optInt("pid", 0) ?: 0
         val guiPort = snapshot?.optInt("guiPort", fallbackGuiPort)?.takeIf { it in 1024..65535 } ?: fallbackGuiPort
         val apiKey = SyncthingConfigHelper.getOrCreateApiKey(appCtx)
+
+        if (isSyncthingProcessRunning(appCtx, pid)) {
+            throw IllegalStateException("检测到 Syncthing 独立进程仍在运行（pid=$pid），请先停止服务并等待进程退出后再执行数据操作")
+        }
 
         if (SyncthingRestClient.isAlive(guiPort, apiKey)) {
             throw IllegalStateException("检测到 Syncthing 仍在监听 127.0.0.1:$guiPort，请先停止服务后再执行数据操作")

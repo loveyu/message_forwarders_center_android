@@ -149,52 +149,75 @@ export const syncthingApi = {
   // ── Syncthing v2 原生 REST API 管理 ──────────────────────────────────────
 
   async fetchOverview(signal?: AbortSignal): Promise<SyncthingOverviewBundle> {
-    const [
-      systemStatus,
-      connections,
-      errorsResp,
-      folders,
-      devices,
-      options,
-      folderStats,
-      deviceStats,
-      pendingDevMap,
-      pendingFolderMap,
-    ] = await Promise.all([
-      stRequest<SyncthingSystemStatus>("/rest/system/status", { signal }),
-      stRequest<SyncthingConnectionsResponse>("/rest/system/connections", { signal }),
-      stRequest<{ errors?: SyncthingSystemError[] | null }>("/rest/system/error", { signal }),
-      stRequest<SyncthingFolderConfig[]>("/rest/config/folders", { signal }),
-      stRequest<SyncthingDeviceConfig[]>("/rest/config/devices", { signal }),
-      stRequest<SyncthingOptionsConfig>("/rest/config/options", { signal }),
-      stRequest<Record<string, SyncthingFolderStats>>("/rest/stats/folder", { signal }).catch(
-        (err): Record<string, SyncthingFolderStats> => {
+    let systemStatus!: SyncthingSystemStatus
+    let connections!: SyncthingConnectionsResponse
+    let errorsResp: { errors?: SyncthingSystemError[] | null } = {}
+    let folders: SyncthingFolderConfig[] = []
+    let devices: SyncthingDeviceConfig[] = []
+    let options!: SyncthingOptionsConfig
+    let folderStats: Record<string, SyncthingFolderStats> = {}
+    let deviceStats: Record<string, SyncthingDeviceStats> = {}
+    let pendingDevMap: Record<string, { name?: string; address?: string; time?: string }> = {}
+    let pendingFolderMap: Record<
+      string,
+      { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }
+    > = {}
+
+    // 首波 10 个核心接口通过有界并发池（4 并发）拉取，避免瞬时挤压手机端 NanoHTTPD 32 线程池
+    const phase1Tasks: Array<() => Promise<void>> = [
+      async () => {
+        systemStatus = await stRequest<SyncthingSystemStatus>("/rest/system/status", { signal })
+      },
+      async () => {
+        connections = await stRequest<SyncthingConnectionsResponse>("/rest/system/connections", { signal })
+      },
+      async () => {
+        errorsResp = await stRequest<{ errors?: SyncthingSystemError[] | null }>("/rest/system/error", { signal })
+      },
+      async () => {
+        folders = await stRequest<SyncthingFolderConfig[]>("/rest/config/folders", { signal })
+      },
+      async () => {
+        devices = await stRequest<SyncthingDeviceConfig[]>("/rest/config/devices", { signal })
+      },
+      async () => {
+        options = await stRequest<SyncthingOptionsConfig>("/rest/config/options", { signal })
+      },
+      async () => {
+        folderStats = await stRequest<Record<string, SyncthingFolderStats>>("/rest/stats/folder", { signal }).catch(
+          (err): Record<string, SyncthingFolderStats> => {
+            if (isAbortError(err)) throw err
+            return {}
+          },
+        )
+      },
+      async () => {
+        deviceStats = await stRequest<Record<string, SyncthingDeviceStats>>("/rest/stats/device", { signal }).catch(
+          (err): Record<string, SyncthingDeviceStats> => {
+            if (isAbortError(err)) throw err
+            return {}
+          },
+        )
+      },
+      async () => {
+        pendingDevMap = await stRequest<Record<string, { name?: string; address?: string; time?: string }>>(
+          "/rest/cluster/pending/devices",
+          { signal },
+        ).catch((err): Record<string, { name?: string; address?: string; time?: string }> => {
           if (isAbortError(err)) throw err
           return {}
-        },
-      ),
-      stRequest<Record<string, SyncthingDeviceStats>>("/rest/stats/device", { signal }).catch(
-        (err): Record<string, SyncthingDeviceStats> => {
+        })
+      },
+      async () => {
+        pendingFolderMap = await stRequest<
+          Record<string, { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }>
+        >("/rest/cluster/pending/folders", { signal }).catch((err) => {
           if (isAbortError(err)) throw err
           return {}
-        },
-      ),
-      stRequest<Record<string, { name?: string; address?: string; time?: string }>>("/rest/cluster/pending/devices", { signal }).catch(
-        (err): Record<string, { name?: string; address?: string; time?: string }> => {
-          if (isAbortError(err)) throw err
-          return {}
-        },
-      ),
-      stRequest<Record<string, { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }>>(
-        "/rest/cluster/pending/folders",
-        { signal },
-      ).catch(
-        (err): Record<string, { offeredBy?: Record<string, { label?: string; time?: string; receiveEncrypted?: boolean }> }> => {
-          if (isAbortError(err)) throw err
-          return {}
-        },
-      ),
-    ])
+        })
+      },
+    ]
+    await runWithConcurrency(phase1Tasks, OVERVIEW_CONCURRENCY, (task) => task(), signal)
 
     const myId = systemStatus.myID
     const localDeviceName = devices.find((d) => d.deviceID === myId)?.name ?? ""

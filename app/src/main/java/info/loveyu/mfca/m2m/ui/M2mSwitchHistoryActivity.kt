@@ -30,9 +30,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -58,7 +58,7 @@ class M2mSwitchHistoryActivity : ComponentActivity() {
 @Composable
 private fun M2mSwitchHistoryScreen() {
     val context = LocalContext.current
-    val uiState by M2mManager.state.collectAsState()
+    val uiState by M2mManager.state.collectAsStateWithLifecycle()
     val records = uiState.switchHistory
     val formatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
     val formatTime: (Long) -> String =

@@ -116,7 +116,7 @@ internal class LinkNetworkMonitor(
                     isNetworkAvailable = true
                     onResetAllFailureCounts()
                     NetworkChecker.invalidateCache()
-                    lastWifiBssid = if (transport == LinkManager.NetworkType.WIFI) extractWifiBssid(caps) else null
+                    lastWifiBssid = if (transport == LinkManager.NetworkType.WIFI) extractWifiBssid(ctx, caps) else null
                     updateNetworkType(
                         ctx = ctx,
                         eventEpoch = eventEpoch,
@@ -182,24 +182,33 @@ internal class LinkNetworkMonitor(
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     if (networkCallback !== this) return
-                    val effectiveCaps =
+                    val (resolvedPhysicalNet, effectiveCaps) =
                         if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                            NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager).second
-                                ?: networkCapabilities
+                            val pair = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
+                            pair.first to (pair.second ?: networkCapabilities)
                         } else {
-                            networkCapabilities
+                            network to networkCapabilities
                         }
+                    val isPhysicalResolved =
+                        effectiveCaps != null && !effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    val prevHandle = lastActiveNetworkHandle
+                    val newPhysicalHandle = if (isPhysicalResolved) resolvedPhysicalNet?.networkHandle else null
+                    val handleSwitched =
+                        newPhysicalHandle != null && prevHandle != null && prevHandle != newPhysicalHandle
+                    if (newPhysicalHandle != null) {
+                        lastActiveNetworkHandle = newPhysicalHandle
+                    }
                     val newType = resolveTransportType(effectiveCaps)
                     val previousBssid = lastWifiBssid
                     val newBssid =
                         if (newType == LinkManager.NetworkType.WIFI) {
-                            extractWifiBssid(effectiveCaps)
+                            extractWifiBssid(ctx, effectiveCaps)
                         } else {
                             null
                         }
                     val newSsid =
                         if (newType == LinkManager.NetworkType.WIFI) {
-                            extractWifiSsid(effectiveCaps)
+                            extractWifiSsid(ctx, effectiveCaps)
                         } else {
                             null
                         }
@@ -227,11 +236,14 @@ internal class LinkNetworkMonitor(
                         ForwardService.triggerTick()
                     }
 
-                    // 仅在传输类型变化或 BSSID 变化时刷新缓存，避免 RSSI 抖动击穿缓存并在系统回调线程做同步 IPC
-                    if (newType == lastTransportType) return
+                    // 仅在传输类型变化或底层物理网络句柄切换时刷新，避免 RSSI 抖动击穿缓存并在系统回调线程做同步 IPC
+                    if (newType == lastTransportType && !handleSwitched) return
                     val eventEpoch = networkEventEpoch.incrementAndGet()
                     NetworkChecker.invalidateCache()
-                    LogManager.logDebug("LINK", "Transport changed: $lastTransportType -> $newType")
+                    LogManager.logDebug(
+                        "LINK",
+                        "Network changed in capabilities: transport $lastTransportType -> $newType, handleSwitched=$handleSwitched",
+                    )
                     lastTransportType = newType
                     onResetAllFailureCounts()
                     updateNetworkType(
@@ -262,6 +274,11 @@ internal class LinkNetworkMonitor(
                     if (sig == lastIpv4Signature) return
                     lastIpv4Signature = sig
                     NetworkChecker.invalidateCache()
+                    _networkStateVersion.update { it + 1 }
+                    onRunAsync {
+                        HttpOutput.evictIdleConnections()
+                        ForwardService.refreshStats()
+                    }
                     ForwardService.triggerTick()
                 }
             }
@@ -274,7 +291,7 @@ internal class LinkNetworkMonitor(
             isNetworkAvailable = activeNetwork != null
             val (physicalNet, activeCaps) = NetworkChecker.resolveEffectivePhysicalNetwork(connectivityManager)
             lastActiveNetworkHandle = physicalNet?.networkHandle
-            lastWifiBssid = extractWifiBssid(activeCaps)
+            lastWifiBssid = extractWifiBssid(ctx, activeCaps)
             updateNetworkType(ctx)
         } catch (e: Exception) {
             LogManager.logError("LINK", "Failed to register default network callback: ${e.message}")
@@ -291,15 +308,26 @@ internal class LinkNetworkMonitor(
         }
     }
 
-    private fun extractWifiBssid(capabilities: NetworkCapabilities?): String? {
-        val raw = (capabilities?.transportInfo as? WifiInfo)?.bssid ?: return null
-        return if (raw.isBlank() || raw == "02:00:00:00:00:00") null else raw
+    private fun extractWifiBssid(ctx: Context, capabilities: NetworkCapabilities?): String? {
+        val fromCaps = NetworkChecker.normalizeBssid((capabilities?.transportInfo as? WifiInfo)?.bssid)
+        if (fromCaps != null) return fromCaps
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return null
+        return runCatching {
+            val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            NetworkChecker.normalizeBssid(wm?.connectionInfo?.bssid)
+        }.getOrNull()
     }
 
-    private fun extractWifiSsid(capabilities: NetworkCapabilities?): String? {
-        val raw = (capabilities?.transportInfo as? WifiInfo)?.ssid ?: return null
-        val cleaned = raw.removeSurrounding("\"")
-        return if (cleaned.isBlank() || cleaned == "<unknown ssid>") null else cleaned
+    private fun extractWifiSsid(ctx: Context, capabilities: NetworkCapabilities?): String? {
+        val fromCaps = NetworkChecker.normalizeSsid((capabilities?.transportInfo as? WifiInfo)?.ssid)
+        if (fromCaps != null) return fromCaps
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return null
+        return runCatching {
+            val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            NetworkChecker.normalizeSsid(wm?.connectionInfo?.ssid)
+        }.getOrNull()
     }
 
     fun updateNetworkType(
@@ -325,7 +353,7 @@ internal class LinkNetworkMonitor(
         lastTransportType = resolvedType
         lastWifiBssid =
             if (resolvedType == LinkManager.NetworkType.WIFI) {
-                extractWifiBssid(capabilities) ?: lastWifiBssid
+                extractWifiBssid(ctx, capabilities) ?: lastWifiBssid
             } else {
                 null
             }
@@ -356,6 +384,7 @@ internal class LinkNetworkMonitor(
                 onDisconnectAll()
                 InputManager.stopAllLinkBased()
                 InputManager.stopAllUdp2Raw()
+                InputManager.checkAllInputConditions()
                 return@onRunAsync
             }
             if (networkEventEpoch.get() != eventEpoch) return@onRunAsync

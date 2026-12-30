@@ -265,7 +265,8 @@ internal object SyncthingProcessController {
             if (!SyncthingRuntimeProbe.isProcessAlive(pid, pkg)) return
             Thread.sleep(100)
         }
-        if (SyncthingRuntimeProbe.isProcessAlive(pid, pkg) && !SyncthingRuntimeProbe.isCoreRunning(context, guiPort)) {
+        val snapRunning = SyncthingRuntimeProbe.readStateJson(context)?.optBoolean("running", false) == true
+        if (SyncthingRuntimeProbe.isProcessAlive(pid, pkg) && !snapRunning && !SyncthingRuntimeProbe.isCoreRunning(context, guiPort)) {
             LogManager.logInfo(TAG, "Syncthing 核心已停机，兜底结束残留进程 pid=$pid 以释放内存")
             runCatching { Process.killProcess(pid) }
             val killDeadline = MonotonicClock.elapsedRealtimeMs() + 1_000L

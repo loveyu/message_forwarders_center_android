@@ -5,6 +5,8 @@ import info.loveyu.mfca.config.models.HttpInputParsedConfig
 import info.loveyu.mfca.input.InputMessage
 import info.loveyu.mfca.input.plugin.InputPluginDispatcher
 import info.loveyu.mfca.util.LogManager
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
@@ -12,8 +14,9 @@ import org.json.JSONObject
  */
 internal object HttpInputRequestHandler {
     private const val MAX_REQUEST_BODY_BYTES = 4L * 1024L * 1024L // 4MB 上限防 OOM
-    private const val STREAM_BUFFER_BYTES = 8192
-    private const val MAX_INITIAL_CAPACITY_BYTES = 65_536
+    // 全局在途请求体总预算 32MB，防止 32 并发 4MB 请求同时打满堆内存 OOM
+    private val inFlightBodyBudgetKb = Semaphore(32 * 1024)
+    private const val BODY_BUDGET_WAIT_MS = 5_000L
 
     fun handleRequest(
         session: NanoHTTPD.IHTTPSession,
@@ -50,11 +53,25 @@ internal object HttpInputRequestHandler {
                     "Payload exceeds $MAX_REQUEST_BODY_BYTES bytes",
                 )
             }
+            val budgetPermits = if (contentLength > 0L) ((contentLength + 1023L) / 1024L).toInt() else 0
+            if (budgetPermits > 0 && !inFlightBodyBudgetKb.tryAcquire(budgetPermits, BODY_BUDGET_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                LogManager.logWarn("HTTP", "In-flight body memory budget exhausted for $sourceName (${contentLength}B)")
+                return HttpInput.closeResponse(
+                    NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE,
+                    "Server busy: in-flight payload memory limit reached",
+                )
+            }
             val body: ByteArray =
-                if (contentLength > 0L) {
-                    readExactBody(session.inputStream, contentLength.toInt())
-                } else {
-                    ByteArray(0)
+                try {
+                    if (contentLength > 0L) {
+                        readExactBody(session.inputStream, contentLength.toInt())
+                    } else {
+                        ByteArray(0)
+                    }
+                } finally {
+                    if (budgetPermits > 0) {
+                        inFlightBodyBudgetKb.release(budgetPermits)
+                    }
                 }
 
             val headersMap = mutableMapOf<String, String>()
@@ -149,17 +166,15 @@ internal object HttpInputRequestHandler {
     }
 
     private fun readExactBody(input: java.io.InputStream, expectedLength: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream(expectedLength.coerceAtMost(MAX_INITIAL_CAPACITY_BYTES))
-        val buffer = ByteArray(STREAM_BUFFER_BYTES)
-        var remaining = expectedLength
-        while (remaining > 0) {
-            val n = input.read(buffer, 0, minOf(buffer.size, remaining))
+        val result = ByteArray(expectedLength)
+        var offset = 0
+        while (offset < expectedLength) {
+            val n = input.read(result, offset, expectedLength - offset)
             if (n == -1) {
-                throw java.io.EOFException("Unexpected EOF: read ${expectedLength - remaining} of $expectedLength bytes")
+                throw java.io.EOFException("Unexpected EOF: read $offset of $expectedLength bytes")
             }
-            out.write(buffer, 0, n)
-            remaining -= n
+            offset += n
         }
-        return out.toByteArray()
+        return result
     }
 }

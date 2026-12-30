@@ -5,10 +5,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
-import info.loveyu.mfca.util.LogManager
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.NetworkInterface
 
 /**
  * 网络状态检查器
@@ -124,73 +120,35 @@ object NetworkChecker {
                     transportWifi?.ipAddress?.takeIf { it != 0 }
                         ?: fallbackWifi?.ipAddress?.takeIf { it != 0 }
                 if (ip != null) {
-                    ipAddress = formatIpAddress(ip)
+                    ipAddress = NetworkInterfaceScanner.formatIpAddress(ip)
                 }
             } catch (_: SecurityException) {
                 // permission denied
             }
         }
 
-        // 非 WiFi 或 WiFi 未获取到 IP 时，优先从当前物理网络的 LinkProperties 提取 IPv4，再回退物理网卡枚举
+        // 非 WiFi 或 WiFi 未获取到 IP 时，优先从当前物理网络的 LinkProperties 提取 IPv4，再按当前网络类型回退网卡枚举
         if (ipAddress == null && network != null) {
-            ipAddress = queryIpv4FromLinkProperties(connectivityManager, network)
+            ipAddress = NetworkInterfaceScanner.queryIpv4FromLinkProperties(connectivityManager, network)
         }
-        if (ipAddress == null) {
-            ipAddress = queryPrimaryIpFromInterfaces()
+        if (ipAddress == null && network != null) {
+            ipAddress = NetworkInterfaceScanner.queryPrimaryIpFromInterfaces(networkType)
         }
 
         return NetworkSnapshot(networkType, ssid, bssid, ipAddress)
     }
 
-    /**
-     * 解析当前生效的物理网络：VPN 运行时 activeNetwork 会带 TRANSPORT_VPN（甚至合并底层传输），
-     * 统一跳过 TRANSPORT_VPN 并按 VALIDATED 优先从真实物理网络选取，避免误用 VPN 网络或 TUN IP。
-     */
     internal fun resolveEffectivePhysicalNetwork(
         cm: ConnectivityManager,
-    ): Pair<android.net.Network?, NetworkCapabilities?> {
-        val active = cm.activeNetwork ?: return null to null
-        val activeCaps = cm.getNetworkCapabilities(active)
-        if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            return active to activeCaps
-        }
-        @Suppress("DEPRECATION")
-        val fallback =
-            cm.allNetworks
-                .mapNotNull { net ->
-                    val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
-                    if (
-                        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    ) {
-                        return@mapNotNull null
-                    }
-                    val rank =
-                        when {
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
-                            else -> 0
-                        }
-                    val validated = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
-                    Triple(net, caps, validated + rank * 2)
-                }
-                .maxByOrNull { it.third }
-        return if (fallback != null) {
-            fallback.first to fallback.second
-        } else {
-            active to activeCaps
-        }
-    }
+    ): Pair<android.net.Network?, NetworkCapabilities?> =
+        NetworkInterfaceScanner.resolveEffectivePhysicalNetwork(cm)
 
-    fun getAllLocalIpv4Addresses(): List<String> {
-        return queryIpv4AddressesFromInterfaces()
-    }
+    fun getAllLocalIpv4Addresses(): List<String> =
+        NetworkInterfaceScanner.queryIpv4AddressesFromInterfaces()
 
     /** 获取本机所有非回环、非链路本地（排除 fe80::）的 IPv6 地址，去除网卡作用域后缀。 */
-    fun getAllLocalIpv6Addresses(): List<String> {
-        return queryIpv6AddressesFromInterfaces()
-    }
+    fun getAllLocalIpv6Addresses(): List<String> =
+        NetworkInterfaceScanner.queryIpv6AddressesFromInterfaces()
 
     internal fun normalizeSsid(raw: String?): String? {
         val cleaned = raw?.removeSurrounding("\"")?.trim() ?: return null
@@ -207,95 +165,21 @@ object NetworkChecker {
         return cleaned.takeIf { it.isNotEmpty() }
     }
 
-    private fun queryIpv4FromLinkProperties(
-        cm: ConnectivityManager,
-        network: android.net.Network,
-    ): String? {
-        return try {
-            val lp = cm.getLinkProperties(network) ?: return null
-            lp.linkAddresses
-                .asSequence()
-                .map { it.address }
-                .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
-                ?.hostAddress
-                ?.takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    internal fun isVirtualTunnelInterface(name: String?): Boolean =
+        NetworkInterfaceScanner.isVirtualTunnelInterface(name)
 
-    internal fun isVirtualTunnelInterface(name: String?): Boolean {
-        val lower = name?.lowercase() ?: return false
-        return lower.startsWith("tun") ||
-            lower.startsWith("tap") ||
-            lower.startsWith("ppp") ||
-            lower.startsWith("dummy") ||
-            lower.startsWith("utun")
-    }
-
-    private fun queryPrimaryIpFromInterfaces(): String? {
-        return queryIpv4AddressesFromInterfaces().firstOrNull()
-    }
-
-    private fun queryIpv4AddressesFromInterfaces(): List<String> {
-        val preferred = linkedSetOf<String>()
-        val others = linkedSetOf<String>()
-        try {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
-            while (interfaces.hasMoreElements()) {
-                val ni = interfaces.nextElement()
-                if (!ni.isUp || ni.isLoopback || isVirtualTunnelInterface(ni.name)) continue
-                val ifaceName = ni.name.orEmpty().lowercase()
-                val isLanPreferred = ifaceName.startsWith("wlan") || ifaceName.startsWith("eth")
-                val target = if (isLanPreferred) preferred else others
-                val inetAddresses = ni.inetAddresses
-                while (inetAddresses.hasMoreElements()) {
-                    val address = inetAddresses.nextElement()
-                    if (!address.isLoopbackAddress && address is Inet4Address) {
-                        address.hostAddress?.takeIf { it.isNotBlank() }?.let { target.add(it) }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return buildList {
-            addAll(preferred)
-            addAll(others)
-        }
-    }
-
-    private fun queryIpv6AddressesFromInterfaces(): List<String> {
-        val results = linkedSetOf<String>()
-        try {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
-            while (interfaces.hasMoreElements()) {
-                val ni = interfaces.nextElement()
-                if (!ni.isUp || ni.isLoopback || isVirtualTunnelInterface(ni.name)) continue
-                val inetAddresses = ni.inetAddresses
-                while (inetAddresses.hasMoreElements()) {
-                    val address = inetAddresses.nextElement()
-                    if (
-                        address is Inet6Address &&
-                            !address.isLoopbackAddress &&
-                            !address.isLinkLocalAddress &&
-                            !address.isAnyLocalAddress &&
-                            !address.isMulticastAddress
-                    ) {
-                        normalizeIpv6Address(address.hostAddress)?.let { results.add(it) }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return results.toList()
-    }
+    private fun normalizeCondition(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
      * 检查链接是否应该启用
      */
     fun shouldEnable(context: Context, whenCondition: String?, denyCondition: String?): Boolean {
-        if (denyCondition != null && NetworkConditionChecker.checkCondition(context, denyCondition, this::getSnapshot)) return false
-        if (whenCondition != null && !NetworkConditionChecker.checkCondition(context, whenCondition, this::getSnapshot)) return false
+        val normalizedDeny = normalizeCondition(denyCondition)
+        val normalizedWhen = normalizeCondition(whenCondition)
+        if (normalizedDeny == null && normalizedWhen == null) return true
+        val snapshot = getSnapshot(context)
+        if (normalizedDeny != null && NetworkConditionChecker.checkConditionSnapshot(snapshot, normalizedDeny).matched) return false
+        if (normalizedWhen != null && !NetworkConditionChecker.checkConditionSnapshot(snapshot, normalizedWhen).matched) return false
         return true
     }
 
@@ -305,14 +189,18 @@ object NetworkChecker {
         denyCondition: String?,
         forceRefresh: Boolean = false,
     ): EnableResult {
-        if (denyCondition != null) {
-            val denyResult = NetworkConditionChecker.checkConditionWithReason(context, denyCondition, this::getSnapshot, forceRefresh)
-            if (denyResult.matched) return EnableResult(enabled = false, reason = "Denied by condition: $denyCondition")
+        val normalizedDeny = normalizeCondition(denyCondition)
+        val normalizedWhen = normalizeCondition(whenCondition)
+        if (normalizedDeny == null && normalizedWhen == null) return EnableResult(enabled = true, reason = null)
+        val snapshot = getSnapshot(context, forceRefresh)
+        if (normalizedDeny != null) {
+            val denyResult = NetworkConditionChecker.checkConditionSnapshot(snapshot, normalizedDeny)
+            if (denyResult.matched) return EnableResult(enabled = false, reason = "Denied by condition: $normalizedDeny")
         }
 
-        if (whenCondition != null) {
-            val whenResult = NetworkConditionChecker.checkConditionWithReason(context, whenCondition, this::getSnapshot, forceRefresh)
-            if (!whenResult.matched) return EnableResult(enabled = false, reason = "Condition not met: $whenCondition")
+        if (normalizedWhen != null) {
+            val whenResult = NetworkConditionChecker.checkConditionSnapshot(snapshot, normalizedWhen)
+            if (!whenResult.matched) return EnableResult(enabled = false, reason = "Condition not met: $normalizedWhen")
         }
 
         return EnableResult(enabled = true, reason = null)
@@ -320,43 +208,11 @@ object NetworkChecker {
 
     data class EnableResult(val enabled: Boolean, val reason: String?)
 
-    private fun formatIpAddress(ipAddress: Int): String {
-        return "${ipAddress and 0xFF}.${ipAddress shr 8 and 0xFF}.${ipAddress shr 16 and 0xFF}.${ipAddress shr 24 and 0xFF}"
-    }
-
     /**
      * 检查 IP 是否在 CIDR/精确地址段内
      */
-    fun isIpInRange(ip: String, cidr: String): Boolean {
-        return try {
-            if (!cidr.contains("/")) {
-                // No prefix, exact match
-                return ip == cidr
-            }
-
-            val parts = cidr.split("/")
-            if (parts.size != 2) return false
-            val networkAddress = parts[0]
-            val prefixLength = parts[1].toIntOrNull() ?: return false
-            if (prefixLength !in 0..32) return false
-
-            val ipParts = ip.split(".").map { it.toIntOrNull() ?: return false }
-            val netParts = networkAddress.split(".").map { it.toIntOrNull() ?: return false }
-
-            if (ipParts.size != 4 || netParts.size != 4) return false
-            if (ipParts.any { it !in 0..255 } || netParts.any { it !in 0..255 }) return false
-
-            val ipInt = (ipParts[0] shl 24) or (ipParts[1] shl 16) or (ipParts[2] shl 8) or ipParts[3]
-            val netInt = (netParts[0] shl 24) or (netParts[1] shl 16) or (netParts[2] shl 8) or netParts[3]
-
-            val mask = if (prefixLength == 0) 0 else (-1 shl (32 - prefixLength))
-
-            (ipInt and mask) == (netInt and mask)
-        } catch (e: Exception) {
-            LogManager.logWarn("NETWORK", "IP range check error: ${e.message}")
-            false
-        }
-    }
+    fun isIpInRange(ip: String, cidr: String): Boolean =
+        NetworkInterfaceScanner.isIpInRange(ip, cidr)
 
     /**
      * 获取当前网络条件与 when/deny 的匹配详情（直接查询，用于 UI 展示）
@@ -392,17 +248,19 @@ object NetworkChecker {
             sb.append("\nIP: $ip")
         }
 
-        // Show when condition evaluation (need fresh check for reason display)
-        if (whenCondition != null) {
-            val result = NetworkConditionChecker.checkConditionWithReason(context, whenCondition, this::getSnapshot, forceRefresh)
-            sb.append("\nWhen: $whenCondition -> ${if (result.matched) "MATCHED" else "NOT MATCHED"}")
+        // 复用单次快照评估 when / deny，避免 forceRefresh=true 时重复查询系统 IPC 产生快照撕裂
+        val normalizedWhen = normalizeCondition(whenCondition)
+        val normalizedDeny = normalizeCondition(denyCondition)
+        if (normalizedWhen != null) {
+            val result = NetworkConditionChecker.checkConditionSnapshot(snapshot, normalizedWhen)
+            sb.append("\nWhen: $normalizedWhen -> ${if (result.matched) "MATCHED" else "NOT MATCHED"}")
             if (!result.matched && result.reason != null) {
                 sb.append(" (${result.reason})")
             }
         }
-        if (denyCondition != null) {
-            val result = NetworkConditionChecker.checkConditionWithReason(context, denyCondition, this::getSnapshot, forceRefresh)
-            sb.append("\nDeny: $denyCondition -> ${if (result.matched) "MATCHED (denied)" else "not matched"}")
+        if (normalizedDeny != null) {
+            val result = NetworkConditionChecker.checkConditionSnapshot(snapshot, normalizedDeny)
+            sb.append("\nDeny: $normalizedDeny -> ${if (result.matched) "MATCHED (denied)" else "not matched"}")
         }
 
         return sb.toString()

@@ -1,13 +1,23 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import { Alert, App as AntdApp, Button, Card, Input, Segmented, Space, Table, Tag, Typography } from "antd"
 import { SearchOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mDnsAnswer, M2mDnsQueryData } from "@/core/api/m2mRuntimeTypes"
+import type { M2mEffectiveDnsData } from "@/core/api/types"
 import { useAppStore } from "@/core/store/app"
+import { M2mDnsRulesCard } from "./M2mDnsRulesCard"
+
+interface M2mDnsTabProps {
+  active?: boolean
+  refreshKey?: number
+}
+
+const isAbortError = (err: unknown): boolean =>
+  err instanceof DOMException && err.name === "AbortError"
 
 /** DNS 主动查询、debug 日志快捷切换与 DNS 日志跳转 Tab。 */
-export function M2mDnsTab() {
+export function M2mDnsTab({ active = true, refreshKey = 0 }: M2mDnsTabProps) {
   const { message } = AntdApp.useApp()
   const navigate = useNavigate()
   const token = useAppStore((s) => s.token)
@@ -18,39 +28,69 @@ export function M2mDnsTab() {
   const [result, setResult] = useState<M2mDnsQueryData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [logLevel, setLogLevel] = useState<string | null>(null)
+  const [dnsConfig, setDnsConfig] = useState<M2mEffectiveDnsData | null>(null)
+  const [metaLoading, setMetaLoading] = useState(false)
+  const [metaError, setMetaError] = useState<string | null>(null)
   const [switchingLog, setSwitchingLog] = useState(false)
 
-  useEffect(() => {
+  const metaAbortRef = useRef<AbortController | null>(null)
+  const queryAbortRef = useRef<AbortController | null>(null)
+  const reqIdRef = useRef(0)
+
+  const loadM2mMeta = useCallback(async () => {
     if (!token || authRequired) return
-    let cancelled = false
-    debugApi
-      .getM2m()
-      .then((m2m) => {
-        if (!cancelled) setLogLevel(m2m.activeLogLevel ?? null)
-      })
-      .catch(() => {
-        // 忽略初始读取失败
-      })
-    return () => {
-      cancelled = true
+    metaAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    metaAbortRef.current = ctrl
+    setMetaLoading(true)
+    setMetaError(null)
+    try {
+      const m2m = await debugApi.getM2m({ signal: ctrl.signal })
+      if (metaAbortRef.current === ctrl) {
+        setLogLevel(m2m.activeLogLevel ?? null)
+        setDnsConfig(m2m.dns ?? null)
+      }
+    } catch (err) {
+      if (!isAbortError(err) && metaAbortRef.current === ctrl) {
+        setMetaError(err instanceof Error ? err.message : "读取 M2M 状态失败")
+      }
+    } finally {
+      if (metaAbortRef.current === ctrl) setMetaLoading(false)
     }
   }, [token, authRequired])
 
-  const isDebug = logLevel === "debug"
+  useEffect(() => {
+    if (!active) return
+    void loadM2mMeta()
+    return () => {
+      metaAbortRef.current?.abort()
+    }
+  }, [active, refreshKey, loadM2mMeta])
 
-  const reqIdRef = useRef(0)
+  useEffect(
+    () => () => {
+      metaAbortRef.current?.abort()
+      queryAbortRef.current?.abort()
+    },
+    [],
+  )
+
+  const isDebug = logLevel === "debug"
 
   const handleQuery = async () => {
     const target = domain.trim()
     if (!target || querying) return
+    queryAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    queryAbortRef.current = ctrl
     const reqId = ++reqIdRef.current
     setQuerying(true)
     setError(null)
     try {
-      const next = await debugApi.queryM2mDns(target, recordType)
+      const next = await debugApi.queryM2mDns(target, recordType, { signal: ctrl.signal })
       if (reqId === reqIdRef.current) setResult(next)
     } catch (err) {
-      if (reqId === reqIdRef.current) {
+      if (!isAbortError(err) && reqId === reqIdRef.current) {
         setResult(null)
         setError(err instanceof Error ? err.message : "DNS 查询失败")
       }
@@ -110,6 +150,13 @@ export function M2mDnsTab() {
           </Space>
         </Space>
       </Card>
+
+      <M2mDnsRulesCard
+        dns={dnsConfig}
+        loading={metaLoading}
+        error={metaError}
+        onRetry={() => void loadM2mMeta()}
+      />
 
       <Card size="small" title="主动 DNS 查询">
         <Space wrap size={8} className="w-full">

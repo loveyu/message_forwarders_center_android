@@ -53,37 +53,49 @@ internal class SystemSmsCallCollector(
     fun start() {
         synchronized(observerLock) {
             stopLocked()
+            val needSmsReceived = smsConfig.received
+            val needSmsSent = smsConfig.sent
+            val needCall = callConfig.incoming || callConfig.outgoing
+            if (!needSmsReceived && !needSmsSent && !needCall) return
+
             val myGen = sessionGen.incrementAndGet()
             started = true
-            val thread = HandlerThread("SystemSmsCallCollector").apply { start() }
-            val handler = Handler(thread.looper)
-            workerThread = thread
-            workerHandler = handler
-            contactHelper = SystemCallContactHelper(context)
-            contactExecutor =
-                ThreadPoolExecutor(
-                    1,
-                    1,
-                    0L,
-                    TimeUnit.MILLISECONDS,
-                    LinkedBlockingQueue(64),
-                    { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } },
-                    ThreadPoolExecutor.DiscardOldestPolicy(),
-                )
-            smsEventExecutor =
-                ThreadPoolExecutor(
-                    1,
-                    1,
-                    0L,
-                    TimeUnit.MILLISECONDS,
-                    LinkedBlockingQueue(64),
-                    { r -> Thread(r, "SystemSmsEventWorker").apply { isDaemon = true } },
-                    ThreadPoolExecutor.DiscardOldestPolicy(),
-                )
-
-            if (smsConfig.received) registerSmsReceived()
-            if (smsConfig.sent) registerSmsSentObserver(handler, myGen)
-            if (callConfig.incoming || callConfig.outgoing) registerCallLogObserver(handler, myGen)
+            val handler =
+                if (needSmsSent || needCall) {
+                    val thread = HandlerThread("SystemSmsCallCollector").apply { start() }
+                    workerThread = thread
+                    Handler(thread.looper).also { workerHandler = it }
+                } else {
+                    null
+                }
+            if (needCall) {
+                contactHelper = SystemCallContactHelper(context)
+                contactExecutor =
+                    ThreadPoolExecutor(
+                        1,
+                        1,
+                        60L,
+                        TimeUnit.SECONDS,
+                        LinkedBlockingQueue(64),
+                        { r -> Thread(r, "SystemCallContactLookup").apply { isDaemon = true } },
+                        ThreadPoolExecutor.DiscardOldestPolicy(),
+                    ).apply { allowCoreThreadTimeOut(true) }
+            }
+            if (needSmsReceived) {
+                smsEventExecutor =
+                    ThreadPoolExecutor(
+                        1,
+                        1,
+                        60L,
+                        TimeUnit.SECONDS,
+                        LinkedBlockingQueue(64),
+                        { r -> Thread(r, "SystemSmsEventWorker").apply { isDaemon = true } },
+                        ThreadPoolExecutor.DiscardOldestPolicy(),
+                    ).apply { allowCoreThreadTimeOut(true) }
+                registerSmsReceived()
+            }
+            if (needSmsSent && handler != null) registerSmsSentObserver(handler, myGen)
+            if (needCall && handler != null) registerCallLogObserver(handler, myGen)
         }
     }
 

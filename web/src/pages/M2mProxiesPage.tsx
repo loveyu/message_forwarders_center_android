@@ -32,6 +32,7 @@ export default function M2mProxiesPage() {
 
   const [error, setError] = useState<string | null>(null)
   const [polling, setPolling] = useState(true)
+  const [dnsRefreshKey, setDnsRefreshKey] = useState(0)
   const authRequired = useAppStore((s) => s.authRequired)
   const abortRef = useRef<AbortController | null>(null)
   const connAbortRef = useRef<AbortController | null>(null)
@@ -145,6 +146,7 @@ export default function M2mProxiesPage() {
   )
 
   useEffect(() => {
+    setError(null)
     if (authRequired) return
     if (activeTab === "proxies") void loadProxies()
     else if (activeTab === "providers") void loadProviders()
@@ -171,14 +173,14 @@ export default function M2mProxiesPage() {
     return () => {
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisible)
-      connAbortRef.current?.abort()
     }
   }, [activeTab, polling, authRequired, loadConnections])
 
   const handleRefresh = () => {
     if (activeTab === "proxies") void loadProxies()
     else if (activeTab === "providers") void loadProviders()
-    else void loadConnections(true)
+    else if (activeTab === "connections") void loadConnections(true)
+    else if (activeTab === "dns") setDnsRefreshKey((prev) => prev + 1)
   }
 
   return (
@@ -201,11 +203,9 @@ export default function M2mProxiesPage() {
             <Button size="small" icon={<FileTextOutlined />} onClick={() => setYamlOpen(true)}>
               配置 YAML
             </Button>
-            {activeTab !== "dns" && (
-              <Button size="small" icon={<ReloadOutlined />} onClick={handleRefresh}>
-                刷新
-              </Button>
-            )}
+            <Button size="small" icon={<ReloadOutlined />} onClick={handleRefresh}>
+              刷新
+            </Button>
           </Space>
         }
         items={[
@@ -245,7 +245,7 @@ export default function M2mProxiesPage() {
           {
             key: "dns",
             label: "DNS",
-            children: <M2mDnsTab />,
+            children: <M2mDnsTab active={activeTab === "dns"} refreshKey={dnsRefreshKey} />,
           },
         ]}
       />

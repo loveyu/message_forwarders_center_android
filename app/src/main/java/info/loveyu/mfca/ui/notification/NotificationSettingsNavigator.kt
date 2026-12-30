@@ -37,8 +37,13 @@ internal object NotificationSettingsNavigator {
     /**
      * 打开本应用指定通知渠道的系统设置页，便于单独静音或屏蔽该渠道。
      */
-    fun openChannelNotificationSettings(context: Context, channelName: String) {
-        val channelId = if (channelName.startsWith("channel_")) channelName else "channel_$channelName"
+    fun openChannelNotificationSettings(
+        context: Context,
+        channelName: String,
+        isPopup: Boolean = false,
+    ) {
+        val baseId = if (channelName.startsWith("channel_")) channelName else "channel_$channelName"
+        val channelId = if (isPopup && !baseId.endsWith("_popup")) "${baseId}_popup" else baseId
         val intent =
             Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

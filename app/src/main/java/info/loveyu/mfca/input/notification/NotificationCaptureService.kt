@@ -63,6 +63,8 @@ class NotificationCaptureService : NotificationListenerService() {
         val postTime: Long,
         val isSelf: Boolean,
         val isSelfOutputNotify: Boolean,
+        val isGroupSummary: Boolean,
+        val groupKey: String?,
         val largeIcon: Icon?,
     )
 
@@ -193,10 +195,9 @@ class NotificationCaptureService : NotificationListenerService() {
         if (isSelf && ((notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 || (sbn.id == 1 && sbn.tag == null))) {
             return
         }
-        // 分组摘要外壳：自身始终跳过；第三方仅在存在同组非摘要子通知时跳过，避免误杀单条摘要推送
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
-            if (isSelf || hasNonSummarySibling(sbn)) return
-        }
+        // 自身分组摘要直接跳过；第三方分组摘要的 activeNotifications IPC 查询卸载至后台 worker，避免阻塞主线程
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        if (isGroupSummary && isSelf) return
 
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
@@ -213,13 +214,15 @@ class NotificationCaptureService : NotificationListenerService() {
                 postTime = sbn.postTime,
                 isSelf = isSelf,
                 isSelfOutputNotify = isSelf && extras.getBoolean(EXTRA_SELF_OUTPUT_NOTIFY, false),
+                isGroupSummary = isGroupSummary,
+                groupKey = sbn.groupKey,
                 largeIcon = notification.getLargeIcon(),
             )
         workerExecutor.execute { processPendingWork(work) }
     }
 
-    private fun hasNonSummarySibling(summarySbn: StatusBarNotification): Boolean {
-        val groupKey = summarySbn.groupKey ?: return false
+    private fun hasNonSummarySibling(groupKey: String?): Boolean {
+        if (groupKey == null) return false
         val actives =
             try {
                 activeNotifications
@@ -235,6 +238,7 @@ class NotificationCaptureService : NotificationListenerService() {
     private fun processPendingWork(work: PendingNotificationWork) {
         val currentListeners = listeners.toList()
         if (currentListeners.isEmpty()) return
+        if (work.isGroupSummary && !work.isSelf && hasNonSummarySibling(work.groupKey)) return
 
         val appName = resolveAppName(work.packageName)
         val uniqueId =
@@ -243,7 +247,12 @@ class NotificationCaptureService : NotificationListenerService() {
             } else {
                 "${work.packageName}:${work.tag}:${work.notifyId}"
             }
-        val iconPair = extractIconPair(work.largeIcon, work.packageName, cornerRadiusPercent = 20)
+        val iconPair =
+            if (info.loveyu.mfca.input.InputManager.shouldExtractNotificationIcon()) {
+                extractIconPair(work.largeIcon, work.packageName, cornerRadiusPercent = 20)
+            } else {
+                null
+            }
         val event =
             CapturedNotificationEvent(
                 notifyId = work.notifyId,

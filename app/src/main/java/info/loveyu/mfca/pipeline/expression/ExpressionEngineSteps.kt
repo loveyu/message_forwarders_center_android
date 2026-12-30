@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.expression
 
 import info.loveyu.mfca.config.models.OutputFormatStep
+import info.loveyu.mfca.pipeline.core.previewBytes
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.SensitiveRedactor
 import org.json.JSONArray
@@ -115,14 +116,14 @@ private fun ExpressionEngine.evaluateExtractExpr(
             if (debugEnabled) {
                 LogManager.logDebug(
                     "EXPR",
-                    "Extract FN $funcName args=[${args.joinToString(", ") { truncateForLog(SensitiveRedactor.redactText(it?.toString() ?: "null")) }}]",
+                    "Extract FN $funcName args=[${args.joinToString(", ") { truncateForLog(SensitiveRedactor.redactText((it?.toString() ?: "null").take(1024))) }}]",
                 )
             }
             val result = fn.invoke(args)
             if (debugEnabled) {
                 LogManager.logDebug(
                     "EXPR",
-                    "Extract FN $funcName -> result=${truncateForLog(SensitiveRedactor.redactText(result?.toString() ?: "null"))}",
+                    "Extract FN $funcName -> result=${truncateForLog(SensitiveRedactor.redactText((result?.toString() ?: "null").take(1024)))}",
                 )
             }
             return result
@@ -209,24 +210,61 @@ internal fun ExpressionEngine.applyFormatSteps(
     steps: List<OutputFormatStep>,
     initialData: ByteArray,
     initialHeaders: Map<String, String>,
-    context: Map<String, String> = emptyMap()
+    context: Map<String, String> = emptyMap(),
+    initialJson: JSONObject? = null,
 ): Pair<ByteArray, Map<String, String>> {
     var data = initialData
     var headers = initialHeaders
+    var cachedDataStr: String? = null
+    var cachedJson: JSONObject? = initialJson
+    var jsonParsed = initialJson != null
+    var jsonOwned = initialJson == null
+    val getDataStr: () -> String = { cachedDataStr ?: String(data).also { cachedDataStr = it } }
+    val getJson: () -> JSONObject? = {
+        if (!jsonParsed) {
+            jsonParsed = true
+            jsonOwned = true
+            cachedJson = try { JSONObject(getDataStr()) } catch (_: Exception) { null }
+        }
+        cachedJson
+    }
+    // 写前拷贝保护：避免外部传入共享 initialJson 时被原地修改污染其他扇出分支
+    fun getMutableJson(): JSONObject? {
+        val cur = getJson() ?: return null
+        if (!jsonOwned) {
+            val copy = try { JSONObject(cur.toString()) } catch (_: Exception) { cur }
+            cachedJson = copy
+            jsonOwned = true
+            return copy
+        }
+        return cur
+    }
+    fun updateDataFromJson(obj: JSONObject) {
+        data = obj.toString().toByteArray()
+        cachedJson = obj
+        jsonParsed = true
+        jsonOwned = true
+        cachedDataStr = null
+    }
+    fun updateRawData(newData: ByteArray) {
+        data = newData
+        cachedDataStr = null
+        cachedJson = null
+        jsonParsed = false
+        jsonOwned = true
+    }
     val debugEnabled = LogManager.isDebugEnabled()
 
     for (step in steps) {
         val target = step.target.trim()
         val template = step.template
-        val dataStr = String(data)
-        val json = try { JSONObject(dataStr) } catch (_: Exception) { null }
 
         if (debugEnabled) {
             val safeTemplate =
                 if (target.startsWith("\$header.") && SensitiveRedactor.isSensitiveHeader(target.removePrefix("\$header."))) {
                     "***"
                 } else {
-                    truncateForLog(SensitiveRedactor.redactText(template))
+                    truncateForLog(SensitiveRedactor.redactText(template.take(1024)))
                 }
             LogManager.logDebug("EXPR", "FormatStep: target=$target, template=$safeTemplate")
         }
@@ -252,12 +290,12 @@ internal fun ExpressionEngine.applyFormatSteps(
                         }
 
                         if (target == "\$data" || target == "\$delete") {
-                            val obj = json
+                            val obj = getMutableJson()
                             if (obj != null) {
                                 for (k in keysToDelete) {
                                     removeJsonPath(obj, k)
                                 }
-                                data = obj.toString().toByteArray()
+                                updateDataFromJson(obj)
                             }
                         } else if (target == "\$header" || target.startsWith("\$header.")) {
                             for (k in keysToDelete) {
@@ -275,10 +313,10 @@ internal fun ExpressionEngine.applyFormatSteps(
                 is List<*> -> {
                     if (target == "\$delete" || target == "\$data") {
                         val keysToDelete = raw.mapNotNull { it?.toString() }
-                        val obj = json
+                        val obj = getMutableJson()
                         if (obj != null) {
                             for (k in keysToDelete) removeJsonPath(obj, k)
-                            data = obj.toString().toByteArray()
+                            updateDataFromJson(obj)
                         }
                         if (debugEnabled) {
                             LogManager.logDebug("EXPR", "FormatStep DELETE keys=$keysToDelete")
@@ -291,24 +329,24 @@ internal fun ExpressionEngine.applyFormatSteps(
 
         when {
             target == "\$data" -> {
-                val result = evaluateFormatTemplate(template, data, json, headers, context)
-                data = result
+                val result = evaluateFormatTemplateLazy(template, getDataStr, getJson, headers, context)
+                updateRawData(result)
                 if (debugEnabled) {
-                    LogManager.logDebug("EXPR", "FormatStep \$data -> result=${truncateForLog(String(data))}")
+                    LogManager.logDebug("EXPR", "FormatStep \$data -> result=${previewBytes(data)}")
                 }
             }
             target.startsWith("\$data.") -> {
                 val field = target.removePrefix("\$data.")
-                val result = String(evaluateFormatTemplate(template, data, json, headers, context))
-                val obj = json ?: JSONObject()
+                val result = String(evaluateFormatTemplateLazy(template, getDataStr, getJson, headers, context))
+                val obj = getMutableJson() ?: JSONObject()
                 obj.put(field, parseJsonValueOrString(result))
-                data = obj.toString().toByteArray()
+                updateDataFromJson(obj)
                 if (debugEnabled) {
                     LogManager.logDebug("EXPR", "FormatStep \$data.$field -> ${truncateForLog(result)}")
                 }
             }
             target == "\$header" -> {
-                val result = String(evaluateFormatTemplate(template, data, json, headers, context))
+                val result = String(evaluateFormatTemplateLazy(template, getDataStr, getJson, headers, context))
                 headers = try {
                     val parsed = JSONObject(result)
                     val map = mutableMapOf<String, String>()
@@ -321,7 +359,7 @@ internal fun ExpressionEngine.applyFormatSteps(
             }
             target.startsWith("\$header.") -> {
                 val key = target.removePrefix("\$header.")
-                val result = String(evaluateFormatTemplate(template, data, json, headers, context))
+                val result = String(evaluateFormatTemplateLazy(template, getDataStr, getJson, headers, context))
                 headers = putHeaderIgnoreCase(headers, key, result)
                 if (debugEnabled) {
                     val safeVal = if (info.loveyu.mfca.util.SensitiveRedactor.isSensitiveHeader(key)) "***" else truncateForLog(result)

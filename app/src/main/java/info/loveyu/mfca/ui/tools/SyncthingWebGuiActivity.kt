@@ -191,8 +191,9 @@ class SyncthingWebGuiActivity : ComponentActivity() {
                                 (reqUri.host == "127.0.0.1" || reqUri.host.equals("localhost", ignoreCase = true)) &&
                                 reqUri.port == guiPort
                         if (isLocalGui) return false
-                        if (scheme == "http" || scheme == "https") {
-                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, reqUri)) }
+                        val safeUrl = info.loveyu.mfca.ui.component.sanitizeHttpUrl(reqUri.toString())
+                        if (safeUrl != null) {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl))) }
                         }
                         return true
                     }

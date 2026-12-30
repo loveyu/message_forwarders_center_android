@@ -82,16 +82,16 @@ internal fun PluginEngine.runFrontSlots(
         collectLogs(slot, output)
         when (PluginEngineCodec.parseAction(output)) {
             PluginAction.MODIFY -> {
-                slotStats[slot].modifyCount++
+                slotStats[slot].incModify()
                 result = PluginEngineCodec.applyResult(result, output)
             }
             PluginAction.DROP -> {
-                slotStats[slot].dropCount++
+                slotStats[slot].incDrop()
                 flushLogs()
                 return PluginAppliedResult(dropped = true)
             }
             PluginAction.PASS -> {
-                slotStats[slot].passCount++
+                slotStats[slot].incPass()
             }
         }
     }
@@ -116,11 +116,11 @@ internal fun PluginEngine.runRearSlots(
         collectLogs(slot, output)
         when (PluginEngineCodec.parseAction(output)) {
             PluginAction.MODIFY -> {
-                slotStats[slot].modifyCount++
+                slotStats[slot].incModify()
                 result = PluginEngineCodec.applyResult(result, output)
             }
             PluginAction.PASS, PluginAction.DROP -> {
-                slotStats[slot].passCount++
+                slotStats[slot].incPass()
             }
         }
     }

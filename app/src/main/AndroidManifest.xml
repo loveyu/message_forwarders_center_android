@@ -329,14 +329,13 @@
             android:taskAffinity=""
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- 快捷剪贴板/相册图片捕获透明浮动Activity -->
+        <!-- 快捷剪贴板/相册图片捕获透明浮动Activity（不使用 noHistory，避免相册权限申请弹窗返回前销毁丢失回调） -->
         <activity
             android:name=".ui.floating.ClipboardCaptureActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
             android:finishOnTaskLaunch="true"
-            android:noHistory="true"
             android:taskAffinity=""
             android:launchMode="singleInstance" />
 

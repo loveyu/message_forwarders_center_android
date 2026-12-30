@@ -28,6 +28,7 @@ object M2mProcessManager {
         val workingDirectory: File,
         val stdoutLogFile: File,
         val stderrLogFile: File,
+        val effectiveDnsFingerprint: String = "",
         @Volatile var stopping: Boolean = false,
     )
 
@@ -165,6 +166,7 @@ object M2mProcessManager {
                                 workingDirectory = workDir,
                                 stdoutLogFile = stdoutLog,
                                 stderrLogFile = stderrLog,
+                                effectiveDnsFingerprint = artifacts.effectiveDnsFingerprint,
                             ).also { runningCore = it }
                         }
 
@@ -253,7 +255,7 @@ object M2mProcessManager {
             }
             append(stderrLog.readTailOrEmpty(maxChars))
         }.trim()
-        return merged.ifBlank { "no output" }
+        return info.loveyu.mfca.util.SensitiveRedactor.redactText(merged).ifBlank { "no output" }
     }
 
     private fun File.readTailOrEmpty(maxChars: Int = 1200): String {

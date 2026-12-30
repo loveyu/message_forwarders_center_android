@@ -9,11 +9,7 @@ internal fun ExpressionEngine.evaluateFormatTemplate(
     data: ByteArray,
     headers: Map<String, String>,
     context: Map<String, String> = emptyMap()
-): ByteArray {
-    val dataStr = String(data)
-    val json = try { JSONObject(dataStr) } catch (_: Exception) { null }
-    return doEvaluateFormatTemplate(template, dataStr, json, headers, context)
-}
+): ByteArray = evaluateFormatTemplate(template, data, null, headers, context)
 
 internal fun ExpressionEngine.evaluateFormatTemplate(
     template: String,
@@ -22,18 +18,33 @@ internal fun ExpressionEngine.evaluateFormatTemplate(
     headers: Map<String, String>,
     context: Map<String, String> = emptyMap()
 ): ByteArray {
-    val dataStr = String(data)
-    val json = preParsedJson ?: try { JSONObject(dataStr) } catch (_: Exception) { null }
-    return doEvaluateFormatTemplate(template, dataStr, json, headers, context)
+    if (!template.contains('{') && !template.contains('}')) {
+        return template.toByteArray()
+    }
+    var dataStrCache: String? = null
+    val dataStrProvider: () -> String = { dataStrCache ?: String(data).also { dataStrCache = it } }
+    var jsonCache: JSONObject? = preParsedJson
+    var jsonResolved = preParsedJson != null
+    val jsonProvider: () -> JSONObject? = {
+        if (!jsonResolved) {
+            jsonResolved = true
+            jsonCache = try { JSONObject(dataStrProvider()) } catch (_: Exception) { null }
+        }
+        jsonCache
+    }
+    return evaluateFormatTemplateLazy(template, dataStrProvider, jsonProvider, headers, context)
 }
 
-private fun ExpressionEngine.doEvaluateFormatTemplate(
+internal fun ExpressionEngine.evaluateFormatTemplateLazy(
     template: String,
-    dataStr: String,
-    json: JSONObject?,
+    dataStrProvider: () -> String,
+    jsonProvider: () -> JSONObject?,
     headers: Map<String, String>,
     context: Map<String, String> = emptyMap()
 ): ByteArray {
+    if (!template.contains('{') && !template.contains('}')) {
+        return template.toByteArray()
+    }
     val debugEnabled = LogManager.isDebugEnabled()
     val result = StringBuilder()
     var i = 0
@@ -56,7 +67,7 @@ private fun ExpressionEngine.doEvaluateFormatTemplate(
                 continue
             }
             val expr = template.substring(i + 1, closeIdx).trim()
-            val resolved = resolveFormatExpression(expr, dataStr, json, headers, context)
+            val resolved = resolveFormatExpressionLazy(expr, dataStrProvider, jsonProvider, headers, context)
             if (debugEnabled) {
                 LogManager.logDebug("EXPR", "Format: {$expr} -> ${redactExpressionValueForLog(expr, resolved, headers)}")
             }
@@ -76,8 +87,16 @@ internal fun ExpressionEngine.resolveFormatExpression(
     json: JSONObject?,
     headers: Map<String, String>,
     context: Map<String, String> = emptyMap()
+): String = resolveFormatExpressionLazy(expr, { dataStr }, { json }, headers, context)
+
+private fun ExpressionEngine.resolveFormatExpressionLazy(
+    expr: String,
+    dataStrProvider: () -> String,
+    jsonProvider: () -> JSONObject?,
+    headers: Map<String, String>,
+    context: Map<String, String> = emptyMap()
 ): String {
-    if (expr == "data") return dataStr
+    if (expr == "data") return dataStrProvider()
     if (expr == "headers") return JSONObject(headers as Map<*, *>).toString()
 
     if (expr.startsWith("$") && !expr.startsWith("\$headers.")) {
@@ -113,7 +132,7 @@ internal fun ExpressionEngine.resolveFormatExpression(
                 else {
                     parseFunctionArgs(argsStr)
                         .map { arg ->
-                            resolveFormatArg(arg.trim(), dataStr, json, headers, context)
+                            resolveFormatArgLazy(arg.trim(), dataStrProvider, jsonProvider, headers, context)
                         }
                         .toTypedArray()
                 }
@@ -122,6 +141,7 @@ internal fun ExpressionEngine.resolveFormatExpression(
         }
     }
 
+    val json = jsonProvider()
     if (json != null) {
         if (normalizedExpr.startsWith("data.")) {
             val extracted = extractPath(json, normalizedExpr.substring(5), headers)
@@ -145,6 +165,14 @@ internal fun ExpressionEngine.resolveFormatArg(
     json: JSONObject?,
     headers: Map<String, String>,
     context: Map<String, String>
+): Any? = resolveFormatArgLazy(arg, { dataStr }, { json }, headers, context)
+
+private fun ExpressionEngine.resolveFormatArgLazy(
+    arg: String,
+    dataStrProvider: () -> String,
+    jsonProvider: () -> JSONObject?,
+    headers: Map<String, String>,
+    context: Map<String, String>
 ): Any? {
     if (
         arg.length >= 2 &&
@@ -155,11 +183,11 @@ internal fun ExpressionEngine.resolveFormatArg(
     }
     val stripped = arg
     if (FUNC_CALL_REGEX.matches(stripped)) {
-        return resolveFormatExpression(stripped, dataStr, json, headers, context)
+        return resolveFormatExpressionLazy(stripped, dataStrProvider, jsonProvider, headers, context)
     }
 
     return when {
-        stripped == "data" || stripped == "\$data" -> dataStr
+        stripped == "data" || stripped == "\$data" -> dataStrProvider()
         stripped.startsWith("\$") && !stripped.startsWith("\$headers.") -> {
             val varName = stripped.substring(1)
             context[varName]
@@ -172,24 +200,21 @@ internal fun ExpressionEngine.resolveFormatArg(
         }
         stripped.startsWith("headers.") -> getHeaderIgnoreCase(headers, stripped.substring(8))
         stripped.startsWith("\$headers.") -> getHeaderIgnoreCase(headers, stripped.substring(9))
-        json != null -> {
-            val effectivePath = if (stripped.startsWith("data.")) {
-                stripped.substring(5)
-            } else {
-                stripped
+        else -> {
+            val json = jsonProvider()
+            if (json != null) {
+                val effectivePath = if (stripped.startsWith("data.")) {
+                    stripped.substring(5)
+                } else {
+                    stripped
+                }
+                val pathResult = extractPath(json, effectivePath, headers)
+                if (pathResult != null) return pathResult
             }
-            val pathResult = extractPath(json, effectivePath, headers)
-            if (pathResult != null) pathResult
-            else {
-                stripped.toIntOrNull()
-                    ?: stripped.toLongOrNull()
-                    ?: stripped.toDoubleOrNull()
-            }
-        }
-        else ->
             stripped.toIntOrNull()
                 ?: stripped.toLongOrNull()
                 ?: stripped.toDoubleOrNull()
+        }
     }
 }
 
@@ -328,5 +353,6 @@ internal fun redactExpressionValueForLog(
         return truncateForLog(SensitiveRedactor.redactHeaders(mapOf(headerKey to raw))[headerKey])
     }
     val raw = value?.toString() ?: return "null"
-    return truncateForLog(SensitiveRedactor.redactText(raw))
+    // 先取安全前缀窗口再执行正则脱敏，避免对数 MB 图片 Base64 执行整串多轮正则
+    return truncateForLog(SensitiveRedactor.redactText(raw.take(1024)))
 }

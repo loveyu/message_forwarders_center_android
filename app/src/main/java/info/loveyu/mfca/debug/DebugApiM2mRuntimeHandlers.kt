@@ -3,11 +3,14 @@ package info.loveyu.mfca.debug
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
+import info.loveyu.mfca.m2m.config.M2mProfileManager
 import info.loveyu.mfca.m2m.config.M2mRuntimeApiClient
 import info.loveyu.mfca.m2m.core.M2mManager
+import info.loveyu.mfca.m2m.models.M2mEffectiveDnsConfig
 import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mProviderType
 import info.loveyu.mfca.m2m.models.M2mProxyInfo
+import info.loveyu.mfca.util.SensitiveRedactor
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -261,11 +264,17 @@ internal class DebugApiM2mRuntimeHandlers(private val context: Context) {
                 ?: state.runningCandidateName
                 ?: state.activeCandidateName
                 ?: return ApiResult.error(Status.BAD_REQUEST, "请提供 name 参数")
+        val variantRaw = query["variant"]?.trim()?.lowercase().orEmpty()
+        val variant = if (variantRaw == "runtime") "runtime" else "source"
         val candidate = state.candidates.firstOrNull { it.config.name == name }
-        val file = M2mConfigCacheManager.getCachedSourceFile(context, name)
-        if (file == null) {
-            return ApiResult.error(Status.NOT_FOUND, "配置 $name 尚未下载缓存")
-        }
+        val file =
+            if (variant == "runtime") {
+                M2mProfileManager.getRuntimeProfileFile(context, name)
+                    ?: return ApiResult.error(Status.NOT_FOUND, "配置 $name 尚未生成运行时配置，请先启动一次 m2m")
+            } else {
+                M2mConfigCacheManager.getCachedSourceFile(context, name)
+                    ?: return ApiResult.error(Status.NOT_FOUND, "配置 $name 尚未下载缓存")
+            }
         val maxReadBytes = 8L * 1024L * 1024L
         if (file.length() > maxReadBytes) {
             return ApiResult.error(
@@ -273,19 +282,23 @@ internal class DebugApiM2mRuntimeHandlers(private val context: Context) {
                 "配置文件体积过大（${file.length() / (1024 * 1024)}MB > 8MB），请通过文件管理下载查看",
             )
         }
-        val content =
+        val rawContent =
             runCatching { file.readText(Charsets.UTF_8) }.getOrElse { e ->
                 return ApiResult.error(Status.INTERNAL_ERROR, e.message ?: "读取配置文件失败")
             }
+        // 只读查看订阅或运行时 profile 时统一脱敏，避免代理密钥与本地 API secret 明文暴露
+        val content = SensitiveRedactor.redactYamlSecrets(rawContent)
+        val lineCount = if (content.isEmpty()) 0 else content.count { it == '\n' } + 1
         return ApiResult.ok(
             JSONObject().apply {
                 put("name", name)
+                put("variant", variant)
                 put("fileName", file.name)
                 put("filePath", file.absolutePath)
                 put("sizeBytes", file.length())
-                put("lineCount", content.lines().size)
-                put("lastUpdatedMs", candidate?.configCacheState?.lastUpdatedMs ?: JSONObject.NULL)
-                put("configUrl", info.loveyu.mfca.util.SensitiveRedactor.redactUrl(candidate?.config?.configUrl ?: ""))
+                put("lineCount", lineCount)
+                put("lastUpdatedMs", if (variant == "runtime") file.lastModified() else candidate?.configCacheState?.lastUpdatedMs ?: JSONObject.NULL)
+                put("configUrl", SensitiveRedactor.redactUrl(candidate?.config?.configUrl ?: ""))
                 put("content", content)
             },
         )
@@ -337,5 +350,46 @@ internal class DebugApiM2mRuntimeHandlers(private val context: Context) {
             return ApiResult.error(Status.INTERNAL_ERROR, e.message ?: "切换日志等级失败")
         }
         return ApiResult.ok(JSONObject().put("level", level.name))
+    }
+
+    companion object {
+        /** 将当前生效的 m2mDns 覆盖结果与规则评估状态序列化为调试 API JSON 对象。 */
+        fun buildEffectiveDnsJson(
+            effectiveDns: M2mEffectiveDnsConfig,
+            isDnsOutOfSync: Boolean,
+        ): JSONObject {
+            val hostsObj = JSONObject()
+            effectiveDns.hosts.forEach { (domain, values) -> hostsObj.put(domain, JSONArray(values)) }
+            val policyObj = JSONObject()
+            effectiveDns.nameserverPolicy.forEach { (pattern, values) ->
+                policyObj.put(pattern, JSONArray(values.map(SensitiveRedactor::redactUrl)))
+            }
+            val rulesArr = JSONArray()
+            effectiveDns.ruleStatuses.forEach { r ->
+                rulesArr.put(
+                    JSONObject().apply {
+                        put("name", r.name)
+                        put("enabled", r.enabled)
+                        put("when", r.whenCondition ?: JSONObject.NULL)
+                        put("deny", r.deny ?: JSONObject.NULL)
+                        put("direct", r.direct)
+                        put("matched", r.matched)
+                        put("reason", r.reason ?: JSONObject.NULL)
+                        put("hostsCount", r.hostsCount)
+                        put("nameserverPolicyCount", r.nameserverPolicyCount)
+                    },
+                )
+            }
+            return JSONObject().apply {
+                put("configuredCount", effectiveDns.ruleStatuses.size)
+                put("matchedRuleCount", effectiveDns.ruleStatuses.count { it.matched })
+                put("fingerprint", effectiveDns.fingerprint)
+                put("outOfSync", isDnsOutOfSync)
+                put("hosts", hostsObj)
+                put("nameserverPolicy", policyObj)
+                put("directRules", JSONArray(effectiveDns.directRules))
+                put("rules", rulesArr)
+            }
+        }
     }
 }

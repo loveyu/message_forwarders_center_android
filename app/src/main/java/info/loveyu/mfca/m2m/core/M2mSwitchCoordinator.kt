@@ -20,6 +20,8 @@ internal class M2mSwitchCoordinator(
 ) {
     @Volatile var pendingTargetKey: String? = null
         private set
+    val pendingSwitchCandidateName: String?
+        get() = pendingTargetKey?.takeUnless { it.isEmpty() || it.startsWith(PENDING_DNS_PREFIX) }
     @Volatile private var pendingSinceMs: Long = 0L
     @Volatile private var lastObservedNetworkFingerprint: String? = null
     private val failedCooldownUntilMs = ConcurrentHashMap<String, Long>()
@@ -145,19 +147,25 @@ internal class M2mSwitchCoordinator(
     /**
      * 评估自动切换防抖窗口，返回 `(remainingMs, shouldRebuild)`。
      * - 无网络且运行中时保持原运行态不动，取消待切换倒计时；
-     * - 有网络但无匹配候选（target == null）时纳入防抖，避免切网瞬态误停。
+     * - 有网络但无匹配候选（target == null）或同候选下命中 DNS 规则变更时纳入防抖，避免切网瞬态误重连。
      */
     fun checkDebounceLocked(
         currentState: M2mUiState,
         targetCandidateName: String?,
         nowMs: Long,
+        targetDnsFingerprint: String = currentState.effectiveDns.fingerprint,
     ): Pair<Long, Boolean> {
-        if (targetCandidateName == currentState.runningCandidateName) {
+        val dnsChanged =
+            targetCandidateName != null &&
+                targetCandidateName == currentState.runningCandidateName &&
+                currentState.runningDnsFingerprint != null &&
+                targetDnsFingerprint != currentState.runningDnsFingerprint
+        if (targetCandidateName == currentState.runningCandidateName && !dnsChanged) {
             val changed = pendingTargetKey != null
             if (changed) clearPending()
             return 0L to changed
         }
-        if (targetCandidateName == null && !currentState.hasActiveNetwork) {
+        if (!currentState.hasActiveNetwork && (targetCandidateName == null || dnsChanged)) {
             val changed = pendingTargetKey != null
             if (changed) clearPending()
             return 0L to changed
@@ -166,15 +174,25 @@ internal class M2mSwitchCoordinator(
             clearPending()
             return 0L to false
         }
-        if (currentState.switchMode == M2mSwitchMode.manual) {
+        if (currentState.switchMode == M2mSwitchMode.manual && !dnsChanged) {
             clearPending()
             return 0L to false
         }
-        val targetKey = targetCandidateName ?: PENDING_STOP_SENTINEL
+        val targetKey =
+            when {
+                targetCandidateName == null -> PENDING_STOP_SENTINEL
+                dnsChanged -> "$PENDING_DNS_PREFIX$targetDnsFingerprint"
+                else -> targetCandidateName
+            }
         if (pendingTargetKey != targetKey) {
             pendingTargetKey = targetKey
             pendingSinceMs = nowMs
-            val targetDesc = targetCandidateName ?: "<pause:no-match>"
+            val targetDesc =
+                when {
+                    targetCandidateName == null -> "<pause:no-match>"
+                    dnsChanged -> "$targetCandidateName(dns=${targetDnsFingerprint.ifEmpty { "none" }})"
+                    else -> targetCandidateName
+                }
             LogManager.logInfo("VPN", "Auto-switch debouncing: waiting ${debounceMs}ms before switching to $targetDesc")
             return debounceMs to true
         }
@@ -196,6 +214,8 @@ internal class M2mSwitchCoordinator(
         prevCoreUrl: String?,
         newCoreUrl: String?,
         rebuiltState: M2mUiState,
+        prevDnsFingerprint: String = "",
+        newDnsFingerprint: String = rebuiltState.effectiveDns.fingerprint,
     ): M2mManager.ConfigSyncAction {
         if (!hasLiveRuntime) return M2mManager.ConfigSyncAction.NONE
         if (newConfigs.isEmpty()) return M2mManager.ConfigSyncAction.STOP
@@ -213,7 +233,8 @@ internal class M2mSwitchCoordinator(
         val activeChanged =
             rebuiltState.activeCandidateName != runningName &&
                 (rebuiltState.activeCandidateName != null || rebuiltState.hasActiveNetwork)
-        return if (coreChanged || candidateChanged || profileChanged || activeChanged) {
+        val dnsChanged = prevDnsFingerprint != newDnsFingerprint && rebuiltState.hasActiveNetwork
+        return if (coreChanged || candidateChanged || profileChanged || activeChanged || dnsChanged) {
             M2mManager.ConfigSyncAction.RESTART
         } else {
             M2mManager.ConfigSyncAction.NONE
@@ -222,6 +243,7 @@ internal class M2mSwitchCoordinator(
 
     companion object {
         private const val PENDING_STOP_SENTINEL = ""
+        private const val PENDING_DNS_PREFIX = "\u0000dns:"
         const val CANDIDATE_FAILURE_COOLDOWN_MS = 10 * 60_000L
     }
 }

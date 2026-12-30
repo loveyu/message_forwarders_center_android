@@ -8,6 +8,7 @@ function formatTime(ms: number): string {
 
 interface ConfigSidebarCardsProps {
   downloadUrl: string
+  savedConfigUrlHint?: string
   downloadInsecure: boolean
   isConfigBusy: boolean
   downloading: boolean
@@ -25,6 +26,7 @@ interface ConfigSidebarCardsProps {
 /** 配置页右侧栏：远程 URL 拉取卡片 + 历史配置备份列表卡片。 */
 export function ConfigSidebarCards({
   downloadUrl,
+  savedConfigUrlHint,
   downloadInsecure,
   isConfigBusy,
   downloading,
@@ -45,8 +47,17 @@ export function ConfigSidebarCards({
           <Input
             value={downloadUrl}
             onChange={(e) => onDownloadUrlChange(e.target.value)}
-            placeholder="https://example.com/config.yaml"
+            placeholder={
+              savedConfigUrlHint
+                ? "留空则使用设备已保存 URL，输入新地址可替换"
+                : "https://example.com/config.yaml"
+            }
           />
+          {savedConfigUrlHint && (
+            <Typography.Text type="secondary" className="break-all text-[11px]">
+              当前已保存（脱敏展示）：{savedConfigUrlHint}
+            </Typography.Text>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Checkbox
               checked={downloadInsecure}

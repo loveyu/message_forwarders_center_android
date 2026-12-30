@@ -40,11 +40,20 @@ internal suspend fun RuleEngine.executeRulePipeline(
             )
         },
         executeEnrich = { spec, data, json ->
-            applyEnrich(spec, data, json, enrichers)
+            applyEnrichWithJson(spec, data, json, enrichers)
         },
-        executeFilter = { filterExpr, json, data, headers ->
+        executeFilter = { filterExpr, json, data, headers, checkedTexts ->
             withContext(Dispatchers.Default) {
-                expressionEngine.executeTwoPhaseFilter(filterExpr, json, data, headers)
+                if (checkedTexts != null) {
+                    clipboardCheckedTexts.set(checkedTexts)
+                    try {
+                        expressionEngine.executeTwoPhaseFilter(filterExpr, json, data, headers)
+                    } finally {
+                        clipboardCheckedTexts.remove()
+                    }
+                } else {
+                    expressionEngine.executeTwoPhaseFilter(filterExpr, json, data, headers)
+                }
             }
         },
     )
@@ -71,10 +80,19 @@ internal fun RuleEngine.executeRulePipelineSync(
                 )
             },
             executeEnrich = { spec, data, json ->
-                applyEnrich(spec, data, json, enrichers)
+                applyEnrichWithJson(spec, data, json, enrichers)
             },
-            executeFilter = { filterExpr, json, data, headers ->
-                expressionEngine.executeTwoPhaseFilter(filterExpr, json, data, headers)
+            executeFilter = { filterExpr, json, data, headers, checkedTexts ->
+                if (checkedTexts != null) {
+                    clipboardCheckedTexts.set(checkedTexts)
+                    try {
+                        expressionEngine.executeTwoPhaseFilter(filterExpr, json, data, headers)
+                    } finally {
+                        clipboardCheckedTexts.remove()
+                    }
+                } else {
+                    expressionEngine.executeTwoPhaseFilter(filterExpr, json, data, headers)
+                }
             },
         )
     }
@@ -85,8 +103,8 @@ private suspend inline fun RuleEngine.runPipelineLoop(
     inputMessage: InputMessage,
     collector: RuleLiveTraceCollector?,
     executeCall: suspend (List<Map<String, String>>, ByteArray, Map<String, String>) -> Pair<ByteArray, Map<String, String>>,
-    executeEnrich: suspend (String, ByteArray, JSONObject?) -> ByteArray?,
-    executeFilter: suspend (String, JSONObject?, ByteArray, Map<String, String>) -> Boolean,
+    executeEnrich: suspend (String, ByteArray, JSONObject?) -> Pair<ByteArray, JSONObject>?,
+    executeFilter: suspend (String, JSONObject?, ByteArray, Map<String, String>, MutableSet<String>?) -> Boolean,
 ) {
     var currentData = inputMessage.data
     var currentHeaders = inputMessage.headers
@@ -111,7 +129,8 @@ private suspend inline fun RuleEngine.runPipelineLoop(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                LogManager.logWarn("RULE", "Rule [${rule.name}] call steps failed: ${e.message}")
+                val safeMsg = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName)
+                LogManager.logWarn("RULE", "Rule [${rule.name}] call steps failed: $safeMsg")
                 collector?.recordCallError(transform.call.size, e)
             }
         }
@@ -144,11 +163,11 @@ private suspend inline fun RuleEngine.runPipelineLoop(
             try {
                 val enriched = executeEnrich(transform.enrich, currentData, currentJson)
                 if (enriched != null) {
-                    currentData = enriched
-                    currentJson = parseJson(currentData)
+                    currentData = enriched.first
+                    currentJson = enriched.second
                     collector?.recordEnrich(transform.enrich, true, currentData)
                     if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
+                        LogManager.logDebug("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] -> OK, dataLen=${currentData.size}, preview=${previewBytes(currentData)}")
                     }
                 } else {
                     collector?.recordEnrich(transform.enrich, false)
@@ -156,27 +175,37 @@ private suspend inline fun RuleEngine.runPipelineLoop(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: EnrichAbortException) {
-                LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] aborted step: ${e.message}")
-                collector?.recordEnrich(transform.enrich, false, error = e.message ?: e::class.java.simpleName)
+                val safeMsg = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName)
+                LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] aborted step: $safeMsg")
+                collector?.recordEnrich(transform.enrich, false, error = safeMsg, blocked = true)
                 skipStep = true
             } catch (e: Exception) {
-                LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] failed: ${e.message}")
-                collector?.recordEnrich(transform.enrich, false, error = e.message ?: e::class.java.simpleName)
+                val safeMsg = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message ?: e::class.java.simpleName)
+                LogManager.logWarn("RULE", "Rule [${rule.name}] enrich [${transform.enrich}] failed: $safeMsg")
+                collector?.recordEnrich(transform.enrich, false, error = safeMsg)
             }
         }
 
         if (!skipStep && transform?.filter != null) {
-            val passed = executeFilter(transform.filter!!, currentJson, currentData, currentHeaders)
+            val trackClipboard =
+                transform.filter!!.contains("clipboardUpdateBefore") ||
+                    transform.filter!!.contains("clipboardNew")
+            val checkedTexts = if (trackClipboard) linkedSetOf<String>() else null
+            val passed = executeFilter(transform.filter!!, currentJson, currentData, currentHeaders, checkedTexts)
             collector?.recordFilter(transform.filter!!, passed)
             if (!passed) {
                 LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> REJECTED")
                 skipStep = true
             } else {
                 if (LogManager.isDebugEnabled()) {
-                    LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> PASS, json=${truncateForLog(currentJson?.toString())}, data=${truncateForLog(String(currentData))}")
+                    LogManager.logDebug("RULE", "Rule [${rule.name}] filter [${transform.filter}] -> PASS, dataLen=${currentData.size}, preview=${previewBytes(currentData)}")
                 }
-                if (transform.filter!!.contains("clipboardUpdateBefore") || transform.filter!!.contains("clipboardNew")) {
-                    ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
+                if (checkedTexts != null) {
+                    if (checkedTexts.isNotEmpty()) {
+                        checkedTexts.forEach { ClipboardHistoryDbHelper.updateLastPassedTime(it) }
+                    } else {
+                        ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
+                    }
                 }
             }
         }
@@ -199,7 +228,7 @@ private suspend inline fun RuleEngine.runPipelineLoop(
                     currentJson = parseJson(currentData)
                     if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = true, changed = true, currentData = currentData)
                     if (LogManager.isDebugEnabled()) {
-                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> OK, dataLen=${currentData.size}, preview=${truncateForLog(String(currentData))}")
+                        LogManager.logDebug("RULE", "Rule [${rule.name}] transform extract=[${transform.extract}], format=[${transform.format}] -> OK, dataLen=${currentData.size}, preview=${previewBytes(currentData)}")
                     }
                 } else {
                     if (hasTransformSpec) collector?.recordTransform(transform.extract, transform.format, passed = true, changed = false, currentData = currentData)

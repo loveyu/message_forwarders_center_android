@@ -85,6 +85,12 @@ class HttpVirtualInput(
         }
     }
 
+    /** 检查当前虚拟输入自身网络条件（when/deny）是否允许接收请求。 */
+    internal fun isNetworkEnabled(): Boolean {
+        val ctx = appContext ?: return true
+        return NetworkChecker.shouldEnable(ctx, httpConfig.whenCondition, httpConfig.deny)
+    }
+
     /**
      * Attempt to handle a request. Returns a NanoHTTPD Response if this input
      * matches and processes the request, or null if no match.

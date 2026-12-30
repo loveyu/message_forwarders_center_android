@@ -19,7 +19,13 @@ internal fun parseStrictJsonOrNull(content: String): Any? {
     if (!isObj && !isArr) return null
 
     // 拦截 org.json 对无引号键或无引号数组元素的宽松解析（如 "[PROD]..."、"{ handler: ... }"）
-    val innerFirst = trimmed.drop(1).trimStart().firstOrNull() ?: return null
+    // 使用下标扫描避免对 MB 级载荷执行 drop(1) 全量字符串拷贝
+    var firstIdx = 1
+    while (firstIdx < trimmed.length && trimmed[firstIdx].isWhitespace()) {
+        firstIdx++
+    }
+    if (firstIdx >= trimmed.length) return null
+    val innerFirst = trimmed[firstIdx]
     if (isObj && innerFirst != '"' && innerFirst != '}') return null
     if (
         isArr &&

@@ -64,6 +64,10 @@ class ScriptExecutionControl(
 class ScriptEngine(
     private val hostInstaller: (suspend (QuickJs, ScriptExecutionContext, MutableList<String>, ScriptExecutionControl) -> Unit)? = null,
 ) {
+    companion object {
+        internal const val QUICKJS_MEMORY_LIMIT_BYTES = 32L * 1024L * 1024L
+        internal const val QUICKJS_MAX_STACK_BYTES = 1L * 1024L * 1024L
+    }
     /**
      * 同步执行一段 JavaScript 脚本。
      *
@@ -88,7 +92,9 @@ class ScriptEngine(
                             control.cancel(dueToTimeout = true)
                         }
                     try {
-                        // 超时硬中断：防止死循环无法响应协程取消
+                        // 超时与内存硬限制：防止死循环与指数级字符串/数组分配拉垮宿主进程
+                        quickJs.memoryLimit = QUICKJS_MEMORY_LIMIT_BYTES
+                        quickJs.maxStackSize = QUICKJS_MAX_STACK_BYTES
                         quickJs.evaluationTimeoutMillis = context.timeoutMs
                         installBaseConsole(quickJs, capturedLogs)
                         hostInstaller?.invoke(quickJs, context, capturedLogs, control)
@@ -184,6 +190,8 @@ class ScriptEngine(
                 val quickJs = QuickJs.create(Dispatchers.IO)
                 try {
                     val effectiveTimeout = timeoutMs.coerceIn(500L, 10_000L)
+                    quickJs.memoryLimit = QUICKJS_MEMORY_LIMIT_BYTES
+                    quickJs.maxStackSize = QUICKJS_MAX_STACK_BYTES
                     quickJs.evaluationTimeoutMillis = effectiveTimeout
                     withTimeout(effectiveTimeout + 500L) {
                         // 使用 QuickJS 原生 Script 编译路径，与 evaluate() 语义完全一致且不执行业务代码

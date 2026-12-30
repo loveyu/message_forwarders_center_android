@@ -339,6 +339,8 @@ internal class DebugApiFileHandlers(
                 }
                 // 替换 .so 前自动备份旧版为 .so.bak，确保新核心不兼容时可立即回滚
                 info.loveyu.mfca.plugin.PluginManager.backupExistingSharedLibrary(target)
+                // Android 14+ SAFER_DYNAMIC_CODE_LOADING：在原子 rename 前即设为只读，消除可写窗口
+                runCatching { staged.setWritable(false, false) }
             }
             if (!staged.renameTo(target)) {
                 if (isSo) {
@@ -351,7 +353,10 @@ internal class DebugApiFileHandlers(
                 runCatching { target.setWritable(false, false) }
             }
         } catch (e: IllegalArgumentException) {
-            runCatching { staged.delete() }
+            runCatching {
+                staged.setWritable(true, false)
+                staged.delete()
+            }
             LogManager.logWarn(TAG, "文件上传校验失败 ${root.key}:$rawPath: ${e.message}")
             return errorResponse(
                 NanoHTTPD.Response.Status.BAD_REQUEST,
@@ -359,7 +364,10 @@ internal class DebugApiFileHandlers(
                 closeConnection = true,
             )
         } catch (e: Exception) {
-            runCatching { staged.delete() }
+            runCatching {
+                staged.setWritable(true, false)
+                staged.delete()
+            }
             LogManager.logError(TAG, "文件上传失败 ${root.key}:$rawPath: ${e.message}")
             return errorResponse(
                 NanoHTTPD.Response.Status.INTERNAL_ERROR,
@@ -367,7 +375,10 @@ internal class DebugApiFileHandlers(
                 closeConnection = true,
             )
         } catch (t: Throwable) {
-            runCatching { staged.delete() }
+            runCatching {
+                staged.setWritable(true, false)
+                staged.delete()
+            }
             throw t
         }
 

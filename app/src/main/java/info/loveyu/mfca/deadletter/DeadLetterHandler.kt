@@ -99,9 +99,11 @@ object DeadLetterHandler {
 
             val safeError = SensitiveRedactor.redactText(error)
             val safeMeta = SensitiveRedactor.redactHeaders(item.metadata)
-            val rawData = String(item.data, Charsets.UTF_8)
+            val maxSliceBytes = MAX_DLQ_DATA_CHARS * 4
+            val sliceLen = minOf(item.data.size, maxSliceBytes)
+            val rawData = String(item.data, 0, sliceLen, Charsets.UTF_8)
             val clippedData =
-                if (rawData.length > MAX_DLQ_DATA_CHARS) {
+                if (item.data.size > maxSliceBytes || rawData.length > MAX_DLQ_DATA_CHARS) {
                     rawData.take(MAX_DLQ_DATA_CHARS) + "...(truncated, total=${item.data.size} bytes)"
                 } else {
                     rawData

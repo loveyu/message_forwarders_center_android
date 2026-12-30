@@ -23,6 +23,10 @@ import org.json.JSONObject
 internal class DebugApiTerminalHandlers(
     private val context: Context,
 ) {
+    companion object {
+        private const val MAX_WRITE_INPUT_BYTES = 64 * 1024
+        private const val MAX_WRITE_BASE64_CHARS = 90 * 1024
+    }
     fun handleGetEnv(): ApiResult {
         return ApiResult.ok(buildEnvJson())
     }
@@ -154,6 +158,9 @@ internal class DebugApiTerminalHandlers(
             when {
                 json.has("dataBase64") && !json.isNull("dataBase64") -> {
                     val b64 = json.optString("dataBase64", "")
+                    if (b64.length > MAX_WRITE_BASE64_CHARS) {
+                        return ApiResult.error(Status.BAD_REQUEST, "写入内容超过单次 64KB 上限")
+                    }
                     try {
                         Base64.decode(b64, Base64.DEFAULT)
                     } catch (_: Exception) {
@@ -164,6 +171,9 @@ internal class DebugApiTerminalHandlers(
                     json.optString("data", "").toByteArray(Charsets.UTF_8)
                 else -> return ApiResult.error(Status.BAD_REQUEST, "缺少参数 data 或 dataBase64")
             }
+        if (bytes.size > MAX_WRITE_INPUT_BYTES) {
+            return ApiResult.error(Status.BAD_REQUEST, "写入内容超过单次 64KB 上限")
+        }
 
         return TerminalSessionManager.write(id, bytes).fold(
             onSuccess = { written ->

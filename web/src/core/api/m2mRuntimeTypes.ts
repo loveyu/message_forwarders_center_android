@@ -74,6 +74,7 @@ export interface M2mConnectionsData {
 
 export interface M2mCandidateConfigData {
   name: string
+  variant?: "source" | "runtime"
   fileName: string
   filePath: string
   sizeBytes: number

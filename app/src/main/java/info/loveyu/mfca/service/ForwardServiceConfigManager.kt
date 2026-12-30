@@ -193,6 +193,7 @@ internal class ForwardServiceConfigManager(
                 config.plugin.m2mCore,
                 config.plugin.downloadProxy,
                 config.appMatchProfiles,
+                config.m2mDns,
             )
         when (m2mSyncAction) {
             M2mManager.ConfigSyncAction.STOP -> {
@@ -234,9 +235,13 @@ internal class ForwardServiceConfigManager(
                 service.handleMessage(message)
             }
 
-            // 停机/新实例已介入时立即中止；仅当没有新实例接管时才清理全局组件，避免误杀新实例
+            // 停机/新实例已介入时立即中止；先无条件关闭本实例创建的 RuleEngine 防线程泄漏，仅当无新实例接管时再清全局单例
             if (isSuperseded(applyGen)) {
                 LogManager.logWarn("CONFIG", "Service stopped during config apply, aborting start")
+                if (service.ruleEngineRef === ruleEngine) {
+                    service.ruleEngineRef = null
+                    runCatching { ruleEngine.shutdown() }
+                }
                 if (ForwardService.serviceInstance == null) {
                     service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
                 }
@@ -246,6 +251,10 @@ internal class ForwardServiceConfigManager(
             LinkManager.connectAll()
             if (isSuperseded(applyGen)) {
                 LogManager.logWarn("CONFIG", "Service stopped during link connect, aborting start")
+                if (service.ruleEngineRef === ruleEngine) {
+                    service.ruleEngineRef = null
+                    runCatching { ruleEngine.shutdown() }
+                }
                 if (ForwardService.serviceInstance == null) {
                     service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
                 }
@@ -257,6 +266,10 @@ internal class ForwardServiceConfigManager(
 
             if (isSuperseded(applyGen)) {
                 LogManager.logWarn("CONFIG", "Service stopped after starting components, cleaning up")
+                if (service.ruleEngineRef === ruleEngine) {
+                    service.ruleEngineRef = null
+                    runCatching { ruleEngine.shutdown() }
+                }
                 if (ForwardService.serviceInstance == null) {
                     service.stopAll(expectedGen = ForwardService.lifecycleGeneration.get())
                 }
@@ -283,7 +296,11 @@ internal class ForwardServiceConfigManager(
         } catch (e: Exception) {
             LogManager.logError("CONFIG", "Failed to apply config: ${e.message}")
             e.printStackTrace()
-            // 清理部分初始化成功的组件，避免残留僵尸连接/线程；已被新实例接管时不误杀全局单例
+            // 清理本实例创建的 RuleEngine 与部分初始化成功的组件，避免残留僵尸连接/线程；已被新实例接管时不误杀全局单例
+            service.ruleEngineRef?.let { engine ->
+                service.ruleEngineRef = null
+                runCatching { engine.shutdown() }
+            }
             if (ForwardService.serviceInstance === service || ForwardService.serviceInstance == null) {
                 runCatching { service.stopAll() }
             }

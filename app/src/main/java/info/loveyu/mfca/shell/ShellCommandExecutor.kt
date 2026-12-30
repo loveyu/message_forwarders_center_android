@@ -212,7 +212,7 @@ internal object ShellCommandExecutor {
                 process.waitFor(request.timeoutMs, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                process.destroyForcibly()
+                killProcessTree(process)
                 closeProcessStreams(process)
                 stdoutThread.interrupt()
                 stderrThread.interrupt()
@@ -233,7 +233,7 @@ internal object ShellCommandExecutor {
                 process.exitValue()
             } else {
                 timedOut = true
-                process.destroyForcibly()
+                killProcessTree(process)
                 closeProcessStreams(process)
                 try {
                     process.waitFor(500, TimeUnit.MILLISECONDS)
@@ -283,6 +283,75 @@ internal object ShellCommandExecutor {
         runCatching { process.outputStream.close() }
         runCatching { process.inputStream.close() }
         runCatching { process.errorStream.close() }
+    }
+
+    /** 递归回收目标子进程及其 `/proc` 孙进程，避免超时强杀 `sh` 后遗留孤儿孙进程占用管道或 CPU。 */
+    private fun killProcessTree(process: Process) {
+        val rootPid = extractProcessPid(process)
+        if (rootPid > 0) {
+            val descendants = collectDescendantPids(rootPid)
+            descendants.asReversed().forEach { childPid ->
+                killSinglePid(childPid)
+            }
+        }
+        process.destroyForcibly()
+    }
+
+    private fun extractProcessPid(process: Process): Int {
+        runCatching {
+            val method = process.javaClass.getMethod("pid")
+            val v = (method.invoke(process) as? Number)?.toInt() ?: -1
+            if (v > 0) return v
+        }
+        runCatching {
+            val field = process.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            val v = (field.get(process) as? Number)?.toInt() ?: -1
+            if (v > 0) return v
+        }
+        return -1
+    }
+
+    private fun collectDescendantPids(rootPid: Int): List<Int> {
+        val childrenByPpid = mutableMapOf<Int, MutableList<Int>>()
+        val procDir = File("/proc")
+        val entries = procDir.listFiles() ?: return emptyList()
+        for (entry in entries) {
+            val pid = entry.name.toIntOrNull() ?: continue
+            val statText = runCatching { File(entry, "stat").readText(Charsets.UTF_8) }.getOrNull() ?: continue
+            val rparen = statText.lastIndexOf(')')
+            if (rparen < 0 || rparen + 2 >= statText.length) continue
+            // stat 格式: "<pid> (<comm>) <state> <ppid> ..."
+            val fields = statText.substring(rparen + 2).trim().split(' ')
+            val ppid = fields.getOrNull(1)?.toIntOrNull() ?: continue
+            childrenByPpid.getOrPut(ppid) { mutableListOf() }.add(pid)
+        }
+        val result = mutableListOf<Int>()
+        val queue = ArrayDeque<Int>()
+        queue.add(rootPid)
+        val visited = hashSetOf(rootPid)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (child in childrenByPpid[current].orEmpty()) {
+                if (visited.add(child)) {
+                    result.add(child)
+                    queue.add(child)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun killSinglePid(pid: Int) {
+        if (pid <= 0) return
+        val killedByAndroid =
+            runCatching {
+                android.os.Process.killProcess(pid)
+                true
+            }.getOrDefault(false)
+        if (!killedByAndroid) {
+            runCatching { ProcessBuilder("kill", "-9", pid.toString()).start().waitFor(500, TimeUnit.MILLISECONDS) }
+        }
     }
 
     private fun readBounded(

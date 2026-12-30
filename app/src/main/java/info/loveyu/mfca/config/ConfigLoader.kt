@@ -29,6 +29,7 @@ object ConfigLoader {
                 version = data["version"] as? String ?: "",
                 networkGroups = parseNetworkGroups(data["networkGroups"]),
                 appMatchProfiles = parseAppMatchProfiles(data["appMatchProfiles"]),
+                m2mDns = parseM2mDns(data["m2mDns"]),
                 plugin = parsePlugin(data["plugin"]),
                 scheduler = parseScheduler(data["scheduler"]),
                 geo = parseGeo(data["geo"]),

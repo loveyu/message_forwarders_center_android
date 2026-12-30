@@ -27,11 +27,13 @@ class MultiOutput(
     override fun subTargets(): List<Output> = subOutputs
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
-        if (subOutputs.isEmpty()) {
+        // 预先过滤当前网络条件已禁用的子输出，避免切网瞬态向失效连接发包拖慢整组回调或误入失败队列
+        val targets = subOutputs.filter { it.isAvailable() || it.canQueueWhenUnavailable() }
+        if (targets.isEmpty()) {
             callback?.invoke(false)
             return
         }
-        val remaining = AtomicInteger(subOutputs.size)
+        val remaining = AtomicInteger(targets.size)
         val anySuccess = AtomicBoolean(false)
         val delivered = AtomicBoolean(false)
         fun completeSub(subDone: AtomicBoolean, ok: Boolean) {
@@ -41,11 +43,12 @@ class MultiOutput(
                 callback?.invoke(anySuccess.get())
             }
         }
-        subOutputs.forEach { sub ->
+        targets.forEach { sub ->
             val subDone = AtomicBoolean(false)
             try {
                 sub.send(item) { ok -> completeSub(subDone, ok) }
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                info.loveyu.mfca.util.LogManager.logWarn("OUTPUT", "MultiOutput [$name] sub [${sub.name}] threw: ${e.message}")
                 completeSub(subDone, false)
             }
         }

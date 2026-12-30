@@ -50,7 +50,12 @@ fun MainActivity.ensureServiceRunning() {
                 val intent = Intent(appCtx, ForwardService::class.java).apply {
                     action = if (isRunning) ForwardService.ACTION_START else ForwardService.ACTION_INIT
                 }
-                appCtx.startForegroundService(intent)
+                runCatching { appCtx.startForegroundService(intent) }.onFailure { e ->
+                    info.loveyu.mfca.util.LogManager.logWarn(
+                        "SERVICE",
+                        "MainActivity 启动 ForwardService 受限: ${e.message}",
+                    )
+                }
             }
         }
     } else {
@@ -58,14 +63,17 @@ fun MainActivity.ensureServiceRunning() {
     }
 }
 
+private const val BATTERY_OPT_PROMPT_VERSION = 2
+
 fun MainActivity.promptBatteryOptimization(): Boolean {
     val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
     if (pm.isIgnoringBatteryOptimizations(packageName)) return false
     val prefs = Preferences(this)
-    if (prefs.batteryOptPrompted) return false
+    if (prefs.batteryOptPromptedVersion >= BATTERY_OPT_PROMPT_VERSION) return false
     val launched = info.loveyu.mfca.ui.settings.requestIgnoreBatteryOptimization(this, showToastOnFailure = false)
     if (launched) {
         prefs.batteryOptPrompted = true
+        prefs.batteryOptPromptedVersion = BATTERY_OPT_PROMPT_VERSION
     }
     return launched
 }

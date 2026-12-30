@@ -3,10 +3,12 @@ package info.loveyu.mfca.m2m.core
 import android.content.Context
 import info.loveyu.mfca.config.models.AppMatchProfileConfig
 import info.loveyu.mfca.config.models.M2mAccessControlMode
+import info.loveyu.mfca.config.models.M2mDnsRuleConfig
 import info.loveyu.mfca.config.models.M2mInputConfig
 import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.models.M2mAppMatchProfileState
 import info.loveyu.mfca.m2m.models.M2mCandidateState
+import info.loveyu.mfca.m2m.models.M2mEffectiveDnsConfig
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.M2mSwitchMode
 import info.loveyu.mfca.m2m.models.M2mSwitchRecord
@@ -30,12 +32,14 @@ internal object M2mStateBuilder {
         stateStore: M2mStateStore,
         configs: List<M2mInputConfig>,
         appMatchProfiles: Map<String, AppMatchProfileConfig>,
+        dnsRules: List<M2mDnsRuleConfig> = emptyList(),
         m2mCoreUrl: String?,
         downloadProxy: String?,
         current: M2mUiState,
         runtimeStatus: M2mRuntimeStatus?,
         statusMessage: String?,
         runningCandidateName: String?,
+        runningDnsFingerprint: String? = null,
         pendingSwitchCandidateName: String?,
         pendingRestartReason: String?,
         activeVpnInternalPort: Int = 0,
@@ -166,13 +170,19 @@ internal object M2mStateBuilder {
         }
 
         val activeName = decision.activeCandidateName
+        val effectiveDns =
+            if (configs.isEmpty()) {
+                M2mEffectiveDnsConfig.EMPTY
+            } else {
+                M2mDnsResolver.resolve(context, dnsRules)
+            }
         val focusName = runningCandidateName ?: activeName
         val focusCandidate = focusName?.let { name -> sortedCandidates.firstOrNull { it.config.name == name } }
         val activeRuleMode = focusName?.let { stateStore.getRuleMode(it) }
         val configuredRuleMode = focusCandidate?.configCacheState?.configuredRuleMode
         val activeLogLevel = focusName?.let { stateStore.getLogLevel(it) }
         if (activeName == null && enabled) {
-            LogManager.logWarn(
+            LogManager.logDebug(
                 "VPN",
                 "No available candidate to resolve (candidates=${sortedCandidates.size}, reason=${decision.reason})",
             )
@@ -192,12 +202,21 @@ internal object M2mStateBuilder {
                     "m2m 已启用，等待启动核心"
                 else -> effectiveStatusMessage
             }
-        val outOfSync = enabled && runningCandidateName != null && runningCandidateName != activeName
+        val candidateOutOfSync = enabled && runningCandidateName != null && runningCandidateName != activeName
+        val dnsOutOfSync =
+            enabled &&
+                runningCandidateName != null &&
+                runningCandidateName == activeName &&
+                snapshot.networkType != null &&
+                runningDnsFingerprint != null &&
+                runningDnsFingerprint != effectiveDns.fingerprint
+        val outOfSync = candidateOutOfSync || dnsOutOfSync
         val effectiveRestartReason =
             when {
                 !enabled || runningCandidateName == null -> null
                 pendingRestartReason != null -> pendingRestartReason
-                outOfSync -> "当前运行候选与最新规则不一致，建议重启切换"
+                candidateOutOfSync -> "当前运行候选与最新规则不一致，建议重启切换"
+                dnsOutOfSync -> "当前网络 DNS 规则已变更，需重启生效"
                 else -> null
             }
 
@@ -241,6 +260,9 @@ internal object M2mStateBuilder {
                 coreState = globalCoreState,
                 m2mCoreUrl = m2mCoreUrl ?: "",
                 downloadProxy = downloadProxy ?: "",
+                effectiveDns = effectiveDns,
+                runningDnsFingerprint = runningDnsFingerprint,
+                isDnsOutOfSync = dnsOutOfSync,
                 candidates = sortedCandidates.map { it.copy(isSelected = it.config.name == activeName) },
             )
         return BuildResult(

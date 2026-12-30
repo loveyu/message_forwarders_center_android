@@ -678,4 +678,49 @@ class ExpressionEngineFilterTest : ExpressionEngineBaseTest() {
         assertTrue(engine.executeFilter("regexMatch(headers.Topic, \"^gotify/\")", "plain text".toByteArray(), headers))
         assertFalse(engine.executeFilter("regexMatch(headers.Topic, \"^other/\")", "plain text".toByteArray(), headers))
     }
+
+    @Test
+    fun `two-phase - sensitive header literal comparison does not leak credential in DEBUG logs`() {
+        val logLevelField = info.loveyu.mfca.util.LogManager::class.java.getDeclaredField("_logLevel")
+        logLevelField.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val logLevelFlow =
+            logLevelField.get(info.loveyu.mfca.util.LogManager)
+                as kotlinx.coroutines.flow.MutableStateFlow<info.loveyu.mfca.util.LogLevel>
+        val prevLevel = logLevelFlow.value
+        logLevelFlow.value = info.loveyu.mfca.util.LogLevel.DEBUG
+        val beforeId = info.loveyu.mfca.util.LogManager.getLogSnapshot().lastOrNull()?.id ?: 0L
+        try {
+            assertTrue(info.loveyu.mfca.util.LogManager.isDebugEnabled())
+            val secret = "SuperSecretToken_987654321"
+            val headers = mapOf("Authorization" to "Bearer $secret")
+            val ok =
+                engine.executeTwoPhaseFilter(
+                    "\"{headers.Authorization}\" == \"Bearer $secret\"",
+                    "{}".toByteArray(),
+                    headers,
+                )
+            assertTrue(ok)
+            val okQuery =
+                engine.executeTwoPhaseFilter(
+                    "\"{headers.queryRaw}\" == \"token=$secret\"",
+                    "{}".toByteArray(),
+                    mapOf("queryRaw" to "token=$secret"),
+                )
+            assertTrue(okQuery)
+            val newLogs =
+                info.loveyu.mfca.util.LogManager.getLogSnapshot().filter { it.id > beforeId }
+            assertTrue("预期已输出 DEBUG 过滤日志以验证脱敏生效", newLogs.isNotEmpty())
+            assertTrue(
+                "DEBUG 日志不得泄露敏感 Header 原文: ${newLogs.map { it.message }}",
+                newLogs.none { it.message.contains(secret) },
+            )
+            assertTrue(
+                "预期比较日志包含脱敏占位符 ***: ${newLogs.map { it.message }}",
+                newLogs.any { it.message.contains("***") },
+            )
+        } finally {
+            logLevelFlow.value = prevLevel
+        }
+    }
 }

@@ -172,10 +172,16 @@ internal object ShellEnvironmentInspector {
         return runCatching { home.canonicalFile }.getOrDefault(home)
     }
 
-    /** 组装本地 Shell 环境变量（注入 FlowGate 常用目录，避免污染外部不可信路径）。 */
+    /**
+     * 组装本地 Shell 环境变量（注入 FlowGate 常用目录，避免污染外部不可信路径）。
+     *
+     * @param includeDebugToken 是否注入 `FG_DEBUG_URL`/`FG_DEBUG_TOKEN`；默认 `false`，
+     *   仅交互式终端会话开启，避免非交互规则命令与子进程泄露全权限调试凭据。
+     */
     fun buildLocalEnv(
         context: Context?,
         extraEnv: Map<String, String> = emptyMap(),
+        includeDebugToken: Boolean = false,
     ): Map<String, String> {
         val env = linkedMapOf<String, String>()
         System.getenv().forEach { (k, v) ->
@@ -217,11 +223,13 @@ internal object ShellEnvironmentInspector {
             // 参考本机两行式 PROMPT（第一行紧凑目录，第二行全宽输入命令）
             env["PS1"] = "\u001B[32mfg\u001B[0m:\u001B[1;34m\${PWD##*/}\u001B[0m\n$ "
 
-            val debugState = DebugApiManager.state.value
-            if (debugState.isRunning && debugState.port > 0) {
-                env["FG_DEBUG_URL"] = "http://127.0.0.1:${debugState.port}"
-                if (debugState.token.isNotBlank()) {
-                    env["FG_DEBUG_TOKEN"] = debugState.token
+            if (includeDebugToken) {
+                val debugState = DebugApiManager.state.value
+                if (debugState.isRunning && debugState.port > 0) {
+                    env["FG_DEBUG_URL"] = "http://127.0.0.1:${debugState.port}"
+                    if (debugState.token.isNotBlank()) {
+                        env["FG_DEBUG_TOKEN"] = debugState.token
+                    }
                 }
             }
         }

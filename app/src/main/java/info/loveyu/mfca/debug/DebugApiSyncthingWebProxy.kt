@@ -117,15 +117,19 @@ internal class DebugApiSyncthingWebProxy(
 
     private class PayloadLimitExceededException(message: String) : IllegalArgumentException(message)
 
-    private val proxyClient: OkHttpClient =
-        OkHttpClient.Builder()
+    // 派生自 SyncthingRestClient 共享连接池与 Dispatcher，避免每次重启 DebugApiServer 泄漏独立 OkHttp 线程池
+    private val proxyClient: OkHttpClient by lazy {
+        info.loveyu.mfca.syncthing.SyncthingRestClient.client
+            .newBuilder()
             .proxy(Proxy.NO_PROXY)
             .followRedirects(false)
             .connectTimeout(5, TimeUnit.SECONDS)
             // Syncthing /rest/events 默认 60s 长轮询，读超时需高于 60s 避免边界碰撞误报 503
             .readTimeout(75, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
+    }
 
     fun handleProxyWebGui(
         session: IHTTPSession,

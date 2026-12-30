@@ -4,9 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import android.widget.Toast
 
 internal const val MAX_CLIPBOARD_UTF8_BYTES = 128 * 1024
+private const val EXTRA_CLIPBOARD_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 
 /**
  * 按 UTF-8 字节上限沿字符边界安全截断文本，避免劈裂多字节字符或触发 Android Binder 事务超限。
@@ -48,11 +50,17 @@ internal fun copyTextSafely(
     successMsg: String = "已复制",
     tailOnTruncate: Boolean = false,
     showToast: Boolean = true,
+    isSensitive: Boolean = false,
 ): Boolean {
     val (clipped, truncated) = truncateUtf8Safely(text, MAX_CLIPBOARD_UTF8_BYTES, tailOnTruncate)
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
     return runCatching {
-        cm.setPrimaryClip(ClipData.newPlainText(label, clipped))
+        val clip = ClipData.newPlainText(label, clipped)
+        if (isSensitive) {
+            clip.description.extras =
+                PersistableBundle().apply { putBoolean(EXTRA_CLIPBOARD_IS_SENSITIVE, true) }
+        }
+        cm.setPrimaryClip(clip)
         if (showToast) {
             val msg =
                 if (truncated) {

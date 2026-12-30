@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="cache" path="." />
-    <files-path name="files" path="." />
+    <cache-path name="shared_config" path="shared_config/" />
     <files-path name="config_backups" path="config_backups/" />
-    <external-files-path name="external_files" path="." />
+    <external-files-path name="external_config_backups" path="config_backups/" />
     <external-path name="external_storage" path="." />
 </paths>

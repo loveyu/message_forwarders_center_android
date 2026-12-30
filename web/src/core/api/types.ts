@@ -36,12 +36,19 @@ export interface DebugStatusData {
     statusMessage: string
     activeCandidateName: string | null
     runningCandidateName: string | null
+    activeVpnInternalPort?: number
+    activeProxyPorts?: number[]
+    failedProxyPort?: number | null
+    portConflictReason?: string | null
+    suggestedLocalPort?: number | null
   }
   runtime: {
     logLevel: string
     lastLogId: number
     bufferedLogCount: number
     screenOn: boolean
+    batteryOptimizationIgnored?: boolean
+    exactAlarmAllowed?: boolean
     currentActivity: string | null
   }
   debugApi: {
@@ -156,10 +163,35 @@ export interface M2mCandidate {
   availabilityReason: string | null
   accessControlMode: string
   packageCount: number
+  boundAppMatchProfile?: string | null
+  effectiveAppMatchProfile?: string | null
   coreReady: boolean
   coreVersion: string | null
   configCached: boolean
   configLastUpdatedMs: number | null
+}
+
+export interface M2mDnsRuleStatus {
+  name: string
+  enabled: boolean
+  when: string | null
+  deny: string | null
+  direct: boolean
+  matched: boolean
+  reason: string | null
+  hostsCount: number
+  nameserverPolicyCount: number
+}
+
+export interface M2mEffectiveDnsData {
+  configuredCount: number
+  matchedRuleCount: number
+  fingerprint: string
+  outOfSync: boolean
+  hosts: Record<string, string[]>
+  nameserverPolicy: Record<string, string[]>
+  directRules: string[]
+  rules: M2mDnsRuleStatus[]
 }
 
 export interface M2mData {
@@ -169,7 +201,22 @@ export interface M2mData {
   statusMessage: string
   activeCandidateName: string | null
   runningCandidateName: string | null
+  activeRuleMode?: string | null
+  configuredRuleMode?: string | null
   activeLogLevel?: string | null
+  activeAccessControlMode?: string | null
+  activeAccessControlPackageCount?: number
+  activeAppMatchProfileName?: string | null
+  activeAppMatchProfileBound?: boolean
+  selectedAppMatchProfileName?: string | null
+  appMatchProfiles?: Array<{
+    name: string
+    mode: string
+    packageCount: number
+    overridden: boolean
+    selected: boolean
+  }>
+  appLogLevel?: string
   isRuntimeOutOfSync: boolean
   needsRestart?: boolean
   restartReason?: string | null
@@ -181,6 +228,7 @@ export interface M2mData {
   currentNetworkSummary?: string
   coreReady: boolean
   coreVersion: string | null
+  dns?: M2mEffectiveDnsData
   traffic?: {
     totalRxBytes: number
     totalTxBytes: number

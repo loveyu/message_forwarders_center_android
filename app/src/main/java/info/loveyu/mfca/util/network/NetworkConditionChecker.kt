@@ -31,11 +31,22 @@ internal object NetworkConditionChecker {
         forceRefresh: Boolean = false,
     ): ConditionResult = checkConditionSnapshot(getSnapshot(context, forceRefresh), condition)
 
+    private val KNOWN_CONDITION_KEYS = setOf("network", "ipRanges", "ssid", "bssid", "wifiGroup")
+
     internal fun checkConditionSnapshot(
         snapshot: NetworkChecker.NetworkSnapshot,
         condition: String,
     ): ConditionResult {
         val params = parseCondition(condition)
+        if (params.isEmpty()) {
+            LogManager.logWarn("NETWORK", "Invalid or empty network condition: '$condition'")
+            return ConditionResult(false, "Invalid network condition: $condition")
+        }
+        val unknownKeys = params.keys.filterNot { it in KNOWN_CONDITION_KEYS }
+        if (unknownKeys.isNotEmpty()) {
+            LogManager.logWarn("NETWORK", "Unknown network condition key(s) $unknownKeys in '$condition'")
+            return ConditionResult(false, "Unknown condition key(s): ${unknownKeys.joinToString(",")}")
+        }
 
         params["network"]?.let { network ->
             if (!checkNetworkType(snapshot, network)) {

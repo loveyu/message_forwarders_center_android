@@ -12,7 +12,9 @@ import info.loveyu.mfca.util.network.WifiEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -27,11 +29,11 @@ internal class ScriptRuntime private constructor(
     private val appCtx = context.applicationContext
     private val hostApi = ScriptHostApi(appCtx)
     private val workerSeq = AtomicInteger(1)
-    // 使用有界小线程池，避免某个脚本 waitForResult 阻塞弹窗时饿死后续 WiFi 事件
+    // 使用有界小线程池，避免某个脚本 waitForResult 阻塞弹窗时饿死后续 WiFi 事件（空闲 60s 回收线程）
     private val executor =
-        Executors.newFixedThreadPool(2) { r ->
+        ThreadPoolExecutor(2, 2, 60L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
             Thread(r, "fg-script-worker-${workerSeq.getAndIncrement()}").apply { isDaemon = true }
-        }
+        }.apply { allowCoreThreadTimeOut(true) }
 
     @Volatile
     private var configScripts: Map<String, ScriptItemConfig> = emptyMap()
@@ -48,9 +50,9 @@ internal class ScriptRuntime private constructor(
         }
 
     private val remoteRefreshExecutor =
-        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
             Thread(r, "fg-script-remote").apply { isDaemon = true }
-        }
+        }.apply { allowCoreThreadTimeOut(true) }
     private val scriptExecLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
     private val remoteRefreshLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
     private val configGeneration = java.util.concurrent.atomic.AtomicLong(0L)
@@ -300,7 +302,8 @@ internal class ScriptRuntime private constructor(
                     updatedMs = updatedMs,
                 )
             }.getOrElse { e ->
-                val errMsg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                val rawErr = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                val errMsg = SensitiveRedactor.redactText(rawErr)
                 val currentCfg = configScripts[cfg.name]
                 if (currentCfg != null && currentCfg.contentUrl.trim() == url) {
                     remoteErrors[cfg.name] = errMsg

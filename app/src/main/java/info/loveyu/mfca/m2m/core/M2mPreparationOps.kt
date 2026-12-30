@@ -7,12 +7,12 @@ import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.config.M2mProfileManager
 import info.loveyu.mfca.m2m.models.M2mCandidateState
 import info.loveyu.mfca.m2m.models.M2mConfigCacheState
+import info.loveyu.mfca.m2m.models.M2mEffectiveDnsConfig
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
 import info.loveyu.mfca.m2m.util.M2mPortDiagnostics
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.SensitiveRedactor
-import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -22,6 +22,14 @@ internal object M2mPreparationOps {
     private const val LOCAL_PROXY_PORT = 17890
     private const val AUTO_REFRESH_FAILURE_BACKOFF_MS = 5 * 60_000L
     private val autoRefreshRetryAfterMs = ConcurrentHashMap<String, Long>()
+
+    fun clearAutoRefreshBackoff(candidateName: String? = null) {
+        if (candidateName == null) {
+            autoRefreshRetryAfterMs.clear()
+        } else {
+            autoRefreshRetryAfterMs.remove(candidateName)
+        }
+    }
 
     fun downloadConfig(
         context: Context,
@@ -152,6 +160,7 @@ internal object M2mPreparationOps {
         store: M2mStateStore?,
         m2mCoreUrl: String?,
         downloadProxy: String?,
+        effectiveDns: M2mEffectiveDnsConfig = M2mEffectiveDnsConfig.EMPTY,
         onStatusChange: (M2mRuntimeStatus, String) -> Unit,
     ): Result<PreparedM2mArtifacts> {
         val candidate =
@@ -193,7 +202,10 @@ internal object M2mPreparationOps {
             val effectiveUdpRelay = store?.getUdpRelay(name) ?: false
             val effectiveIpv6 = store?.getIpv6(name) ?: false
             val effectiveDnsHijack = store?.getDnsHijack(name) ?: true
-            val apiPort = ServerSocket(0).use { it.localPort }
+            val apiPort =
+                M2mPortDiagnostics.allocateInternalVpnPort(
+                    excludePorts = (externalPorts + vpnInternalPort).filter { it > 0 }.toSet(),
+                )
             val apiSecret = store?.getOrCreateApiSecret() ?: ""
             val dnsListenPort =
                 M2mPortDiagnostics.allocateDnsListenPort(
@@ -201,7 +213,7 @@ internal object M2mPreparationOps {
                 )
             LogManager.logDebug(
                 "VPN",
-                "Effective settings for $name: vpnInternalPort=$vpnInternalPort, externalPorts=$externalPorts, apiPort=$apiPort, dnsListenPort=$dnsListenPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack",
+                "Effective settings for $name: vpnInternalPort=$vpnInternalPort, externalPorts=$externalPorts, apiPort=$apiPort, dnsListenPort=$dnsListenPort, ruleMode=$effectiveRuleMode, logLevel=$effectiveLogLevel, udpRelay=$effectiveUdpRelay, dnsHijack=$effectiveDnsHijack, dnsHosts=${effectiveDns.hosts.size}, dnsPolicy=${effectiveDns.nameserverPolicy.size}, dnsDirect=${effectiveDns.directRules.size}",
             )
             val profileFile =
                 M2mProfileManager.buildRuntimeProfile(
@@ -215,6 +227,7 @@ internal object M2mPreparationOps {
                     logLevel = effectiveLogLevel,
                     externalProxyPorts = externalPorts,
                     dnsListenPort = dnsListenPort,
+                    effectiveDns = effectiveDns,
                 ).getOrThrow()
             LogManager.logInfo("VPN", "Prepared VPN profile for $name: ${profileFile.absolutePath}")
             PreparedM2mArtifacts(
@@ -229,6 +242,7 @@ internal object M2mPreparationOps {
                 dnsHijack = effectiveDnsHijack,
                 logLevel = effectiveLogLevel,
                 ipv6 = effectiveIpv6,
+                effectiveDnsFingerprint = effectiveDns.fingerprint,
             )
         }.onSuccess {
             onStatusChange(M2mRuntimeStatus.prepared, "Prepared ${it.candidate.name}")

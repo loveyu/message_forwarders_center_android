@@ -71,6 +71,35 @@ data class M2mAppMatchProfileState(
     val isCustomOnly: Boolean = false,
 )
 
+/** 单条 m2mDns 规则在当前网络下的命中评估结果。 */
+data class M2mDnsRuleStatus(
+    val name: String,
+    val enabled: Boolean,
+    val whenCondition: String? = null,
+    val deny: String? = null,
+    val direct: Boolean = false,
+    val matched: Boolean = false,
+    val reason: String? = null,
+    val hostsCount: Int = 0,
+    val nameserverPolicyCount: Int = 0,
+)
+
+/** 当前网络下合并计算出的生效 m2m DNS 覆盖配置。 */
+data class M2mEffectiveDnsConfig(
+    val hosts: Map<String, List<String>> = emptyMap(),
+    val nameserverPolicy: Map<String, List<String>> = emptyMap(),
+    val directRules: List<String> = emptyList(),
+    val ruleStatuses: List<M2mDnsRuleStatus> = emptyList(),
+    val fingerprint: String = "",
+) {
+    val isEmpty: Boolean
+        get() = hosts.isEmpty() && nameserverPolicy.isEmpty() && directRules.isEmpty()
+
+    companion object {
+        val EMPTY = M2mEffectiveDnsConfig()
+    }
+}
+
 data class M2mCandidateState(
     val config: M2mInputConfig,
     val effectiveAccessControlMode: M2mAccessControlMode,
@@ -101,6 +130,7 @@ data class PreparedM2mArtifacts(
     val dnsHijack: Boolean = true,
     val logLevel: M2mLogLevel? = null,
     val ipv6: Boolean = false,
+    val effectiveDnsFingerprint: String = "",
 )
 
 data class M2mTrafficStats(
@@ -168,6 +198,9 @@ data class M2mUiState(
     val coreState: M2mCoreState = M2mCoreState(),
     val m2mCoreUrl: String = "",
     val downloadProxy: String = "",
+    val effectiveDns: M2mEffectiveDnsConfig = M2mEffectiveDnsConfig.EMPTY,
+    val runningDnsFingerprint: String? = null,
+    val isDnsOutOfSync: Boolean = false,
     val candidates: List<M2mCandidateState> = emptyList(),
 ) {
     val isBusy: Boolean

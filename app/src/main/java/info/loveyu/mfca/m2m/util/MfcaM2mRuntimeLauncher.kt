@@ -142,7 +142,12 @@ internal fun MfcaM2mService.stopRuntimeLocked(
     }
     if (stopService) {
         LogManager.logInfo("VPN", "Stopping MfcaM2mService (foreground+self)")
-        stopForeground(Service.STOP_FOREGROUND_DETACH)
+        if (info.loveyu.mfca.service.ForwardService.isServiceAlive()) {
+            stopForeground(Service.STOP_FOREGROUND_DETACH)
+            info.loveyu.mfca.service.ForwardService.refreshNotification()
+        } else {
+            stopForeground(Service.STOP_FOREGROUND_REMOVE)
+        }
         stopSelf()
     } else {
         MfcaM2mNotificationHelper.updateNotification(this)

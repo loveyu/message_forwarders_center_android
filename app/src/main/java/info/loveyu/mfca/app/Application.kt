@@ -51,6 +51,9 @@ class Application : Application() {
                 DebugScreenshotHelper.onActivityResumed(activity)
                 if (ForwardService.isServiceAlive()) {
                     LinkManager.refreshNetworkState()
+                } else {
+                    // 服务未运行时 LinkNetworkMonitor 未注册，回到前台先失效网络缓存防止读取停服前陈旧快照
+                    info.loveyu.mfca.util.network.NetworkChecker.invalidateCache()
                 }
                 if (!DebugApiManager.expireIfNeeded(stopDelayMs = 0L) && DebugApiManager.state.value.isRunning) {
                     DebugApiManager.refreshNetworkAddresses()

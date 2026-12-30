@@ -188,4 +188,23 @@ class NetworkAndSchedulerHardeningTest {
             ),
         )
     }
+
+    @Test
+    fun `NetworkConditionChecker rejects empty or unknown condition keys instead of matching all networks`() {
+        val wifiSnap =
+            NetworkChecker.NetworkSnapshot(
+                networkType = "wifi",
+                ssid = "Office-WiFi",
+                bssid = "AA:BB:CC:DD:EE:FF",
+                ipAddress = "10.0.1.5",
+            )
+        assertFalse("空条件串不应误判为 matched=true", NetworkConditionChecker.checkConditionSnapshot(wifiSnap, "").matched)
+        assertFalse("纯空白条件串不应误判为 matched=true", NetworkConditionChecker.checkConditionSnapshot(wifiSnap, "   ").matched)
+        assertFalse("拼写错误条件键不应误判为 matched=true", NetworkConditionChecker.checkConditionSnapshot(wifiSnap, "net=wifi").matched)
+        assertFalse(
+            "混合未知条件键不应被静默忽略",
+            NetworkConditionChecker.checkConditionSnapshot(wifiSnap, "network=wifi&unknownKey=1").matched,
+        )
+        assertTrue(NetworkConditionChecker.checkConditionSnapshot(wifiSnap, "network=wifi&ssid=Office-WiFi").matched)
+    }
 }

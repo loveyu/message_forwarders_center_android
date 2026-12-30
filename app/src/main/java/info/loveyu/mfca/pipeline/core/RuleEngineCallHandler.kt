@@ -26,7 +26,17 @@ internal class RuleEngineCallHandler(
     private val callHttpClient: OkHttpClient,
     private val expressionEngine: ExpressionEngine,
     private val context: Context? = null,
+    private val callTag: Any? = null,
 ) {
+    /** 检查 call 步骤列表是否引用了本地 shell 类型调用（用于 dryRun 写副作用隔离）。 */
+    fun hasShellCall(callSteps: List<Map<String, String>>): Boolean =
+        callSteps.any { step ->
+            step.values.any { callExpr ->
+                val callName = FUNC_CALL_REGEX.find(callExpr.trim())?.groupValues?.getOrNull(1)
+                callName != null && callConfigs[callName]?.type == CallType.shell
+            }
+        }
+
     suspend fun executeCallSteps(
         callSteps: List<Map<String, String>>,
         data: ByteArray,
@@ -248,15 +258,8 @@ internal class RuleEngineCallHandler(
         if (rawCommand.isEmpty()) {
             throw IllegalArgumentException("Shell call [${config.name}] 缺少 command")
         }
-        val evaluatedCommand =
-            expressionEngine.evaluateFormatTemplateWithExtras(
-                rawCommand,
-                data,
-                headers,
-                ruleContext,
-                args,
-                callVars,
-            )
+        // command 仅作为静态字面量执行，绝不把不可信消息字段经模板展开拼入 sh -c 防止命令注入；动态参数请走 args / env / stdin
+        val evaluatedCommand = rawCommand
         val evaluatedArgs =
             config.args.map { argTpl ->
                 expressionEngine.evaluateFormatTemplateWithExtras(
@@ -390,7 +393,7 @@ internal class RuleEngineCallHandler(
         val requestBody = bodyStr.toRequestBody(mediaType)
 
         val method = config.method.uppercase()
-        val requestBuilder = Request.Builder().url(url)
+        val requestBuilder = Request.Builder().url(url).apply { if (callTag != null) tag(callTag) }
         requestHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
         requestBuilder.method(method, if (method == "GET" || method == "HEAD") null else requestBody)
 

@@ -290,8 +290,23 @@ internal class DebugApiSettingsHandlers(
                 parseJsonObjectOrNull(body)
                     ?: return ApiResult.error(Status.BAD_REQUEST, "请求体必须是有效的 JSON 对象")
             }
+        val rawUrl = json.optString("url", "").trim()
+        val savedUrl = preferences.configFilePath.trim().ifEmpty { ForwardService.currentConfigUrl.trim() }
         val url =
-            json.optString("url", "").trim().ifEmpty { preferences.configFilePath.trim() }
+            when {
+                rawUrl.isEmpty() -> savedUrl
+                isRedactedUrlEcho(rawUrl, savedUrl) -> {
+                    LogManager.logWarn("DEBUG_API", "下载配置收到脱敏 URL 回传，自动回退本地已保存配置 URL")
+                    savedUrl
+                }
+                hasRedactedUrlPlaceholder(rawUrl) -> {
+                    return ApiResult.error(
+                        Status.BAD_REQUEST,
+                        "URL 包含脱敏占位符（***），请填写完整 URL 或留空以复用本地已保存配置 URL",
+                    )
+                }
+                else -> rawUrl
+            }
         if (url.isEmpty()) {
             return ApiResult.error(Status.BAD_REQUEST, "缺少 url 参数且本地未保存默认 configUrl")
         }
@@ -412,4 +427,23 @@ internal class DebugApiSettingsHandlers(
             put("debugTraceMaxRecords", RuleTraceRecorder.maxRecords)
         }
     }
+}
+
+/**
+ * 判断客户端提交的 URL 是否只是本地已保存 URL 经脱敏后的展示值回传，
+ * 避免 Web/CLI 直接提交展示值覆盖本地完整凭据 URL。
+ */
+internal fun isRedactedUrlEcho(candidate: String?, savedUrl: String?): Boolean {
+    val trimmed = candidate?.trim().orEmpty()
+    val saved = savedUrl?.trim().orEmpty()
+    if (trimmed.isEmpty() || saved.isEmpty()) return false
+    val redactedSaved = info.loveyu.mfca.util.SensitiveRedactor.redactUrl(saved)
+    return trimmed == redactedSaved && trimmed != saved
+}
+
+/** 判断 URL 是否包含脱敏占位符（如 userinfo 或 query 参数被替换为 `***`），防止误提交或持久化残缺凭据。 */
+internal fun hasRedactedUrlPlaceholder(candidate: String?): Boolean {
+    val trimmed = candidate?.trim().orEmpty()
+    if (!trimmed.contains("***")) return false
+    return trimmed.contains("://***@") || trimmed.contains(":***@") || trimmed.contains("=***")
 }

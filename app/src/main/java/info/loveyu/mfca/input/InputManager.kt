@@ -44,6 +44,7 @@ object InputManager {
     private var linkInputConfigs: List<LinkInputConfig> = emptyList()
     @Volatile
     private var notificationInputConfigs: List<NotificationInputConfig> = emptyList()
+    @Volatile
     private var actionInputConfigs: List<ActionInputConfig> = emptyList()
     private var globalMessageListener: ((InputMessage) -> Unit)? = null
     private var applicationContext: Context? = null
@@ -210,8 +211,6 @@ object InputManager {
      * 统一 Ticker 调用：执行输入源健康检查
      */
     fun onTick() {
-        val ctx = applicationContext ?: return
-        if (!LinkManager.isNetworkAvailable()) return
         checkAllInputConditions()
     }
 
@@ -221,141 +220,23 @@ object InputManager {
     fun checkAllInputConditions() {
         val ctx = applicationContext ?: return
         if (!info.loveyu.mfca.service.ForwardService.isRunning) return
-        if (!LinkManager.isNetworkAvailable()) return
-
         val gen = generation.get()
         val snapshot = entries
-        snapshot.forEach { entry ->
-            if (generation.get() != gen || !info.loveyu.mfca.service.ForwardService.isRunning || entries !== snapshot) {
-                return
-            }
-            val input = entry.input
-            val config = entry.config
-
-            if (!config.enabled) {
-                if (input.isRunning()) {
-                    LogManager.logDebug("INPUT", "Stopping ${config.name}: input disabled")
-                    input.stop()
-                }
-                return@forEach
-            }
-
-            // SharedHttpInput server entries manage a shared NanoHTTPD lifecycle
-            // Virtual inputs (HttpVirtualInput) always report running, skip health check
-            if (config.isSharedServer || input is HttpVirtualInput) {
-                if (config.isSharedServer) {
-                    // Check network conditions from link's when/deny
-                    if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
-                        if (input.isRunning()) {
-                            LogManager.logDebug("INPUT", "Stopping shared HTTP server ${config.name}: network conditions not met")
-                            input.stop()
-                        }
-                    } else if (!input.isRunning() && !input.hasFatalError()) {
-                        if (generation.get() != gen || !info.loveyu.mfca.service.ForwardService.isRunning) return
-                        LogManager.logDebug("INPUT", "Restarting shared HTTP server: ${config.name}")
-                        try {
-                            input.start()
-                        } catch (e: Exception) {
-                            LogManager.logError("INPUT", "Restart failed for shared HTTP server ${config.name}: ${e.message}")
-                        }
-                    }
-                }
-                return@forEach
-            }
-
-            // Check network conditions (when/deny)
-            if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
-                if (input.isRunning()) {
-                    LogManager.logDebug("INPUT", "Stopping ${config.name}: network conditions not met")
-                    input.stop()
-                }
-                return@forEach
-            }
-
-            // For link-based inputs, check if the associated link is connected
-            if (config.isLinkBased && config.linkId != null) {
-                // Check link's network conditions (when/deny)
-                if (!LinkManager.shouldEnableLink(config.linkId)) {
-                    if (input.isRunning()) {
-                        LogManager.logDebug("INPUT", "Stopping ${config.name}: link ${config.linkId} network conditions not met")
-                        input.stop()
-                    }
-                    return@forEach
-                }
-                val link = LinkManager.getLink(config.linkId)
-                if (link == null || !link.isConnected()) {
-                    // 链路正在建连或网络条件满足且开启自动重连时，保留已挂载监听器避免断链重连期间 0~40s 丢消息空窗
-                    if (link != null && (link.isConnecting() || link.shouldAutoReconnect())) {
-                        return@forEach
-                    }
-                    if (input.isRunning()) {
-                        LogManager.logDebug("INPUT", "Stopping ${config.name}: link ${config.linkId} not connected")
-                        input.stop()
-                    }
-                    return@forEach
-                }
-            }
-
-            // Try to restart if not running (skip inputs with permanent errors)
-            if (!input.isRunning()) {
-                // Skip inputs with permanent errors (e.g. DSN parse failure)
-                if (input.hasFatalError()) {
-                    return@forEach
-                }
-                if (generation.get() != gen || !info.loveyu.mfca.service.ForwardService.isRunning) return
-                LogManager.logDebug("INPUT", "Restarting ${config.name} (link: ${config.linkId})...")
-                try {
-                    input.start()
-                } catch (e: Exception) {
-                    LogManager.logError("INPUT", "Restart failed for ${config.name}: ${e.message}")
-                }
-            }
+        InputConditionChecker.checkAll(ctx, snapshot) {
+            generation.get() == gen && info.loveyu.mfca.service.ForwardService.isRunning && entries === snapshot
         }
     }
 
     fun startAll() {
-        val ctx = applicationContext
-        LogManager.logDebug("INPUT", "Starting all inputs (${entries.size} entries)")
-        entries.forEach { entry ->
-            try {
-                // Check input's own network conditions (when/deny)
-                if (!entry.config.enabled) {
-                    LogManager.logDebug("INPUT", "Skipping ${entry.config.name}: input disabled")
-                    return@forEach
-                }
-                if (ctx != null && !NetworkChecker.shouldEnable(ctx, entry.config.whenCondition, entry.config.deny)) {
-                    LogManager.logDebug("INPUT", "Skipping ${entry.config.name}: network conditions not met")
-                    return@forEach
-                }
-                // For link-based inputs, also check the link's conditions
-                if (ctx != null && entry.config.isLinkBased && entry.config.linkId != null) {
-                    val linkConfig = LinkManager.getLinkConfig(entry.config.linkId)
-                    if (linkConfig != null && !NetworkChecker.shouldEnable(ctx, linkConfig.whenCondition, linkConfig.deny)) {
-                        LogManager.logDebug("INPUT", "Skipping ${entry.config.name}: link ${entry.config.linkId} network conditions not met")
-                        return@forEach
-                    }
-                }
-                if (!entry.input.isRunning()) {
-                    entry.input.start()
-                }
-            } catch (e: Exception) {
-                LogManager.logError("INPUT", "Failed to start ${entry.config.name}: ${e.message}")
-            }
-        }
+        InputConditionChecker.startAll(applicationContext, entries)
     }
 
     fun stopAll() {
-        stopEntries(entries)
+        InputConditionChecker.stopEntries(entries)
     }
 
     private fun stopEntries(targetEntries: List<InputEntry>) {
-        targetEntries.forEach { entry ->
-            try {
-                entry.input.stop()
-            } catch (e: Exception) {
-                LogManager.logError("INPUT", "Error stopping ${entry.config.name}: ${e.message}")
-            }
-        }
+        InputConditionChecker.stopEntries(targetEntries)
     }
 
     /**
@@ -440,6 +321,10 @@ object InputManager {
     fun getNotificationInputConfigByName(name: String): NotificationInputConfig? =
         notificationInputConfigs.firstOrNull { it.name == name }
 
+    /** 当存在已配置通知输入源且全部关闭 extractIcon 时返回 false，避免在捕获热路径做无用 PNG 图标压缩。 */
+    fun shouldExtractNotificationIcon(): Boolean =
+        notificationInputConfigs.isEmpty() || notificationInputConfigs.any { it.extractIcon }
+
     /**
      * 返回首个已启用且配置了 baseUrl 的 iconUpload 配置（供联系人头像上传复用）。
      */
@@ -453,6 +338,9 @@ object InputManager {
      */
     fun getActionInputConfigByName(name: String): ActionInputConfig? =
         actionInputConfigs.firstOrNull { it.name == name }
+
+    /** 返回主配置中是否至少声明了一个 action 输入源（用于区分“未配置”与“当前网络未启用”提示）。 */
+    fun hasConfiguredActionInputs(): Boolean = actionInputConfigs.isNotEmpty()
 
     /** 获取当前输入插件引擎实例（供调试 API 查询统计与加载状态）。 */
     internal fun getInputPluginEngine(): PluginEngine? = inputPluginEngine

@@ -102,10 +102,20 @@ internal class DebugApiM2mControlHandlers(private val context: Context) {
             }
         }
         M2mManager.clearAllCandidateCooldowns()
-        if (restart && M2mManager.state.value.isEnabled) {
-            MfcaM2mService.sync(context, forceRestart = true)
-        } else {
-            ContextCompat.startForegroundService(context, MfcaM2mService.enableIntent(context))
+        val dispatchResult =
+            runCatching {
+                if (restart && M2mManager.state.value.isEnabled) {
+                    MfcaM2mService.sync(context, forceRestart = true)
+                } else {
+                    ContextCompat.startForegroundService(context, MfcaM2mService.enableIntent(context))
+                }
+            }
+        if (dispatchResult.isFailure) {
+            val err = dispatchResult.exceptionOrNull()
+            return ApiResult.error(
+                Status.CONFLICT,
+                "启动 M2M 服务失败（可能受系统后台前台服务限制）: ${err?.message ?: err?.javaClass?.simpleName}",
+            )
         }
         extra.put("dispatched", true)
         putM2mSnapshot(extra)

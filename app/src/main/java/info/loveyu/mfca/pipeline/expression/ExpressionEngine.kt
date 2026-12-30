@@ -25,8 +25,10 @@ class ExpressionEngine {
         rawDataFunctions[name] = fn
     }
 
-    fun shutdown() {
+    fun shutdown(clearRegexCache: Boolean = true) {
         compiledFilters.clear()
-        clearRegexCache()
+        if (clearRegexCache) {
+            clearRegexCache()
+        }
     }
 }

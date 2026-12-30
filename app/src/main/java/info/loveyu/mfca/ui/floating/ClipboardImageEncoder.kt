@@ -33,6 +33,7 @@ internal sealed interface EncodeResult {
 /** 负责相册最新图片查询与图片等比缩放/PNG Base64 编码，供 [ClipboardCaptureActivity] 在 IO 线程调用。 */
 internal object ClipboardImageEncoder {
     private const val MAX_IMAGE_DIM = 1920
+    private const val MAX_DECODE_PIXELS = 12_000_000L
 
     fun hasMediaReadAccess(context: Context): Boolean {
         val fullPerm =
@@ -133,23 +134,48 @@ internal object ClipboardImageEncoder {
             }
 
             var sampleSize = 1
+            // 控制解码后尺寸贴近 MAX_IMAGE_DIM 且总像素不超 12MP，避免 3839×3839 临界退化到 sampleSize=1
             while (
-                bounds.outWidth / (sampleSize * 2) >= MAX_IMAGE_DIM ||
-                    bounds.outHeight / (sampleSize * 2) >= MAX_IMAGE_DIM
+                (bounds.outWidth / sampleSize > MAX_IMAGE_DIM * 3 / 2 ||
+                    bounds.outHeight / sampleSize > MAX_IMAGE_DIM * 3 / 2 ||
+                    (bounds.outWidth / sampleSize).toLong() * (bounds.outHeight / sampleSize).toLong() >
+                        MAX_DECODE_PIXELS) &&
+                    (bounds.outWidth / (sampleSize * 2) >= MAX_IMAGE_DIM / 2 ||
+                        bounds.outHeight / (sampleSize * 2) >= MAX_IMAGE_DIM / 2)
             ) {
                 sampleSize *= 2
             }
 
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            // 强制 ARGB_8888 避免 Android 13+ HDR 照片按 RGBA_F16 翻倍占用堆内存
+            val decodeOpts =
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
             decoded =
                 contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, decodeOpts)
                 } ?: return EncodeResult.Failure("decodeStream returned null (sampleSize=$sampleSize)")
             scaled = scaleIfNeeded(decoded)
-            val baos = ByteArrayOutputStream()
-            // 下游 image_clipboard_mqtt 与默认 image/png 契约一致，避免 JPEG 字节被误标为 PNG
-            scaled.compress(Bitmap.CompressFormat.PNG, 100, baos)
-            EncodeResult.Success(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP), "image/png")
+            if (scaled !== decoded && !decoded.isRecycled) {
+                decoded.recycle()
+                decoded = null
+            }
+            val pngBytes =
+                ByteArrayOutputStream().use { baos ->
+                    // 下游 image_clipboard_mqtt 与默认 image/png 契约一致，避免 JPEG 字节被误标为 PNG
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                    baos.toByteArray()
+                }
+            if (!scaled.isRecycled) {
+                scaled.recycle()
+            }
+            scaled = null
+            decoded = null
+            EncodeResult.Success(Base64.encodeToString(pngBytes, Base64.NO_WRAP), "image/png")
+        } catch (e: OutOfMemoryError) {
+            LogManager.logError("ACTION_INPUT", "Decode image OOM: ${e.message}")
+            EncodeResult.Failure("Decode image out of memory")
         } catch (e: Exception) {
             EncodeResult.Failure("Decode image exception: ${e.javaClass.simpleName}: ${e.message}")
         } finally {

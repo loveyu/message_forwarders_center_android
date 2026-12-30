@@ -199,7 +199,7 @@ internal class GotifyReplayClient(
         private const val MAX_PAGE_BYTES = 8 * 1024 * 1024
 
         private val sharedClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            info.loveyu.mfca.output.http.HttpOutput.newSharedClientBuilder()
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .callTimeout(20, TimeUnit.SECONDS)

@@ -216,7 +216,11 @@ internal class DebugApiM2mLogHandlers(
 
             val sliced = if (filtered.size > limit) filtered.takeLast(limit) else filtered
             sliced.forEach { (text, isStderr) ->
-                items.put(JSONObject().put("text", text).put("isStderr", isStderr))
+                items.put(
+                    JSONObject()
+                        .put("text", info.loveyu.mfca.util.SensitiveRedactor.redactText(text))
+                        .put("isStderr", isStderr),
+                )
             }
         }
 
@@ -281,7 +285,11 @@ internal class DebugApiM2mLogHandlers(
         val items =
             JSONArray().apply {
                 sliced.forEach { (text, isStderr) ->
-                    put(JSONObject().put("text", text).put("isStderr", isStderr))
+                    put(
+                        JSONObject()
+                            .put("text", info.loveyu.mfca.util.SensitiveRedactor.redactText(text))
+                            .put("isStderr", isStderr),
+                    )
                 }
             }
 
@@ -357,7 +365,11 @@ internal class DebugApiM2mLogHandlers(
         val items =
             JSONArray().apply {
                 sliced.forEach { text ->
-                    put(JSONObject().put("text", text).put("isStderr", false))
+                    put(
+                        JSONObject()
+                            .put("text", info.loveyu.mfca.util.SensitiveRedactor.redactText(text))
+                            .put("isStderr", false),
+                    )
                 }
             }
 

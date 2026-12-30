@@ -11,7 +11,9 @@ import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -65,19 +67,19 @@ object LinkManager {
     val networkStateVersion: StateFlow<Int> get() = networkMonitor.networkStateVersion
     private val linkStateListeners = mutableSetOf<(String, Boolean) -> Unit>()
 
-    // 统一在后台单线程执行网络状态刷新与重连检查，避免在 Activity/UI 主线程阻塞导致 ANR
+    // 统一在后台单线程执行网络状态刷新与重连检查，避免在 Activity/UI 主线程阻塞导致 ANR（空闲 60s 自动回收核心线程）
     private val refreshExecutor =
-        Executors.newSingleThreadExecutor { runnable ->
+        ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
             Thread(runnable, "link-network-refresh").apply { isDaemon = true }
-        }
+        }.apply { allowCoreThreadTimeOut(true) }
     private val refreshPending = AtomicBoolean(false)
 
-    // 独立有界 I/O 线程池执行 link.connect()，避免同步建连阻塞 ForwardService.appScheduler 单线程
+    // 独立有界 I/O 线程池执行 link.connect()，避免同步建连阻塞 ForwardService.appScheduler 单线程（空闲自动回收）
     private val connectThreadIdx = AtomicInteger(0)
     private val linkConnectExecutor =
-        Executors.newFixedThreadPool(4) { runnable ->
+        ThreadPoolExecutor(4, 4, 60L, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
             Thread(runnable, "link-connect-${connectThreadIdx.incrementAndGet()}").apply { isDaemon = true }
-        }
+        }.apply { allowCoreThreadTimeOut(true) }
     private val connectingLinks = ConcurrentHashMap<String, Long>()
 
     enum class NetworkType {
@@ -366,6 +368,7 @@ object LinkManager {
             disconnectAll()
             InputManager.stopAllLinkBased()
             InputManager.stopAllUdp2Raw()
+            InputManager.checkAllInputConditions()
             return
         }
 

@@ -139,11 +139,17 @@ internal object CliPluginManager {
                     }
                 bind(appCtx, intent)
                 runCatching { appCtx.startService(intent) }
+                val startWallMs = System.currentTimeMillis()
                 var ready = false
-                val deadline = System.currentTimeMillis() + START_WAIT_MS
+                val deadline = startWallMs + START_WAIT_MS
                 while (System.currentTimeMillis() < deadline) {
-                    if (isSocketAlive(socketFile(appCtx)) && readState(appCtx)?.running == true) {
+                    val snap = readState(appCtx)
+                    if (isSocketAlive(socketFile(appCtx)) && snap?.running == true) {
                         ready = true
+                        break
+                    }
+                    // :cli 本次启动已明确落盘失败错误时立即短路退出，避免损坏 .so 拖慢每次 Shell 执行 4 秒
+                    if (snap != null && !snap.running && !snap.error.isNullOrBlank() && snap.updatedAtMs >= startWallMs) {
                         break
                     }
                     Thread.sleep(60)
@@ -421,6 +427,7 @@ internal object CliPluginManager {
         val version: String?,
         val commands: List<CliCommandSpec>,
         val error: String?,
+        val updatedAtMs: Long = 0L,
     )
 
     private fun readState(context: Context): PersistedState? {
@@ -436,6 +443,7 @@ internal object CliPluginManager {
                 version = obj.optString("version", "").takeIf { it.isNotBlank() && it != "null" },
                 commands = parseCommandsJson(cmdsArr),
                 error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         } catch (_: Exception) {
             null

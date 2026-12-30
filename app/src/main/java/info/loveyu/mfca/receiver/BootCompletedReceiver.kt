@@ -12,7 +12,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
     companion object {
         internal const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
         private const val BOOT_START_DEDUP_MS = 5_000L
+        private const val QUICKBOOT_MAX_UPTIME_MS = 5 * 60_000L
+        private const val EXIT_EVENT_COOLDOWN_MS = 60_000L
         private val lastStartDispatchAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+        private val lastExitEventAtMs = java.util.concurrent.atomic.AtomicLong(0L)
 
         internal fun shouldStartOnBootBroadcast(
             autoStart: Boolean,
@@ -40,6 +43,12 @@ class BootCompletedReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_USER_UNLOCKED,
             ACTION_QUICKBOOT_POWERON -> {
+                if (action == ACTION_QUICKBOOT_POWERON &&
+                    android.os.SystemClock.elapsedRealtime() > QUICKBOOT_MAX_UPTIME_MS
+                ) {
+                    LogManager.logWarn("BOOT", "Ignored late/forged QUICKBOOT_POWERON broadcast")
+                    return
+                }
                 if (!status.autoStart) {
                     LogManager.logInfo("BOOT", "Boot event ($action) ignored: autoStart=false")
                     return
@@ -102,19 +111,26 @@ class BootCompletedReceiver : BroadcastReceiver() {
         try {
             context.startForegroundService(serviceIntent)
         } catch (e: Exception) {
-            // 启动失败时回滚去重窗口，避免吞掉紧随其后具备豁免资格的 BOOT_COMPLETED 广播
-            lastStartDispatchAtMs.compareAndSet(now, 0L)
+            // 仅对系统受保护的 USER_UNLOCKED/PACKAGE_REPLACED 放宽回滚，防止伪造广播持续打穿去重与同步写盘
+            if (action == Intent.ACTION_USER_UNLOCKED) {
+                lastStartDispatchAtMs.compareAndSet(now, 0L)
+            }
             LogManager.logError(
                 "BOOT",
                 "Failed to start ForwardService on $action (${e::class.java.simpleName}): ${e.message}",
             )
-            LogManager.writeExitEventSync(
-                ctx = context,
-                event = "boot-start-service-failed",
-                reason = e.message ?: e::class.java.simpleName,
-                throwable = e,
-                extras = mapOf("action" to action),
-            )
+            val prevExit = lastExitEventAtMs.get()
+            if ((prevExit == 0L || now - prevExit >= EXIT_EVENT_COOLDOWN_MS) &&
+                lastExitEventAtMs.compareAndSet(prevExit, now)
+            ) {
+                LogManager.writeExitEventSync(
+                    ctx = context,
+                    event = "boot-start-service-failed",
+                    reason = e.message ?: e::class.java.simpleName,
+                    throwable = e,
+                    extras = mapOf("action" to action),
+                )
+            }
             // 利用 JobService 豁免上下文进行短延迟兜底拉起
             ServiceWatchdogJob.scheduleBootRetry(context)
         }

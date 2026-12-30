@@ -67,10 +67,11 @@ internal class GotifyReplaySupport(
 
     fun start() {
         if (!isEnabled(config)) return
+        val myEpoch: Long
         synchronized(lock) {
             if (running) return
             running = true
-            lifecycleEpoch++
+            myEpoch = ++lifecycleEpoch
             syncInProgress = false
             catchUpPending = false
             resyncNeeded = false
@@ -84,6 +85,11 @@ internal class GotifyReplaySupport(
             scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         }
         LinkManager.addLinkStateListener(linkStateListener)
+        val stillActive = synchronized(lock) { running && lifecycleEpoch == myEpoch }
+        if (!stillActive) {
+            LinkManager.removeLinkStateListener(linkStateListener)
+            return
+        }
         val alreadyConnected = LinkManager.getLink(config.linkId)?.isConnected() == true
         val alreadySyncing = synchronized(lock) { syncInProgress }
         if (alreadyConnected && !alreadySyncing) {

@@ -233,8 +233,14 @@ class MfcaM2mService : VpnService() {
             MfcaM2mNotificationHelper.updateNotification(this)
             return
         }
+        val latestState = M2mManager.state.value
+        val dnsMatches =
+            !latestState.hasActiveNetwork ||
+                current == null ||
+                current.effectiveDnsFingerprint == latestState.effectiveDns.fingerprint
         val runtimeMatches =
             current?.candidateName == selected.config.name &&
+                dnsMatches &&
                 (if (isProxyOnlySelected) currentBridge == null && tunInterface == null else currentBridge?.candidateName == selected.config.name)
         if (!forceRestart && runtimeMatches) {
             LogManager.logDebug("VPN", "Candidate ${selected.config.name} already running, skipping sync")
@@ -251,6 +257,10 @@ class MfcaM2mService : VpnService() {
             MfcaM2mNotificationHelper.updateNotification(this)
             return
         }
+
+        // 在拆除旧 TUN 前锁定本次应生效的 DNS 快照，防止拆 TUN 前后物理网变化引发选网漂移与重启抖动
+        val lockedEffectiveDns =
+            if (latestState.hasActiveNetwork) latestState.effectiveDns else null
 
         if (current != null || currentBridge != null || tunInterface != null) {
             val previousName =
@@ -279,6 +289,7 @@ class MfcaM2mService : VpnService() {
                 )
                 return
             }
+            M2mManager.refresh()
         } else {
             LogManager.logDebug("VPN", "Config already cached for ${selected.config.name}")
         }
@@ -288,14 +299,19 @@ class MfcaM2mService : VpnService() {
             return
         }
 
-        val artifacts = M2mManager.prepareSelectedCandidate(this).getOrElse { error ->
-            handleRuntimeFailureLocked(
-                candidateName = selected.config.name,
-                sessionId = sessionId,
-                message = error.message ?: "Failed to prepare m2m",
-            )
-            return
-        }
+        val artifacts =
+            M2mManager.prepareSelectedCandidate(
+                context = this,
+                candidateOverride = selected,
+                effectiveDnsOverride = lockedEffectiveDns,
+            ).getOrElse { error ->
+                handleRuntimeFailureLocked(
+                    candidateName = selected.config.name,
+                    sessionId = sessionId,
+                    message = error.message ?: "Failed to prepare m2m",
+                )
+                return
+            }
 
         if (runtimeSessionId != sessionId || !M2mManager.state.value.isEnabled) {
             LogManager.logInfo("VPN", "Session superseded or VPN disabled after prepare, aborting")

@@ -121,11 +121,20 @@ class TcpOutput(
             return SendResult.FAIL_FAST
         }
 
+        if (item.data.size > link.maxPacketLength) {
+            LogManager.logWarn(
+                "TCP",
+                "[$name] Rejecting oversized payload: ${item.data.size}B > maxLength=${link.maxPacketLength}B",
+            )
+            return SendResult.FAIL_FAST
+        }
+
+        if (!LinkManager.shouldEnableLink(config.linkId)) {
+            LogManager.logDebug("TCP", "[$name] Skipping: link network conditions not met")
+            return SendResult.SKIP
+        }
+
         if (!link.isConnected()) {
-            if (!LinkManager.shouldEnableLink(config.linkId)) {
-                LogManager.logDebug("TCP", "[$name] Skipping: link network conditions not met")
-                return SendResult.SKIP
-            }
             if (link.isConnecting()) {
                 LogManager.logDebug("TCP", "[$name] Skipping: link is connecting")
                 return SendResult.RETRY

@@ -165,10 +165,19 @@ object OutputManager {
                                     }
                                     false
                                 }
-                                OutputResult.Unavailable, null -> false
+                                OutputResult.Unavailable ->
+                                    throw info.loveyu.mfca.queue.DeferredQueueException(
+                                        target.unavailableReason() ?: "Output ${target.name} unavailable",
+                                    )
+                                null -> false
                             }
                         }
                         is NotifyOutput -> {
+                            if (!target.isAvailable()) {
+                                throw info.loveyu.mfca.queue.DeferredQueueException(
+                                    target.unavailableReason() ?: "Output ${target.name} unavailable",
+                                )
+                            }
                             val result = CompletableDeferred<Boolean>()
                             val sendJob = target.sendAsync(markedItem) { ok -> result.complete(ok) }
                             try {
@@ -180,6 +189,11 @@ object OutputManager {
                             }
                         }
                         else -> {
+                            if (!target.isAvailable()) {
+                                throw info.loveyu.mfca.queue.DeferredQueueException(
+                                    target.unavailableReason() ?: "Output ${target.name} unavailable",
+                                )
+                            }
                             val result = CompletableDeferred<Boolean>()
                             target.send(markedItem) { success -> result.complete(success) }
                             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { result.await() } ?: false

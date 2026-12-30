@@ -30,8 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -41,18 +39,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import info.loveyu.mfca.m2m.core.M2mManager
-import info.loveyu.mfca.m2m.models.M2mConnectionsSnapshot
-import info.loveyu.mfca.m2m.models.M2mProviderDetail
-import info.loveyu.mfca.m2m.models.M2mProviderType
-import info.loveyu.mfca.m2m.models.M2mProxyInfo
 import info.loveyu.mfca.ui.theme.MfcaTheme
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** m2m 运行时代理、Provider 节点明细与活跃连接管理页面。 */
 class M2mRuntimeDetailActivity : ComponentActivity() {
@@ -103,6 +95,7 @@ private fun M2mRuntimeDetailScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val controller = rememberM2mRuntimeDetailController(scope, snackbarHostState)
     val tabs = listOf("策略组", "Provider", "连接", "DNS")
     var selectedTab by remember { mutableIntStateOf(if (requestedTabIndex in 0..3) requestedTabIndex else 0) }
     LaunchedEffect(requestedTabIndex) {
@@ -111,95 +104,24 @@ private fun M2mRuntimeDetailScreen(
             onConsumeRequestedTab()
         }
     }
-    var apiReady by remember { mutableStateOf(M2mManager.isApiReady()) }
+    val m2mState by M2mManager.state.collectAsStateWithLifecycle()
+    val apiReady = remember(m2mState.runtimeStatus, m2mState.runningCandidateName) { M2mManager.isApiReady() }
 
-    var proxies by remember { mutableStateOf<List<M2mProxyInfo>>(emptyList()) }
-    var proxiesLoading by remember { mutableStateOf(false) }
-    val testingNames = remember { mutableStateMapOf<String, Boolean>() }
-
-    var providers by remember { mutableStateOf<List<M2mProviderDetail>>(emptyList()) }
-    var providersLoading by remember { mutableStateOf(false) }
-    val providerBusy = remember { mutableStateMapOf<String, Boolean>() }
-
-    var connections by remember { mutableStateOf<M2mConnectionsSnapshot?>(null) }
-    var connectionsLoading by remember { mutableStateOf(false) }
-    var connectionsPolling by remember { mutableStateOf(true) }
-
-    fun loadProxies() {
-        apiReady = M2mManager.isApiReady()
-        if (!apiReady) return
-        scope.launch {
-            proxiesLoading = true
-            val res = withContext(Dispatchers.IO) { M2mManager.fetchProxies() }
-            res.onSuccess { proxies = it }
-                .onFailure { snackbarHostState.showSnackbar(it.message ?: "读取策略组失败") }
-            proxiesLoading = false
-        }
-    }
-
-    fun loadProviders() {
-        apiReady = M2mManager.isApiReady()
-        if (!apiReady) return
-        scope.launch {
-            providersLoading = true
-            val res = withContext(Dispatchers.IO) { M2mManager.fetchProviderDetails() }
-            res.onSuccess { providers = it }
-                .onFailure { snackbarHostState.showSnackbar(it.message ?: "读取 Provider 失败") }
-            providersLoading = false
-        }
-    }
-
-    fun loadConnections(showSpinner: Boolean = false, reportError: Boolean = false) {
-        apiReady = M2mManager.isApiReady()
-        if (!apiReady) return
-        scope.launch {
-            if (showSpinner) connectionsLoading = true
-            val res = withContext(Dispatchers.IO) { M2mManager.fetchConnections() }
-            res.onSuccess { connections = it }
-                .onFailure {
-                    if (reportError) snackbarHostState.showSnackbar(it.message ?: "读取连接列表失败")
-                }
-            if (showSpinner) connectionsLoading = false
-        }
-    }
-
-    fun runDelayTest(name: String, onSuccess: () -> Unit) {
-        if (testingNames[name] == true) return
-        testingNames[name] = true
-        scope.launch {
-            val res = withContext(Dispatchers.IO) { M2mManager.testProxyDelay(name) }
-            testingNames.remove(name)
-            res.onSuccess { delayMs ->
-                    snackbarHostState.showSnackbar("$name: ${delayMs}ms")
-                    onSuccess()
-                }
-                .onFailure {
-                    snackbarHostState.showSnackbar("$name 测速失败: ${it.message ?: ""}")
-                }
-        }
-    }
-
-    // 切换 Tab 时按需拉取
-    LaunchedEffect(selectedTab) {
-        apiReady = M2mManager.isApiReady()
+    LaunchedEffect(selectedTab, apiReady) {
         if (!apiReady) return@LaunchedEffect
         when (selectedTab) {
-            0 -> loadProxies()
-            1 -> loadProviders()
-            2 -> loadConnections(showSpinner = connections == null, reportError = true)
+            0 -> controller.loadProxies()
+            1 -> controller.loadProviders()
+            2 -> controller.loadConnections(showSpinner = controller.connections == null, reportError = true)
         }
     }
 
-    // 仅连接 Tab、页面处于前台且未暂停时 2s 轮询
-    LaunchedEffect(selectedTab, connectionsPolling, lifecycleOwner) {
-        if (selectedTab != 2 || !connectionsPolling) return@LaunchedEffect
+    LaunchedEffect(selectedTab, controller.connectionsPolling, lifecycleOwner) {
+        if (selectedTab != 2 || !controller.connectionsPolling) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 delay(2000)
-                if (M2mManager.isApiReady()) {
-                    val res = withContext(Dispatchers.IO) { M2mManager.fetchConnections() }
-                    res.onSuccess { connections = it }
-                }
+                controller.pollConnectionsOnce()
             }
         }
     }
@@ -215,12 +137,10 @@ private fun M2mRuntimeDetailScreen(
                 },
                 actions = {
                     if (selectedTab == 2) {
-                        IconButton(onClick = { connectionsPolling = !connectionsPolling }) {
+                        IconButton(onClick = { controller.connectionsPolling = !controller.connectionsPolling }) {
                             Icon(
-                                imageVector =
-                                    if (connectionsPolling) Icons.Default.Pause
-                                    else Icons.Default.PlayArrow,
-                                contentDescription = if (connectionsPolling) "暂停轮询" else "恢复轮询",
+                                imageVector = if (controller.connectionsPolling) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (controller.connectionsPolling) "暂停轮询" else "恢复轮询",
                             )
                         }
                     }
@@ -228,9 +148,9 @@ private fun M2mRuntimeDetailScreen(
                         IconButton(
                             onClick = {
                                 when (selectedTab) {
-                                    0 -> loadProxies()
-                                    1 -> loadProviders()
-                                    2 -> loadConnections(showSpinner = true, reportError = true)
+                                    0 -> controller.loadProxies()
+                                    1 -> controller.loadProviders()
+                                    2 -> controller.loadConnections(showSpinner = true, reportError = true)
                                 }
                             },
                         ) {
@@ -245,19 +165,11 @@ private fun M2mRuntimeDetailScreen(
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             PrimaryTabRow(selectedTabIndex = selectedTab) {
                 tabs.forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        text = { Text(title) },
-                    )
+                    Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(title) })
                 }
             }
-
-            if (!apiReady) {
-                Box(
-                    modifier = Modifier.fillMaxSize().padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
+            if (!apiReady && selectedTab != 3) {
+                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = "m2m 核心未运行或本地 API 尚未就绪",
                         style = MaterialTheme.typography.bodyMedium,
@@ -266,108 +178,30 @@ private fun M2mRuntimeDetailScreen(
                 }
                 return@Column
             }
-
             when (selectedTab) {
-                0 ->
-                    M2mProxiesTab(
-                        proxies = proxies,
-                        isLoading = proxiesLoading,
-                        testingNames = testingNames,
-                        onSelectProxy = { group, node ->
-                            scope.launch {
-                                val res =
-                                    withContext(Dispatchers.IO) {
-                                        M2mManager.selectProxy(group, node)
-                                    }
-                                res.onSuccess {
-                                        snackbarHostState.showSnackbar("已切换 $group -> $node")
-                                        loadProxies()
-                                    }
-                                    .onFailure {
-                                        snackbarHostState.showSnackbar(it.message ?: "切换失败")
-                                    }
-                            }
-                        },
-                        onTestDelay = { name -> runDelayTest(name, ::loadProxies) },
-                    )
-                1 ->
-                    M2mProvidersDetailTab(
-                        providers = providers,
-                        isLoading = providersLoading,
-                        busyMap = providerBusy,
-                        testingNames = testingNames,
-                        onUpdateProvider = { name, type: M2mProviderType ->
-                            providerBusy[name] = true
-                            scope.launch {
-                                val res =
-                                    withContext(Dispatchers.IO) {
-                                        M2mManager.updateProvider(name, type)
-                                    }
-                                providerBusy.remove(name)
-                                res.onSuccess {
-                                        snackbarHostState.showSnackbar("已更新 $name")
-                                        loadProviders()
-                                    }
-                                    .onFailure {
-                                        snackbarHostState.showSnackbar(it.message ?: "更新失败")
-                                    }
-                            }
-                        },
-                        onHealthcheck = { name ->
-                            providerBusy[name] = true
-                            scope.launch {
-                                val res =
-                                    withContext(Dispatchers.IO) {
-                                        M2mManager.healthcheckProvider(name)
-                                    }
-                                providerBusy.remove(name)
-                                res.onSuccess {
-                                        snackbarHostState.showSnackbar("$name 测速完成")
-                                        loadProviders()
-                                    }
-                                    .onFailure {
-                                        snackbarHostState.showSnackbar(it.message ?: "测速失败")
-                                    }
-                            }
-                        },
-                        onTestNode = { name -> runDelayTest(name, ::loadProviders) },
-                    )
-                2 ->
-                    M2mConnectionsTab(
-                        snapshot = connections,
-                        isLoading = connectionsLoading,
-                        onCloseOne = { id ->
-                            scope.launch {
-                                val res =
-                                    withContext(Dispatchers.IO) { M2mManager.closeConnection(id) }
-                                res.onSuccess { loadConnections() }
-                                    .onFailure {
-                                        snackbarHostState.showSnackbar(it.message ?: "关闭失败")
-                                    }
-                            }
-                        },
-                        onCloseAll = {
-                            scope.launch {
-                                val res =
-                                    withContext(Dispatchers.IO) {
-                                        M2mManager.closeAllConnections()
-                                    }
-                                res.onSuccess {
-                                        snackbarHostState.showSnackbar("已关闭全部连接")
-                                        loadConnections()
-                                    }
-                                    .onFailure {
-                                        snackbarHostState.showSnackbar(it.message ?: "关闭失败")
-                                    }
-                            }
-                        },
-                    )
-                3 ->
-                    M2mDnsTab(
-                        onShowMessage = { msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                        },
-                    )
+                0 -> M2mProxiesTab(
+                    proxies = controller.proxies,
+                    isLoading = controller.proxiesLoading,
+                    testingNames = controller.testingNames,
+                    onSelectProxy = controller::selectProxy,
+                    onTestDelay = { name -> controller.runDelayTest(name, controller::loadProxies) },
+                )
+                1 -> M2mProvidersDetailTab(
+                    providers = controller.providers,
+                    isLoading = controller.providersLoading,
+                    busyMap = controller.providerBusy,
+                    testingNames = controller.testingNames,
+                    onUpdateProvider = controller::updateProvider,
+                    onHealthcheck = controller::healthcheckProvider,
+                    onTestNode = { name -> controller.runDelayTest(name, controller::loadProviders) },
+                )
+                2 -> M2mConnectionsTab(
+                    snapshot = controller.connections,
+                    isLoading = controller.connectionsLoading,
+                    onCloseOne = controller::closeConnection,
+                    onCloseAll = controller::closeAllConnections,
+                )
+                3 -> M2mDnsTab(apiReady = apiReady, onShowMessage = controller::showMessage)
             }
         }
     }

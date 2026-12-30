@@ -83,10 +83,11 @@ class PluginEngine(
                     )
                 }
             } catch (e: Exception) {
-                slotErrors[cfg.slot] = "安装失败: ${e.message}"
+                val safeMsg = info.loveyu.mfca.util.SensitiveRedactor.redactText(e.message.orEmpty())
+                slotErrors[cfg.slot] = "安装失败: $safeMsg"
                 LogManager.logError(
                     "$prefix.Plugin",
-                    "Failed to install slot ${cfg.slot} from ${cfg.url}: ${e.message}",
+                    "Failed to install slot ${cfg.slot} from ${info.loveyu.mfca.util.SensitiveRedactor.redactUrl(cfg.url)}: $safeMsg",
                 )
             }
         }
@@ -346,21 +347,21 @@ class PluginEngine(
         try {
             val plugin = plugins[slot] ?: return null
             val st = slotStats[slot]
-            st.callCount++
+            st.incCall()
             val t0 = System.currentTimeMillis()
             val result =
                 try {
                     plugin.process(json)
                 } catch (e: LinkageError) {
-                    st.errorCount++
+                    st.incError()
                     LogManager.logError("$prefix.Plugin", "Slot $slot linkage error: ${e.message}")
                     null
                 } catch (e: Exception) {
-                    st.errorCount++
+                    st.incError()
                     LogManager.logWarn("$prefix.Plugin", "Slot $slot error: ${e.message}")
                     null
                 }
-            st.totalTimeMs += System.currentTimeMillis() - t0
+            st.addTimeMs(System.currentTimeMillis() - t0)
             return result
         } finally {
             lock.unlock()

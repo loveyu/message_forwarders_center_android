@@ -33,19 +33,8 @@ internal class ForwardServiceNotificationDelegate(
     }
 
     fun createNotificationChannels() {
+        ensureServiceChannel(service)
         val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        val channel = NotificationChannel(
-            ForwardService.CHANNEL_ID,
-            service.getString(R.string.service_notification_channel),
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = "前台服务状态通知"
-            enableVibration(false)
-            setSound(null, null)
-            setLockscreenVisibility(Notification.VISIBILITY_PUBLIC)
-        }
-        manager.createNotificationChannel(channel)
 
         val linkErrorChannel = NotificationChannel(
             ForwardService.LINK_ERROR_CHANNEL_ID,
@@ -65,6 +54,22 @@ internal class ForwardServiceNotificationDelegate(
     }
 
     companion object {
+        /** 确保前台服务共用的状态通知渠道已注册（供 ForwardService 与独立启动的 MfcaM2mService 共用）。 */
+        fun ensureServiceChannel(context: Context) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                ForwardService.CHANNEL_ID,
+                context.getString(R.string.service_notification_channel),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "前台服务状态通知"
+                enableVibration(false)
+                setSound(null, null)
+                setLockscreenVisibility(Notification.VISIBILITY_PUBLIC)
+            }
+            manager.createNotificationChannel(channel)
+        }
+
         /** 生成当前前台通知状态签名（统计文本 + 运行态 + 快捷按钮开关），用于去重刷新。 */
         fun buildSignature(): String {
             val statsText = ForwardService.buildNotificationText()

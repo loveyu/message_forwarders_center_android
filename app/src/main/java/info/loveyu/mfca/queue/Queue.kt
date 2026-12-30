@@ -68,3 +68,6 @@ typealias QueueConsumer = suspend (QueueItem) -> Boolean
 
 /** 消费者遇到确定性不可重试错误（如 HTTP 400/401/403/404）时抛出，避免队列层反复无效重试。 */
 internal class NonRetryableQueueException(message: String) : Exception(message)
+
+/** 消费者因当前网络条件（when/deny）暂不满足而无法投递时抛出，队列仅延后重试、不消耗 retryCount 也不进死信。 */
+internal class DeferredQueueException(message: String) : Exception(message)

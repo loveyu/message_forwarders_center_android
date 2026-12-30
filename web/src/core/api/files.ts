@@ -53,6 +53,10 @@ export async function deleteDebugFile(
   })
 }
 
+export const MAX_DEBUG_UPLOAD_BYTES = 256 * 1024 * 1024
+const TRANSFER_TIMEOUT_MS = 120_000
+const BLOB_REVOKE_DELAY_MS = 60_000
+
 export async function uploadDebugFile(
   root: string,
   path: string,
@@ -66,6 +70,7 @@ export async function uploadDebugFile(
       "Content-Type": file.type || "application/octet-stream",
     },
     body: file,
+    timeoutMs: TRANSFER_TIMEOUT_MS,
   })
   const payload = (await res.json().catch(() => null)) as ApiEnvelope<DebugFileUploadResult> | null
   if (!res.ok || !payload || !payload.ok || !payload.data) {
@@ -79,7 +84,9 @@ export async function uploadDebugFile(
 
 export async function downloadDebugFile(root: string, path: string, filename: string): Promise<void> {
   const qs = new URLSearchParams({ root, path }).toString()
-  const res = await debugRawFetch(`/api/debug/files/download?${qs}`)
+  const res = await debugRawFetch(`/api/debug/files/download?${qs}`, {
+    timeoutMs: TRANSFER_TIMEOUT_MS,
+  })
   if (!res.ok) {
     const payload = (await res.json().catch(() => null)) as { error?: string } | null
     throw new DebugApiError(payload?.error || `下载失败 (HTTP ${res.status})`, res.status)
@@ -92,5 +99,5 @@ export async function downloadDebugFile(root: string, path: string, filename: st
   document.body.appendChild(a)
   a.click()
   a.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  window.setTimeout(() => URL.revokeObjectURL(url), BLOB_REVOKE_DELAY_MS)
 }

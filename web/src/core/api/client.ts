@@ -62,20 +62,60 @@ export interface RequestOptions {
   timeoutMs?: number
 }
 
+export interface RawFetchInit extends RequestInit {
+  timeoutMs?: number
+}
+
 /**
- * 统一处理二进制/流式调试 API 请求（附加 Bearer Token、强制认证态熔断与 401 统一弹窗）。
+ * 统一处理二进制/流式调试 API 请求（附加 Bearer Token、可选超时与 AbortSignal 组合、强制认证态熔断与 401 统一弹窗）。
  */
-export async function debugRawFetch(input: string, init: RequestInit = {}): Promise<Response> {
+export async function debugRawFetch(input: string, init: RawFetchInit = {}): Promise<Response> {
   const appState = useAppStore.getState()
   if (appState.authRequired) {
     throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)
   }
+  const { timeoutMs = 0, signal, ...fetchInit } = init
   const token = appState.token.trim()
-  const headers = new Headers(init.headers)
+  const headers = new Headers(fetchInit.headers)
   if (token) {
     headers.set("Authorization", `Bearer ${token}`)
   }
-  const response = await fetch(input, { ...init, headers })
+
+  let response: Response
+  if (timeoutMs > 0) {
+    const controller = new AbortController()
+    let timedOut = false
+    const onExternalAbort = () => controller.abort(signal?.reason)
+    if (signal) {
+      if (signal.aborted) {
+        controller.abort(signal.reason)
+      } else {
+        signal.addEventListener("abort", onExternalAbort, { once: true })
+      }
+    }
+    const timer = window.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    try {
+      response = await fetch(input, { ...fetchInit, headers, signal: controller.signal })
+    } catch (err) {
+      if (signal?.aborted && !timedOut) throw err
+      if (timedOut) {
+        throw new DebugApiError(`请求超时 (${Math.round(timeoutMs / 1000)}s)，请检查设备连接`, 0)
+      }
+      throw new DebugApiError(
+        `无法连接到调试服务: ${err instanceof Error ? err.message : String(err)}`,
+        0,
+      )
+    } finally {
+      window.clearTimeout(timer)
+      signal?.removeEventListener("abort", onExternalAbort)
+    }
+  } else {
+    response = await fetch(input, { ...fetchInit, headers, signal })
+  }
+
   if (response.status === 401) {
     useAppStore.getState().requireAuth()
     throw new DebugApiError("未授权：请检查或重新输入调试 Token", 401)

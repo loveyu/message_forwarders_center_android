@@ -47,7 +47,6 @@ class NotifyOutput(
     override val queueRef get() = config.queue
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val throttle = NotifyThrottleCoordinator()
     private val iconCacheManager = IconCacheManager.getInstance(context)
     private val historyDbHelper = NotifyHistoryDbHelper.getInstance(context)
 
@@ -67,6 +66,8 @@ class NotifyOutput(
 
         // 全局序列号生成器 (0-999 循环)
         private val sequence = AtomicInteger(0)
+        // Android 通知限流按包级共享（~5/s），跨 NotifyOutput 实例共用同一限流与摘要去抖协调器
+        private val sharedThrottle = NotifyThrottleCoordinator()
     }
 
     init {
@@ -173,7 +174,7 @@ class NotifyOutput(
                     try {
                         val iconBitmap = iconCacheManager.getIcon(iconUrl, fixedIconId)
                         val sent =
-                            throttle.withRateLimit {
+                            sharedThrottle.withRateLimit {
                                 showNotification(channelId, tag, group, id, title, content, iconBitmap, popup, persistent)
                             }
                         if (!sent) {
@@ -354,7 +355,7 @@ class NotifyOutput(
         if (!mainSent) return false
 
         // 分组摘要通知使用去抖合并，避免突发场景每条双发 nm.notify() 触发 Android 5/s 限流静默丢弃
-        if (!throttle.shouldEmitSummary(group)) return true
+        if (!sharedThrottle.shouldEmitSummary(group)) return true
 
         // 分组摘要通知使用独立 tag/ID 并附带 selfExtras，失败不影响主通知结果
         val summaryId = SUMMARY_ID_BASE + ((group.hashCode() and 0x7fffffff) % SUMMARY_ID_SPAN)

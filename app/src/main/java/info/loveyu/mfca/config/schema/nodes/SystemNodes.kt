@@ -25,6 +25,47 @@ object AppMatchProfilesNode {
     }
 }
 
+object M2mDnsNode {
+    fun ObjectNodeBuilder.m2mDns() {
+        objectList(
+            "m2mDns",
+            block = {
+                description = "按网络条件生效的 m2m 域名固定 IP（hosts）与指定上游 DNS（nameserverPolicy）规则；m2m 未启用或未使用时自动忽略"
+            },
+        ) {
+            string("name") {
+                description = "可选规则名称，用于日志与 DNS 页面展示"
+            }
+            boolean("enabled") {
+                description = "是否启用该条规则"
+                default = true
+            }
+            string("when") {
+                description = "生效网络条件（复用 wifiGroup/ssid/bssid/network/ipRanges 语法；留空表示全部网络生效）"
+            }
+            string("deny") {
+                description = "禁用网络条件（命中时跳过该条规则）"
+            }
+            boolean("direct") {
+                description = "是否为本条规则中的 hosts 与 nameserverPolicy 域名在 mihomo rules 顶部自动插入 DIRECT 直连规则"
+                default = false
+            }
+            objectNode("hosts") {
+                description = "域名固定 IP 映射（合并写入 mihomo 顶层 hosts 并强制 dns.use-hosts=true），值为单个 IP 字符串或 IP 列表"
+                any("*") {
+                    description = "单个 IP/域名字符串或字符串列表（支持精确域名与 *. / +. 通配符）"
+                }
+            }
+            objectNode("nameserverPolicy") {
+                description = "按域名指定上游 DNS（合并写入 mihomo dns.nameserver-policy），值为单个 DNS 地址字符串或列表"
+                any("*") {
+                    description = "单个 DNS 地址字符串或字符串列表（如 10.10.0.53、https://...、tls://...）"
+                }
+            }
+        }
+    }
+}
+
 object PluginNode {
     fun ObjectNodeBuilder.plugin() {
         objectNode("plugin") {

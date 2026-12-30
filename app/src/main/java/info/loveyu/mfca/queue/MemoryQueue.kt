@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 class MemoryQueue(
     override val name: String,
     private val config: MemoryQueueConfig,
+    private val minDeferDelayMs: Long = MIN_DEFER_DELAY_MS,
 ) : Queue {
 
     override val type: QueueType = QueueType.memory
@@ -40,6 +41,7 @@ class MemoryQueue(
     private val lifecycleLock = Any()
     private val counter = AtomicInteger(0)
     private val pendingRetryCount = AtomicInteger(0)
+    private val bufferedBytes = AtomicLong(0L)
     private val clearGeneration = AtomicLong(0L)
     private var pendingScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val started = AtomicBoolean(false)
@@ -51,6 +53,9 @@ class MemoryQueue(
 
     companion object {
         private const val BLOCK_ENQUEUE_TIMEOUT_MS = 5_000L
+        private const val MAX_TOTAL_BYTES = 16L * 1024L * 1024L
+        private const val MIN_DEFER_DELAY_MS = 15_000L
+        private const val MAX_DEFERRED_AGE_MS = 24L * 60L * 60L * 1000L
     }
 
     override fun enqueue(item: QueueItem): Boolean {
@@ -68,20 +73,29 @@ class MemoryQueue(
             return false
         }
         val cap = config.capacity.coerceAtLeast(1)
+        val itemBytes = item.data.size.toLong()
         val expectedGen: Long
         val targetPendingScope: CoroutineScope
         synchronized(queueLock) {
             if (stopped) return false
-            if (counter.get() + pendingRetryCount.get() >= cap) {
-                if (config.overflow == OverflowStrategy.dropOldest) {
-                    val dropped = queue.poll() ?: return false
-                    counter.decrementAndGet()
-                } else {
-                    LogManager.logWarn("QUEUE", "Memory queue $name dropped delayed item (overflow)")
-                    return false
-                }
+            if (itemBytes > MAX_TOTAL_BYTES) {
+                LogManager.logWarn("QUEUE", "Memory queue $name dropped oversized delayed item (${itemBytes}B > ${MAX_TOTAL_BYTES}B)")
+                return false
+            }
+            while (
+                (counter.get() + pendingRetryCount.get() >= cap || bufferedBytes.get() + itemBytes > MAX_TOTAL_BYTES) &&
+                config.overflow == OverflowStrategy.dropOldest
+            ) {
+                val dropped = queue.poll() ?: break
+                counter.decrementAndGet()
+                bufferedBytes.updateAndGet { (it - dropped.data.size).coerceAtLeast(0L) }
+            }
+            if (counter.get() + pendingRetryCount.get() >= cap || bufferedBytes.get() + itemBytes > MAX_TOTAL_BYTES) {
+                LogManager.logWarn("QUEUE", "Memory queue $name dropped delayed item (overflow)")
+                return false
             }
             pendingRetryCount.incrementAndGet()
+            bufferedBytes.addAndGet(itemBytes)
             expectedGen = clearGeneration.get()
             targetPendingScope = pendingScope
         }
@@ -89,6 +103,7 @@ class MemoryQueue(
         fun releaseSlotLocked() {
             if (slotHeld.compareAndSet(true, false)) {
                 pendingRetryCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                bufferedBytes.updateAndGet { (it - itemBytes).coerceAtLeast(0L) }
                 queueLock.notifyAll()
             }
         }
@@ -125,21 +140,30 @@ class MemoryQueue(
             return false
         }
         val cap = config.capacity.coerceAtLeast(1)
+        val itemBytes = item.data.size.toLong()
+        if (itemBytes > MAX_TOTAL_BYTES) {
+            LogManager.logWarn("QUEUE", "Memory queue $name dropped oversized item (${itemBytes}B > ${MAX_TOTAL_BYTES}B)")
+            return false
+        }
         synchronized(queueLock) {
             releasePendingSlot?.invoke()
             if (stopped) return false
             if (expectedClearGen != null && clearGeneration.get() != expectedClearGen) return false
-            if (counter.get() + pendingRetryCount.get() >= cap) {
+            if (counter.get() + pendingRetryCount.get() >= cap || bufferedBytes.get() + itemBytes > MAX_TOTAL_BYTES) {
                 when (config.overflow) {
                     OverflowStrategy.dropOldest -> {
-                        val dropped = queue.poll()
-                        if (dropped == null) {
-                            LogManager.logWarn("QUEUE", "Memory queue $name dropped item (all slots held by pending retries)")
-                            return false
+                        while (counter.get() + pendingRetryCount.get() >= cap || bufferedBytes.get() + itemBytes > MAX_TOTAL_BYTES) {
+                            val dropped = queue.poll()
+                            if (dropped == null) {
+                                LogManager.logWarn("QUEUE", "Memory queue $name dropped item (all slots/bytes held by pending retries)")
+                                return false
+                            }
+                            counter.decrementAndGet()
+                            bufferedBytes.updateAndGet { (it - dropped.data.size).coerceAtLeast(0L) }
                         }
-                        counter.decrementAndGet()
                         queue.offer(item)
                         counter.incrementAndGet()
+                        bufferedBytes.addAndGet(itemBytes)
                     }
                     OverflowStrategy.dropNew -> {
                         LogManager.logWarn("QUEUE", "Memory queue $name dropped item (overflow)")
@@ -148,7 +172,11 @@ class MemoryQueue(
                     OverflowStrategy.block -> {
                         // 在队列满时限时等待消费者释放槽位，防止无界膨胀导致 OOM
                         val deadline = System.currentTimeMillis() + BLOCK_ENQUEUE_TIMEOUT_MS
-                        while (counter.get() + pendingRetryCount.get() >= cap && !stopped) {
+                        while (
+                            (counter.get() + pendingRetryCount.get() >= cap || bufferedBytes.get() + itemBytes > MAX_TOTAL_BYTES) &&
+                                !stopped &&
+                                (expectedClearGen == null || clearGeneration.get() == expectedClearGen)
+                        ) {
                             val remain = deadline - System.currentTimeMillis()
                             if (remain <= 0L) {
                                 LogManager.logWarn("QUEUE", "Memory queue $name block enqueue timed out, dropping item")
@@ -161,14 +189,18 @@ class MemoryQueue(
                                 return false
                             }
                         }
-                        if (stopped) return false
+                        if (stopped || (expectedClearGen != null && clearGeneration.get() != expectedClearGen)) {
+                            return false
+                        }
                         queue.offer(item)
                         counter.incrementAndGet()
+                        bufferedBytes.addAndGet(itemBytes)
                     }
                 }
             } else {
                 queue.offer(item)
                 counter.incrementAndGet()
+                bufferedBytes.addAndGet(itemBytes)
             }
             wakeSignal.trySend(Unit)
             return true
@@ -182,6 +214,7 @@ class MemoryQueue(
             val item = queue.poll()
             if (item != null) {
                 counter.decrementAndGet()
+                bufferedBytes.updateAndGet { (it - item.data.size).coerceAtLeast(0L) }
                 queueLock.notifyAll()
             }
             return item
@@ -197,6 +230,7 @@ class MemoryQueue(
                 if (item.tag in tags) {
                     iterator.remove()
                     counter.decrementAndGet()
+                    bufferedBytes.updateAndGet { (it - item.data.size).coerceAtLeast(0L) }
                     queueLock.notifyAll()
                     return item
                 }
@@ -219,6 +253,7 @@ class MemoryQueue(
             pendingScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             queue.clear()
             counter.set(0)
+            bufferedBytes.set(0L)
             queueLock.notifyAll()
         }
         oldPending.cancel()
@@ -275,11 +310,27 @@ class MemoryQueue(
             // 停机取消时不再误入死信，直接放行取消异常
             throw e
         } catch (e: NonRetryableQueueException) {
+            // 停机/热重载窗口内清空 OutputManager 产生的 NonRetryable 属于停服竞态，不再误送死信
+            if (stopped) return
             finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
+        } catch (e: DeferredQueueException) {
+            handleDeferred(workerId, item, e.message ?: "Output unavailable")
         } catch (e: Exception) {
             LogManager.logWarn("QUEUE", "Worker $workerId error in queue $name: ${e.message}")
             handleFailure(workerId, item, e.message ?: "Unknown error")
         }
+    }
+
+    private fun handleDeferred(workerId: Int, item: QueueItem, reason: String) {
+        if (stopped) return
+        val ageMs = System.currentTimeMillis() - item.enqueuedAt
+        if (ageMs >= MAX_DEFERRED_AGE_MS) {
+            LogManager.logWarn("QUEUE", "Memory queue $name dropped expired deferred item (age=${ageMs}ms): $reason")
+            return
+        }
+        val deferMs = info.loveyu.mfca.output.applyRetryJitterMs(calculateBackoff(item.retryCount).coerceAtLeast(minDeferDelayMs))
+        LogManager.logDebug("QUEUE", "Worker $workerId deferring item in queue $name for ${deferMs}ms: $reason")
+        scheduleDelayedEnqueue(item.copy(nextAttemptAt = System.currentTimeMillis() + deferMs), deferMs)
     }
 
     private fun handleFailure(workerId: Int, item: QueueItem, error: String) {
@@ -291,8 +342,9 @@ class MemoryQueue(
         }
 
         // 异步延迟重入，避免在 worker 协程内长时间 delay 导致整条队列队头阻塞；
-        // 同时将退避中的消息计入 pendingRetryCount，防止高失败率下绕过容量限制无限堆积协程
+        // 同时将退避中的消息计入 pendingRetryCount 与 bufferedBytes，防止高失败率下绕过容量与内存预算
         val backoffMs = info.loveyu.mfca.output.applyRetryJitterMs(calculateBackoff(item.retryCount))
+        val itemBytes = item.data.size.toLong()
         LogManager.logDebug(
             "QUEUE",
             "Worker $workerId scheduling retry in ${backoffMs}ms (attempt $nextRetry/${config.maxRetry})",
@@ -302,6 +354,7 @@ class MemoryQueue(
         synchronized(queueLock) {
             if (stopped) return
             pendingRetryCount.incrementAndGet()
+            bufferedBytes.addAndGet(itemBytes)
             expectedGen = clearGeneration.get()
             targetPendingScope = pendingScope
         }
@@ -309,6 +362,7 @@ class MemoryQueue(
         fun releaseSlotLocked() {
             if (slotHeld.compareAndSet(true, false)) {
                 pendingRetryCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                bufferedBytes.updateAndGet { (it - itemBytes).coerceAtLeast(0L) }
                 queueLock.notifyAll()
             }
         }

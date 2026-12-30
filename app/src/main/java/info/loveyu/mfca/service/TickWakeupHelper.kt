@@ -36,8 +36,10 @@ internal class TickWakeupHelper(
             batteryOptimizationIgnored: Boolean,
         ): String? =
             when {
-                !canScheduleExactAlarms ->
+                !canScheduleExactAlarms && !batteryOptimizationIgnored ->
                     "精确闹钟未授权且未加入系统原生电池优化白名单，MQTT 休眠保活已降级为非精确闹钟（易被系统对齐推迟导致断连）"
+                !canScheduleExactAlarms ->
+                    "精确闹钟未授权，MQTT 休眠保活已降级为非精确闹钟（易被系统对齐推迟导致断连）"
                 !batteryOptimizationIgnored ->
                     "未加入系统原生电池优化白名单，Doze 休眠期精确闹钟仍会被系统节流（约 9 分钟/次），易导致夜间 MQTT 心跳超时断连，请在「设置 → 开机自启动」放行"
                 else -> null
@@ -106,20 +108,36 @@ internal class TickWakeupHelper(
             val batteryIgnored = pm?.isIgnoringBatteryOptimizations(service.packageName) == true
             val canExact = alarmManager.canScheduleExactAlarms()
             if (canExact) {
-                inexactAlarmWarned.set(false)
+                val hadInexactWarn = inexactAlarmWarned.getAndSet(false)
                 if (batteryIgnored) {
-                    batteryOptWarned.set(false)
+                    val hadBatteryWarn = batteryOptWarned.getAndSet(false)
+                    if (hadInexactWarn || hadBatteryWarn) {
+                        LogManager.logInfo("SERVICE", "精确闹钟与系统电池优化白名单均已就绪，Doze 休眠保活恢复正常")
+                    }
                 } else if (batteryOptWarned.compareAndSet(false, true)) {
                     resolveAlarmDegradationWarning(canExact, batteryIgnored)?.let {
                         LogManager.logWarn("SERVICE", it)
                     }
                 }
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtMs,
-                    pendingIntent,
-                )
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerAtMs,
+                        pendingIntent,
+                    )
+                } catch (e: SecurityException) {
+                    LogManager.logWarn(
+                        "SERVICE",
+                        "setExactAndAllowWhileIdle 被系统拒绝，自动降级为非精确闹钟: ${e.message}",
+                    )
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerAtMs,
+                        pendingIntent,
+                    )
+                }
             } else {
+                batteryOptWarned.set(false)
                 if (inexactAlarmWarned.compareAndSet(false, true)) {
                     resolveAlarmDegradationWarning(canExact, batteryIgnored)?.let {
                         LogManager.logWarn("SERVICE", it)

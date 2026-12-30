@@ -26,6 +26,9 @@ internal class ScriptStorage(
         value: String?,
         shared: Boolean = false,
     ) {
+        require(key.isNotEmpty() && key.length <= MAX_KEY_CHARS) {
+            "storage key must be 1..$MAX_KEY_CHARS chars"
+        }
         val nsPrefix = namespacePrefix(scriptName, shared)
         val fullKey = nsPrefix + key
         val sp = prefs()
@@ -94,6 +97,7 @@ internal class ScriptStorage(
     private companion object {
         // 统一使用单个文件以便 backup_rules / data_extraction_rules 精确排除
         const val PREFS_NAME = "flowgate_script_storage"
+        const val MAX_KEY_CHARS = 256
         const val MAX_VALUE_BYTES = 64 * 1024
         const val MAX_KEYS_PER_NAMESPACE = 200
         val UNSAFE_NS_REGEX = Regex("[^A-Za-z0-9_-]")

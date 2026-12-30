@@ -14,6 +14,7 @@ internal object MfcaM2mNotificationHelper {
         if (ForwardService.isServiceAlive()) {
             ForwardService.refreshNotification()
         } else {
+            ForwardServiceNotificationDelegate.ensureServiceChannel(service)
             val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(
                 ForwardService.NOTIFICATION_ID,
@@ -24,6 +25,7 @@ internal object MfcaM2mNotificationHelper {
 
     fun startVpnForeground(service: MfcaM2mService): Boolean {
         return try {
+            ForwardServiceNotificationDelegate.ensureServiceChannel(service)
             val notification = ForwardServiceNotificationDelegate.buildNotification(service)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 service.startForeground(

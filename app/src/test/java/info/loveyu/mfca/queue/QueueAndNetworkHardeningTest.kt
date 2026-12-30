@@ -243,4 +243,62 @@ class QueueAndNetworkHardeningTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun `MemoryQueue DeferredQueueException does not consume maxRetry or dead-letter`() {
+        val dlqCount = AtomicInteger(0)
+        DeadLetterHandler.initialize(
+            ContextWrapper(null),
+            DeadLetterConfig(enabled = true, pipeline = listOf(PipelineStep(to = listOf("dlq_out")))),
+        ) {
+            dlqCount.incrementAndGet()
+        }
+        val queue =
+            MemoryQueue(
+                "q_deferred",
+                MemoryQueueConfig(
+                    capacity = 5,
+                    workers = 1,
+                    maxRetry = 1,
+                    backoff = BackoffConfig(BackoffType.linear, Duration("30ms"), Duration("60ms")),
+                ),
+                minDeferDelayMs = 30L,
+            )
+        val attempts = AtomicInteger(0)
+        val succeeded = CountDownLatch(1)
+        queue.setConsumer {
+            val n = attempts.incrementAndGet()
+            if (n <= 3) {
+                throw DeferredQueueException("network condition not met")
+            }
+            succeeded.countDown()
+            true
+        }
+        queue.start()
+        try {
+            assertTrue(queue.enqueue(QueueItem(id = 1, data = "payload".toByteArray())))
+            assertTrue("多次延迟后网络恢复应正常送达", succeeded.await(3, TimeUnit.SECONDS))
+            assertEquals(4, attempts.get())
+            assertEquals("DeferredQueueException 不应触发死信", 0, dlqCount.get())
+        } finally {
+            queue.stop()
+            DeadLetterHandler.clear()
+        }
+    }
+
+    @Test
+    fun `MemoryQueue enforces total byte budget on large payloads`() {
+        val queue =
+            MemoryQueue(
+                "q_bytes",
+                MemoryQueueConfig(capacity = 100, overflow = OverflowStrategy.dropNew),
+            )
+        val chunk = ByteArray(5 * 1024 * 1024) { 1 }
+        assertTrue(queue.enqueue(QueueItem(id = 1, data = chunk)))
+        assertTrue(queue.enqueue(QueueItem(id = 2, data = chunk)))
+        assertTrue(queue.enqueue(QueueItem(id = 3, data = chunk)))
+        // 超过 16MB 内存上限后 dropNew 应拒绝第 4 个 5MB 包
+        assertFalse(queue.enqueue(QueueItem(id = 4, data = chunk)))
+        assertEquals(3, queue.size())
+    }
 }

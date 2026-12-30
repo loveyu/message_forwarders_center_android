@@ -24,10 +24,20 @@ internal suspend fun MqttLink.sendToTopicAwaitInternal(
         LogManager.logWarn("MQTT", "Cannot send to topic for $id: not connected")
         return false
     }
+    val estimatedBytes = topic.toByteArray(Charsets.UTF_8).size.toLong() + data.size.toLong() + 16L
+    if (estimatedBytes > maxPacketBytes.toLong()) {
+        LogManager.logWarn(
+            "MQTT",
+            "Cannot send to topic for $id: estimated=${estimatedBytes}B > maxPacketBytes=${maxPacketBytes}B",
+        )
+        return false
+    }
+    val totalBudgetMs = timeoutMs.coerceAtLeast(1_000L)
+    val deadlineMs = MonotonicClock.elapsedRealtimeMs() + totalBudgetMs
     val sem = snapshot.publishSemaphore
-    val acquired = withTimeoutOrNull(timeoutMs) { sem.acquire(); true } ?: false
+    val acquired = withTimeoutOrNull(totalBudgetMs) { sem.acquire(); true } ?: false
     if (!acquired) {
-        LogManager.logWarn("MQTT", "Publish backpressure wait timed out for $id on $topic (${timeoutMs}ms)")
+        LogManager.logWarn("MQTT", "Publish backpressure wait timed out for $id on $topic (${totalBudgetMs}ms)")
         return false
     }
     val released = AtomicBoolean(false)
@@ -35,6 +45,13 @@ internal suspend fun MqttLink.sendToTopicAwaitInternal(
         if (released.compareAndSet(false, true)) {
             sem.release()
         }
+    }
+
+    val remainingMs = deadlineMs - MonotonicClock.elapsedRealtimeMs()
+    if (remainingMs <= 0L) {
+        releaseSlot()
+        LogManager.logWarn("MQTT", "Publish deadline exhausted after backpressure wait for $id on $topic (${totalBudgetMs}ms)")
+        return false
     }
 
     // 拿到背压槽位后二次核对仍为同一连接快照，防止重连期间旧信号量等待者越界写入新连接
@@ -57,7 +74,7 @@ internal suspend fun MqttLink.sendToTopicAwaitInternal(
                 client = currentClient,
                 topic = topic,
                 message = message,
-                timeoutMs = timeoutMs,
+                timeoutMs = remainingMs,
                 onSlotReleased = releaseSlot,
             )
         if (!ok) {
@@ -123,6 +140,11 @@ internal fun MqttLink.sendToTopicInternal(
 ): Boolean {
     if (!connected || client == null) {
         LogManager.logWarn("MQTT", "Cannot send to topic for $id: not connected")
+        return false
+    }
+    val estimatedBytes = topic.toByteArray(Charsets.UTF_8).size.toLong() + data.size.toLong() + 16L
+    if (estimatedBytes > maxPacketBytes.toLong()) {
+        LogManager.logWarn("MQTT", "Cannot send to topic for $id: estimated=${estimatedBytes}B > maxPacketBytes=${maxPacketBytes}B")
         return false
     }
     return try {

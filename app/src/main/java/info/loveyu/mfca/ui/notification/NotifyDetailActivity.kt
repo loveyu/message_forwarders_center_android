@@ -148,7 +148,7 @@ private fun NotifyDetailScreen(
             NotifyHeaderCard(
                 record = r,
                 onOpenChannelSettings = {
-                    NotificationSettingsNavigator.openChannelNotificationSettings(context, r.channel)
+                    NotificationSettingsNavigator.openChannelNotificationSettings(context, r.channel, isPopup = r.popup)
                 },
             )
             NotifyContentCard(
@@ -170,7 +170,7 @@ private fun NotifyDetailScreen(
                 expanded = showMoreInfo,
                 onToggle = { showMoreInfo = !showMoreInfo },
                 onOpenChannelSettings = {
-                    NotificationSettingsNavigator.openChannelNotificationSettings(context, r.channel)
+                    NotificationSettingsNavigator.openChannelNotificationSettings(context, r.channel, isPopup = r.popup)
                 },
             )
             if (!r.rawData.isNullOrBlank()) {
@@ -179,7 +179,10 @@ private fun NotifyDetailScreen(
                     expanded = showRawData,
                     onToggle = { showRawData = !showRawData },
                     onCopyRawData = {
-                        copyTextSafely(context, "原始数据", formatRawData(r.rawData), "已复制原始数据")
+                        scope.launch {
+                            val formatted = withContext(Dispatchers.Default) { formatRawData(r.rawData) }
+                            copyTextSafely(context, "原始数据", formatted, "已复制原始数据")
+                        }
                     },
                 )
             }

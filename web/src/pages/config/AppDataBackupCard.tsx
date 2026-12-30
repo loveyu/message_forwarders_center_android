@@ -24,7 +24,9 @@ export function AppDataBackupCard() {
     setExporting(true)
     try {
       const qs = new URLSearchParams({ includePlugins: String(includePlugins) }).toString()
-      const res = await debugRawFetch(`/api/debug/backup/export?${qs}`)
+      const res = await debugRawFetch(`/api/debug/backup/export?${qs}`, {
+        timeoutMs: 120_000,
+      })
       if (!res.ok) {
         const payload = (await res.json().catch(() => null)) as { error?: string } | null
         throw new DebugApiError(payload?.error || `导出失败 (HTTP ${res.status})`, res.status)
@@ -40,7 +42,7 @@ export function AppDataBackupCard() {
       document.body.appendChild(a)
       a.click()
       a.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
       message.success(`已导出备份: ${filename}`)
     } catch (err) {
       message.error(err instanceof Error ? err.message : "导出失败")
@@ -59,6 +61,7 @@ export function AppDataBackupCard() {
           "Content-Type": "application/zip",
         },
         body: file,
+        timeoutMs: 120_000,
       })
       const payload = (await res.json().catch(() => null)) as ApiEnvelope<BackupImportResult> | null
       if (!res.ok || !payload || !payload.ok || !payload.data) {

@@ -318,6 +318,7 @@ internal class DebugApiHandlers(private val context: Context) {
                 put("currentNetworkSummary", state.currentNetworkSummary)
                 put("coreReady", state.coreState.isReady)
                 put("coreVersion", state.coreState.pluginVersion ?: JSONObject.NULL)
+                put("dns", DebugApiM2mRuntimeHandlers.buildEffectiveDnsJson(state.effectiveDns, state.isDnsOutOfSync))
                 if (traffic != null) {
                     put(
                         "traffic",

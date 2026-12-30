@@ -16,19 +16,17 @@ internal fun applyTransform(
     expressionEngine: ExpressionEngine,
     ruleName: String = ""
 ): Pair<ByteArray, Map<String, String>>? {
-    var currentData = data
-
-    val json = preParsedJson ?: try {
-        JSONObject(String(data))
-    } catch (_: Exception) {
-        null
+    if (transform.extract == null && transform.formatSteps == null && transform.format == null) {
+        return data to inputMessage.headers
     }
 
-    var currentJson = json
+    var currentData = data
+    var currentJson = preParsedJson
+
     if (transform.extract != null) {
         val context = buildRuleContext(ruleName, inputMessage)
         val extracted = expressionEngine.evaluateExtractExpression(
-            data, json, transform.extract, inputMessage.headers, context
+            data, currentJson, transform.extract, inputMessage.headers, context
         )
         if (extracted != null) {
             currentData = extracted
@@ -51,7 +49,7 @@ internal fun applyTransform(
                 "unix" to System.currentTimeMillis().toString(),
                 "receivedAt" to (inputMessage.headers["X-ReceivedAt"] ?: System.currentTimeMillis().toString())
             )
-        return expressionEngine.applyFormatSteps(steps, currentData, inputMessage.headers, context)
+        return expressionEngine.applyFormatSteps(steps, currentData, inputMessage.headers, context, initialJson = currentJson)
     }
     transform.format?.let { template ->
         val context =
@@ -73,7 +71,15 @@ internal suspend fun applyEnrich(
     data: ByteArray,
     preParsedJson: JSONObject?,
     enrichers: java.util.concurrent.ConcurrentHashMap<String, Enricher>
-): ByteArray? {
+): ByteArray? = applyEnrichWithJson(enrichSpec, data, preParsedJson, enrichers)?.first
+
+/** 执行 enrich 并同时返回已更新的 [JSONObject]，供规则管线复用以省去序列化后的立即重解析。 */
+internal suspend fun applyEnrichWithJson(
+    enrichSpec: String,
+    data: ByteArray,
+    preParsedJson: JSONObject?,
+    enrichers: java.util.concurrent.ConcurrentHashMap<String, Enricher>
+): Pair<ByteArray, JSONObject>? {
     val colonIndex = enrichSpec.indexOf(':')
     if (colonIndex == -1) {
         LogManager.logWarn("RULE", "Invalid enrich spec: $enrichSpec (expected type:parameter)")
@@ -96,7 +102,7 @@ internal suspend fun applyEnrich(
     }
 
     val enriched = enricher.enrich(json, parameter) ?: return null
-    return enriched.toString().toByteArray()
+    return enriched.toString().toByteArray() to enriched
 }
 
 internal fun applyOutputFormat(

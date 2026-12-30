@@ -127,7 +127,42 @@ class RuleEngineTraceTest {
             val step = trace.matchedRules.single().steps.single()
             assertFalse(step.skipped)
             assertFalse(step.enrich!!.getBoolean("applied"))
-            assertEquals("dry_run", step.enrich!!.getString("skippedReason"))
+            assertEquals("dry_run", step.enrich.getString("skippedReason"))
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `traceMessage blocks write side-effect enricher and shell call in dryRun even when executeCalls is true`() {
+        val yaml =
+            """
+            version: "1.0"
+            call:
+              - name: run_sh
+                type: shell
+                command: "echo hi"
+            rules:
+              - name: r_side_effect
+                from: test_in
+                pipeline:
+                  - transform:
+                      call:
+                        - out: "run_sh()"
+                      enrich: "clipboardRelay:quick_actions"
+                    to:
+                      - out_a
+            """.trimIndent()
+
+        val engine = RuleEngine(ConfigLoader.loadConfig(yaml))
+        try {
+            val msg = InputMessage(source = "test_in", data = """{"type":"image","content":"abc"}""".toByteArray())
+            val trace = engine.traceMessage(msg, dryRun = true, executeCalls = true)
+            val step = trace.matchedRules.single().steps.single()
+            assertFalse(step.call!!.getBoolean("executed"))
+            assertEquals("dry_run_shell_blocked", step.call.getString("skippedReason"))
+            assertFalse(step.enrich!!.getBoolean("applied"))
+            assertEquals("dry_run_side_effect", step.enrich.getString("skippedReason"))
         } finally {
             engine.shutdown()
         }

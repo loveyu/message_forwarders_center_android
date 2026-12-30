@@ -71,6 +71,7 @@ internal class DebugApiClipboardHandlers(private val context: Context) {
                 limit = limit,
                 offset = offset,
                 previewOnly = !includeFull,
+                maxContentChars = if (includeFull) MAX_API_CONTENT_PREVIEW else null,
             )
         val typeCounts = clipboardDb.countByContentType()
         val pinnedCount = clipboardDb.countPinned()

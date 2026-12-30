@@ -76,8 +76,14 @@ internal object PopupManager {
 
         // 锁屏、直接拉起失败、无悬浮窗权限，或带独立「后台弹出界面」开关的国产 ROM（startActivity 可能静默被拦）均发通知兜底；
         // 若弹窗成功展示，PopupActivity.onCreate/onNewIntent 会自动取消该兜底通知避免重复。
+        var fallbackPosted = false
         if (allowFallbackNotification && (!launchedDirectly || !canOverlay || hasCustomBgRestriction)) {
-            postFallbackNotification(appCtx, request, intent)
+            fallbackPosted = postFallbackNotification(appCtx, request, intent)
+        }
+
+        if (future != null && !launchedDirectly && !fallbackPosted) {
+            // 既未能直接拉起又未能发兜底通知时立即收口，避免脚本线程干等 60s 超时
+            PopupResultBus.complete(PopupResult(requestId = request.requestId, dismissed = true, shown = false))
         }
 
         return if (future != null) {
@@ -147,6 +153,46 @@ internal object PopupManager {
 
     // ── Helpers ──
 
+    private const val MAX_INLINE_REQUEST_BYTES = 256 * 1024
+    private const val MAX_FILE_REQUEST_BYTES = 4L * 1024 * 1024
+
+    /** 从 Intent（内联 JSON 或 cacheDir 临时文件）解析弹窗请求，并清理已消费的大请求临时文件。 */
+    internal fun readRequestFromIntent(
+        context: Context,
+        intent: Intent?,
+        consumeFile: Boolean = false,
+    ): PopupRequest? {
+        if (intent == null) return null
+        val filePath = intent.getStringExtra(PopupActivity.EXTRA_REQUEST_FILE)
+        if (!filePath.isNullOrBlank()) {
+            return runCatching {
+                val allowedDir = java.io.File(context.cacheDir, "popup_requests").canonicalFile
+                val file = java.io.File(filePath).canonicalFile
+                if (!file.path.startsWith(allowedDir.path + java.io.File.separator) || !file.isFile) {
+                    return null
+                }
+                if (file.length() > MAX_FILE_REQUEST_BYTES) return null
+                val json = file.readText(Charsets.UTF_8)
+                if (consumeFile) runCatching { file.delete() }
+                PopupRequest.fromJsonString(json)
+            }.getOrNull()
+        }
+        val json = intent.getStringExtra(PopupActivity.EXTRA_REQUEST_JSON) ?: return null
+        return runCatching { PopupRequest.fromJsonString(json) }.getOrNull()
+    }
+
+    /** 清理位于受限缓存目录下的大请求临时文件（在弹窗真正退出或被新请求替换时调用）。 */
+    internal fun deleteRequestFile(context: Context, filePath: String?) {
+        if (filePath.isNullOrBlank()) return
+        runCatching {
+            val allowedDir = java.io.File(context.cacheDir, "popup_requests").canonicalFile
+            val file = java.io.File(filePath).canonicalFile
+            if (file.path.startsWith(allowedDir.path + java.io.File.separator) && file.isFile) {
+                file.delete()
+            }
+        }
+    }
+
     private fun buildIntent(
         context: Context,
         request: PopupRequest,
@@ -157,14 +203,28 @@ internal object PopupManager {
             } else {
                 PopupActivity::class.java
             }
+        val requestJson = request.toJsonString()
         return Intent(context, targetClass).apply {
+            // 唯一 URI 隔离各请求 PendingIntent，避免 PendingIntent.filterEquals 覆盖彼此 Extra
+            data = android.net.Uri.parse("flowgate://popup/${request.requestId}")
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
-            putExtra(PopupActivity.EXTRA_REQUEST_JSON, request.toJsonString())
+            if (requestJson.toByteArray(Charsets.UTF_8).size > MAX_INLINE_REQUEST_BYTES) {
+                val reqDir = java.io.File(context.cacheDir, "popup_requests").apply { mkdirs() }
+                val reqFile = java.io.File(reqDir, "${request.requestId}.json")
+                runCatching {
+                    reqFile.writeText(requestJson, Charsets.UTF_8)
+                    putExtra(PopupActivity.EXTRA_REQUEST_FILE, reqFile.absolutePath)
+                }.onFailure {
+                    putExtra(PopupActivity.EXTRA_REQUEST_JSON, requestJson.take(128 * 1024))
+                }
+            } else {
+                putExtra(PopupActivity.EXTRA_REQUEST_JSON, requestJson)
+            }
         }
     }
 
@@ -172,11 +232,11 @@ internal object PopupManager {
         context: Context,
         request: PopupRequest,
         activityIntent: Intent,
-    ) {
+    ): Boolean {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
         ensureChannel(context)
         val key = request.tag ?: request.requestId
@@ -210,7 +270,10 @@ internal object PopupManager {
                 .setContentIntent(pendingIntent)
                 .build()
 
-        runCatching { NotificationManagerCompat.from(context).notify(notifTag, notifId, notification) }
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(notifTag, notifId, notification)
+            true
+        }.getOrDefault(false)
     }
 
     private fun ensureChannel(context: Context) {

@@ -78,6 +78,9 @@ class HttpOutput(
             OkHttpClient.Builder().build()
         }
 
+        /** 供 Enricher 与工具类复用全局共享 ConnectionPool / Dispatcher（切网时统一驱逐）。 */
+        internal fun newSharedClientBuilder(): OkHttpClient.Builder = sharedBaseClient.newBuilder()
+
         /** 切网/断网时驱逐共享连接池中的陈旧空闲 TCP 连接，避免复网后首包复用失效连接卡死超时。 */
         fun evictIdleConnections() {
             if (!baseClientInitialized) return
