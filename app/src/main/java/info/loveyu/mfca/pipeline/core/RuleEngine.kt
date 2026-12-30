@@ -28,7 +28,7 @@ import okhttp3.OkHttpClient
 
 class RuleEngine(
     private val config: AppConfig,
-    private val context: Context? = null,
+    internal val context: Context? = null,
     internal val onForwarded: (() -> Unit)? = null,
 ) {
     private val rules = mutableMapOf<String, RuleConfig>()

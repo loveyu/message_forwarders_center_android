@@ -8,6 +8,7 @@ import { debugApi } from "@/core/api/endpoints"
 import type { CellScanData } from "@/core/api/toolsTypes"
 import type { CellTowerItem } from "@/core/api/types"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
+import { useAppStore } from "@/core/store/app"
 import { signalTagColor } from "./toolHelpers"
 
 function formatPlmn(row: CellTowerItem): string {
@@ -21,6 +22,8 @@ function formatAutomateLine(row: CellTowerItem): string {
 export function CellScanTab() {
   const { message } = AntdApp.useApp()
   const isMobile = useIsMobile()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [data, setData] = useState<CellScanData | null>(null)
   const reqIdRef = useRef(0)
 
@@ -37,9 +40,10 @@ export function CellScanTab() {
   })
 
   useEffect(() => {
+    if (!token || authRequired) return
     scanMutation.mutate(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [token, authRequired])
 
   const copyText = async (label: string, text: string) => {
     const ok = await copyCodeText(text)

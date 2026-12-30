@@ -1,15 +1,22 @@
 package info.loveyu.mfca.pipeline.core
 
 import info.loveyu.mfca.input.InputMessage
+import info.loveyu.mfca.util.isStrictJson
 import info.loveyu.mfca.util.parseStrictJsonOrNull
 import org.json.JSONObject
 
-internal fun parseJson(data: ByteArray): JSONObject? {
-    return try {
-        JSONObject(String(data))
-    } catch (_: Exception) {
-        null
+private fun firstNonWhitespaceByte(data: ByteArray): Byte? {
+    for (b in data) {
+        if (b != 0x20.toByte() && b != 0x09.toByte() && b != 0x0A.toByte() && b != 0x0D.toByte()) {
+            return b
+        }
     }
+    return null
+}
+
+internal fun parseJson(data: ByteArray): JSONObject? {
+    if (firstNonWhitespaceByte(data) != '{'.code.toByte()) return null
+    return parseStrictJsonOrNull(String(data)) as? JSONObject
 }
 
 internal fun buildRuleContext(ruleName: String, inputMessage: InputMessage): Map<String, String> =
@@ -66,12 +73,9 @@ internal fun isImage(data: ByteArray): Boolean {
 }
 
 internal fun isJson(data: ByteArray): Boolean {
-    try {
-        val str = String(data.take(100).toByteArray()).trim()
-        return str.startsWith("{") || str.startsWith("[")
-    } catch (e: Exception) {
-        return false
-    }
+    val first = firstNonWhitespaceByte(data) ?: return false
+    if (first != '{'.code.toByte() && first != '['.code.toByte()) return false
+    return isStrictJson(String(data))
 }
 
 internal fun isText(data: ByteArray): Boolean {

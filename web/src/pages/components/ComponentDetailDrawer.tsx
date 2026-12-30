@@ -50,7 +50,7 @@ export function ComponentDetailDrawer({
       return { label: "打开程序状态检查管理", to: "/tools?tab=app-check" }
     }
     if (item.id === "syncthing_core") {
-      return { label: "打开 Syncthing 管理", to: "/plugins" }
+      return { label: "打开 Syncthing 管理", to: "/syncthing" }
     }
     if (item.type === "PLUGIN") {
       return { label: "打开原生插件管理", to: "/plugins" }

@@ -4,11 +4,14 @@ import { Alert, App as AntdApp, Button, Card, Input, Segmented, Space, Table, Ta
 import { SearchOutlined } from "@ant-design/icons"
 import { debugApi } from "@/core/api/endpoints"
 import type { M2mDnsAnswer, M2mDnsQueryData } from "@/core/api/m2mRuntimeTypes"
+import { useAppStore } from "@/core/store/app"
 
 /** DNS 主动查询、debug 日志快捷切换与 DNS 日志跳转 Tab。 */
 export function M2mDnsTab() {
   const { message } = AntdApp.useApp()
   const navigate = useNavigate()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [domain, setDomain] = useState("example.com")
   const [recordType, setRecordType] = useState("A")
   const [querying, setQuerying] = useState(false)
@@ -18,13 +21,20 @@ export function M2mDnsTab() {
   const [switchingLog, setSwitchingLog] = useState(false)
 
   useEffect(() => {
+    if (!token || authRequired) return
+    let cancelled = false
     debugApi
       .getM2m()
-      .then((m2m) => setLogLevel(m2m.activeLogLevel ?? null))
+      .then((m2m) => {
+        if (!cancelled) setLogLevel(m2m.activeLogLevel ?? null)
+      })
       .catch(() => {
         // 忽略初始读取失败
       })
-  }, [])
+    return () => {
+      cancelled = true
+    }
+  }, [token, authRequired])
 
   const isDebug = logLevel === "debug"
 

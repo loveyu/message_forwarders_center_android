@@ -72,7 +72,12 @@ export function SyncthingDeviceDrawer({
 
   const handleSave = async () => {
     if (!initial) return
-    const values = await form.validateFields()
+    let values: DeviceFormValues
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     const normalizedId = normalizeDeviceId(values.deviceID)
     if (!isLikelyValidDeviceId(normalizedId)) {
       message.error("Device ID 格式无效，请检查后重试")

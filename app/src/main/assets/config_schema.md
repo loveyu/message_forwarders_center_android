@@ -1278,8 +1278,8 @@ Data transformation to apply
 | `enrich` | string |  |  | Enrichment spec |
 | `filter` | string |  |  | Filter expression |
 | `extract` | string |  |  | GJSON path or '$raw' |
-| `format` | string |  |  | Template string |
-| `formatSteps` | list[string] |  |  | Structured format steps |
+| `format` | any |  |  | Template string (e.g. '{data.title}: {data.message}') or structured format step list |
+| `formatSteps` | list[object] |  |  | Structured format steps (mutually exclusive with format) |
 | `call` | any |  |  | List of call invocations: [{varName: 'callName(arg1, arg2)'}]. |
 | `breakOnReject` | boolean |  | `false` | Abort pipeline when filter rejects |
 

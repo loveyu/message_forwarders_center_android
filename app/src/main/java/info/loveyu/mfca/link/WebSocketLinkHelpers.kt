@@ -25,8 +25,8 @@ internal fun parseWebSocketUrlParams(url: String): Pair<String, Map<String, Stri
     queryString.split('&').forEach { param ->
         val kv = param.split('=', limit = 2)
         if (kv.size == 2) {
-            val key = URLDecoder.decode(kv[0], "UTF-8")
-            val value = URLDecoder.decode(kv[1], "UTF-8")
+            val key = URLDecoder.decode(kv[0].replace("+", "%2B"), "UTF-8")
+            val value = URLDecoder.decode(kv[1].replace("+", "%2B"), "UTF-8")
             params[key] = value
         }
     }

@@ -42,6 +42,7 @@ internal class DebugApiFileHandlers(
             listOf(
                 "plugins/syncthing/home",
                 "plugins/syncthing/home.bak",
+                "certs",
             )
 
         internal fun isRestrictedFile(rootKey: String, relativePath: String): Boolean {

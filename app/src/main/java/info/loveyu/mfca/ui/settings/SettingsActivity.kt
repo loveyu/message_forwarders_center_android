@@ -260,8 +260,10 @@ fun SettingsScreenContent(
                 AboutSection(
                     onOpenLicenses = onOpenLicenses,
                     onOpenGitHub = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/loveyu/message_forwarders_center_android"))
-                        context.startActivity(intent)
+                        info.loveyu.mfca.ui.component.openUrl(
+                            context,
+                            "https://github.com/loveyu/message_forwarders_center_android",
+                        )
                     },
                 )
             }

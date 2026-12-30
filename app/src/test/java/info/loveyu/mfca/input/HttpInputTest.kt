@@ -113,6 +113,33 @@ class HttpInputTest {
         assertFalse(delivered)
     }
 
+    @Test
+    fun `virtual input with invalid DSN fails closed with 503`() {
+        val virtualInput =
+            HttpVirtualInput(
+                HttpInputConfig(
+                    name = "broken_auth",
+                    dsn = "ftp://invalid?bearerToken=secret",
+                    paths = listOf("/hook"),
+                ),
+            )
+        var delivered = false
+        virtualInput.setOnMessageListener { delivered = true }
+
+        assertTrue(virtualInput.hasFatalError())
+        assertFalse(virtualInput.isRunning())
+        val resp =
+            virtualInput.matchAndHandle(
+                fakeSession(
+                    headers = emptyMap(),
+                    stream = java.io.ByteArrayInputStream(ByteArray(0)),
+                ),
+            )
+        assertEquals(fi.iki.elonen.NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE, resp?.status)
+        assertEquals("close", resp?.getHeader("Connection"))
+        assertFalse(delivered)
+    }
+
     private fun fakeSession(
         headers: Map<String, String>,
         stream: java.io.InputStream,

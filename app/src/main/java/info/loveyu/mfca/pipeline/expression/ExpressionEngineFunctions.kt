@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.expression
 
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.parseStrictJsonOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -369,10 +370,12 @@ internal fun ExpressionEngine.registerBuiltinFunctions() {
         try {
             when {
                 trimmed.startsWith("\"") -> {
-                    org.json.JSONTokener(trimmed).nextValue()?.toString() ?: str
+                    val tokener = org.json.JSONTokener(trimmed)
+                    val value = tokener.nextValue()
+                    if (value is String && tokener.nextClean() == '\u0000') value else str
                 }
-                trimmed.startsWith("{") -> jsonToMap(JSONObject(trimmed))
-                trimmed.startsWith("[") -> jsonToList(JSONArray(trimmed))
+                trimmed.startsWith("{") -> (parseStrictJsonOrNull(trimmed) as? JSONObject)?.let(::jsonToMap) ?: str
+                trimmed.startsWith("[") -> (parseStrictJsonOrNull(trimmed) as? JSONArray)?.let(::jsonToList) ?: str
                 trimmed == "true" -> true
                 trimmed == "false" -> false
                 trimmed == "null" -> null

@@ -1,7 +1,10 @@
 package info.loveyu.mfca.m2m.util
 
+import android.app.Service
 import android.os.ParcelFileDescriptor
+import info.loveyu.mfca.m2m.config.M2mConfigCacheManager
 import info.loveyu.mfca.m2m.core.M2mBridgeProcessManager
+import info.loveyu.mfca.m2m.core.M2mCoreManager
 import info.loveyu.mfca.m2m.core.M2mManager
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.PreparedM2mArtifacts
@@ -93,18 +96,17 @@ internal fun MfcaM2mService.dispatchDestroyCleanupAsync(clearState: Boolean) {
             M2mProcessManager.stop(expectedGeneration = coreGen)
         }
         physicalNetworkTracker.unregister()
-        // 仅当本实例仍为最新代次、无活跃核心、无在途启动且全局 protector 仍属本实例时清理全局状态
+        // 只要全局 protector 仍指向本实例，无论是否仍在启动过渡态均立即解绑，防止泄露已销毁 VpnService 引用
         val myProtector = ownedProtector
         ownedProtector = null
+        if (myProtector != null && M2mPluginCore.socketProtector === myProtector) {
+            M2mPluginCore.socketProtector = null
+        }
+        // 仅当本实例仍为最新代次且无活跃核心时清理全局运行态（即使启动被取消也不残留 starting 卡死）
         if (
             isLatestServiceInstance() &&
-            M2mProcessManager.current() == null &&
-            !M2mProcessManager.isStarting() &&
-            (myProtector == null || M2mPluginCore.socketProtector === myProtector)
+            M2mProcessManager.current() == null
         ) {
-            if (myProtector != null && M2mPluginCore.socketProtector === myProtector) {
-                M2mPluginCore.socketProtector = null
-            }
             M2mManager.onTunDestroyed()
             if (clearState) {
                 M2mManager.clearRunningCandidate(M2mRuntimeStatus.idle, "m2m 已停止")
@@ -113,5 +115,88 @@ internal fun MfcaM2mService.dispatchDestroyCleanupAsync(clearState: Boolean) {
     }, "m2m-destroy-cleanup").apply {
         isDaemon = true
         start()
+    }
+}
+
+internal fun MfcaM2mService.stopRuntimeLocked(
+    disableVpn: Boolean,
+    stopService: Boolean,
+    idleMessage: String? = null,
+) {
+    val runningName = M2mManager.state.value.runningCandidateName
+    LogManager.logInfo("VPN", "Stopping runtime: candidate=$runningName, disableVpn=$disableVpn, stopService=$stopService")
+    retryHandler.cancelPendingRetry("runtime stopping")
+    runtimeSessionId = 0L
+    MfcaM2mService.clearPendingLogLevel()
+    M2mConfigCacheManager.cancelDownload()
+    M2mCoreManager.cancelDownload()
+    val stopped = teardownRuntimeResources()
+    if (disableVpn) {
+        retryHandler.retryAttempts = 0
+        M2mManager.setEnabled(false)
+    } else {
+        M2mManager.clearRunningCandidate(
+            status = M2mRuntimeStatus.idle,
+            message = idleMessage ?: if (stopped == null) "m2m 已停止" else "Stopped $stopped",
+        )
+    }
+    if (stopService) {
+        LogManager.logInfo("VPN", "Stopping MfcaM2mService (foreground+self)")
+        stopForeground(Service.STOP_FOREGROUND_DETACH)
+        stopSelf()
+    } else {
+        MfcaM2mNotificationHelper.updateNotification(this)
+    }
+}
+
+/** 仅释放当前启动会话注册的物理网监听与 SocketProtector，并在无活跃核心时解除 starting 卡死态。 */
+internal fun MfcaM2mService.releaseStartupBindingsOnAbort() {
+    physicalNetworkTracker.unregister()
+    val myProtector = ownedProtector
+    ownedProtector = null
+    if (myProtector != null && M2mPluginCore.socketProtector === myProtector) {
+        M2mPluginCore.socketProtector = null
+    }
+    if (
+        isLatestServiceInstance() &&
+        M2mProcessManager.current() == null &&
+        M2mManager.state.value.runtimeStatus == M2mRuntimeStatus.starting
+    ) {
+        M2mManager.clearRunningCandidate(M2mRuntimeStatus.idle, "m2m 已停止")
+    }
+}
+
+/** 严格逆序回收底层运行资源：先 bridge → TUN → core（内部先关连接），最后释放保护钩子与状态。 */
+internal fun MfcaM2mService.teardownRuntimeResources(): String? {
+    val bridgeStopped = M2mBridgeProcessManager.stop()
+    activeBridgeGeneration = null
+    closeTunInterface()
+    val coreStopped = M2mProcessManager.stop()
+    activeCoreGeneration = null
+    physicalNetworkTracker.unregister()
+    ownedProtector = null
+    M2mPluginCore.socketProtector = null
+    M2mManager.onTunDestroyed()
+    return coreStopped ?: bridgeStopped
+}
+
+internal suspend fun MfcaM2mService.handleRuntimeFailureLocked(
+    candidateName: String,
+    sessionId: Long,
+    message: String,
+) {
+    if (sessionId == 0L || sessionId != runtimeSessionId) {
+        LogManager.logDebug("VPN", "Ignoring stale runtime failure for $candidateName (sessionId=$sessionId, active=$runtimeSessionId)")
+        return
+    }
+    val retryReason = retryHandler.nextRetryReason(candidateName, sessionId)
+    LogManager.logError("VPN", "Runtime failure for $candidateName: $message (retryReason=$retryReason)")
+    runtimeSessionId = 0L
+    teardownRuntimeResources()
+    if (retryReason == null) {
+        LogManager.logWarn("VPN", "Scheduling retry #${retryHandler.retryAttempts + 1} for $candidateName")
+        retryHandler.scheduleRetry(candidateName, message)
+    } else {
+        retryHandler.handleExhaustedFailure(candidateName, retryReason, message)
     }
 }

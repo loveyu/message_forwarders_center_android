@@ -20,6 +20,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal object M2mPreparationOps {
     private const val LOCAL_PROXY_PORT = 17890
+    private const val AUTO_REFRESH_FAILURE_BACKOFF_MS = 5 * 60_000L
+    private val autoRefreshRetryAfterMs = ConcurrentHashMap<String, Long>()
 
     fun downloadConfig(
         context: Context,
@@ -35,6 +37,7 @@ internal object M2mPreparationOps {
         val result = M2mConfigCacheManager.downloadConfig(context, config)
         result
             .onSuccess { changed ->
+                autoRefreshRetryAfterMs.remove(candidateName)
                 LogManager.logInfo("VPN", "Config download succeeded for $candidateName (changed=$changed)")
                 if (changed) onChanged()
             }
@@ -97,12 +100,14 @@ internal object M2mPreparationOps {
         var runningConfigChanged = false
         configs.forEach { config ->
             if (config.refreshIntervalMs <= 0) return@forEach
+            if (now < (autoRefreshRetryAfterMs[config.name] ?: 0L)) return@forEach
             val cacheState = M2mConfigCacheManager.inspect(context, config)
             val nextRefreshMs = cacheState.nextRefreshMs ?: return@forEach
             if (now < nextRefreshMs) return@forEach
             LogManager.logInfo("VPN", "Auto-refreshing config for ${config.name}")
             M2mConfigCacheManager.downloadConfig(context, config)
                 .onSuccess { changed ->
+                    autoRefreshRetryAfterMs.remove(config.name)
                     onRebuild()
                     if (changed && runningCandidateName() == config.name) {
                         LogManager.logInfo("VPN", "Config changed for running candidate ${config.name}, signalling restart")
@@ -110,7 +115,11 @@ internal object M2mPreparationOps {
                     }
                 }
                 .onFailure { error ->
-                    LogManager.logWarn("VPN", "Auto-refresh failed for ${config.name}: ${error.message}")
+                    autoRefreshRetryAfterMs[config.name] = System.currentTimeMillis() + AUTO_REFRESH_FAILURE_BACKOFF_MS
+                    LogManager.logWarn(
+                        "VPN",
+                        "Auto-refresh failed for ${config.name} (backoff ${AUTO_REFRESH_FAILURE_BACKOFF_MS / 1000}s): ${error.message}",
+                    )
                 }
         }
         // 高优命中但未缓存的候选在后台单飞通道中自动预下载（失败后按退避窗口冷却）

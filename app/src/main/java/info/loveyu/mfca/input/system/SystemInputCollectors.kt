@@ -448,16 +448,29 @@ internal class SystemNetworkTowerCollector(
             val (_, caps) = cm?.let { info.loveyu.mfca.util.network.NetworkChecker.resolveEffectivePhysicalNetwork(it) } ?: (null to null)
             val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             if (!isWifi) return WifiSnapshot(false, null, null, null, null)
-            val info =
-                (caps.transportInfo as? WifiInfo)
-                    ?: (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
-            val rawSsid = info?.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+            val transportInfo = caps.transportInfo as? WifiInfo
+            val transportSsid = info.loveyu.mfca.util.network.NetworkChecker.normalizeSsid(transportInfo?.ssid)
+            val transportBssid = info.loveyu.mfca.util.network.NetworkChecker.normalizeBssid(transportInfo?.bssid)
+            val fallbackInfo =
+                if (transportSsid == null || transportBssid == null) {
+                    (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
+                } else {
+                    null
+                }
+            val ssid = transportSsid ?: info.loveyu.mfca.util.network.NetworkChecker.normalizeSsid(fallbackInfo?.ssid)
+            val bssid = transportBssid ?: info.loveyu.mfca.util.network.NetworkChecker.normalizeBssid(fallbackInfo?.bssid)
+            val speed =
+                transportInfo?.linkSpeed?.takeIf { it > 0 }
+                    ?: fallbackInfo?.linkSpeed?.takeIf { it > 0 }
+            val freq =
+                transportInfo?.frequency?.takeIf { it > 0 }
+                    ?: fallbackInfo?.frequency?.takeIf { it > 0 }
             WifiSnapshot(
                 connected = true,
-                ssid = rawSsid,
-                bssid = info?.bssid?.takeIf { it != "02:00:00:00:00:00" },
-                speed = info?.linkSpeed?.takeIf { it > 0 }?.times(1_000_000),
-                frequency = info?.frequency?.takeIf { it > 0 }?.times(1_000_000),
+                ssid = ssid,
+                bssid = bssid,
+                speed = speed?.times(1_000_000),
+                frequency = freq?.times(1_000_000),
             )
         } catch (_: Exception) {
             WifiSnapshot(false, null, null, null, null)

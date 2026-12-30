@@ -8,6 +8,7 @@ import info.loveyu.mfca.debug.DebugApiManager
 import info.loveyu.mfca.debug.DebugApiServer
 import info.loveyu.mfca.link.LinkManager
 import info.loveyu.mfca.link.LinkNetworkMonitor
+import info.loveyu.mfca.service.TickWakeupHelper
 import info.loveyu.mfca.ui.main.ConfigPermissionHelper
 import info.loveyu.mfca.util.MonotonicClock
 import java.net.HttpURLConnection
@@ -163,5 +164,28 @@ class NetworkAndSchedulerHardeningTest {
                 sdkInt = Build.VERSION_CODES.TIRAMISU,
             )
         assertEquals(listOf(Manifest.permission.READ_MEDIA_IMAGES), missingOnApi33)
+    }
+
+    @Test
+    fun `resolveAlarmDegradationWarning detects missing battery whitelist even when exact alarm is allowed`() {
+        assertTrue(
+            TickWakeupHelper.resolveAlarmDegradationWarning(
+                canScheduleExactAlarms = false,
+                batteryOptimizationIgnored = false,
+            )!!.contains("非精确闹钟"),
+        )
+        assertTrue(
+            TickWakeupHelper.resolveAlarmDegradationWarning(
+                canScheduleExactAlarms = true,
+                batteryOptimizationIgnored = false,
+            )!!.contains("电池优化白名单"),
+        )
+        assertEquals(
+            null,
+            TickWakeupHelper.resolveAlarmDegradationWarning(
+                canScheduleExactAlarms = true,
+                batteryOptimizationIgnored = true,
+            ),
+        )
     }
 }

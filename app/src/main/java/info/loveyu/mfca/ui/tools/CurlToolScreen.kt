@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,6 +36,8 @@ import info.loveyu.mfca.tools.NetCurlTool
 import info.loveyu.mfca.tools.NetProxyConfig
 import info.loveyu.mfca.tools.ProbeCancelExecutor
 import info.loveyu.mfca.ui.component.SyntaxLanguage
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -57,22 +60,24 @@ internal fun CurlToolScreen(onBack: () -> Unit) {
     var response by remember { mutableStateOf<CurlResponse?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var reqJob by remember { mutableStateOf<Job?>(null) }
-    var activeCall by remember { mutableStateOf<Call?>(null) }
+    var activeCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var reqSeq by remember { mutableLongStateOf(0L) }
 
     fun cancelRequest() {
-        val call = activeCall
-        activeCall = null
+        reqSeq++
+        val cancelFn = activeCancel
+        activeCancel = null
         val j = reqJob
         reqJob = null
         loading = false
-        if (call != null) ProbeCancelExecutor.submit { call.cancel() }
+        cancelFn?.invoke()
         j?.cancel()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            activeCall?.let { call -> ProbeCancelExecutor.submit { call.cancel() } }
-            activeCall = null
+            activeCancel?.invoke()
+            activeCancel = null
             reqJob?.cancel()
         }
     }
@@ -95,6 +100,15 @@ internal fun CurlToolScreen(onBack: () -> Unit) {
     fun sendRequest() {
         if (loading || url.isBlank()) return
         cancelRequest()
+        val mySeq = ++reqSeq
+        val cancelled = AtomicBoolean(false)
+        val callRef = AtomicReference<Call?>(null)
+        val cancelThis: () -> Unit = {
+            if (cancelled.compareAndSet(false, true)) {
+                callRef.getAndSet(null)?.let { c -> ProbeCancelExecutor.submit { c.cancel() } }
+            }
+        }
+        activeCancel = cancelThis
         loading = true
         errorText = null
         val timeoutMs = ((timeoutText.toLongOrNull() ?: 15L).coerceIn(1L, 120L)) * 1000L
@@ -114,19 +128,20 @@ internal fun CurlToolScreen(onBack: () -> Unit) {
                                 proxyConfig = proxyConfig,
                             ),
                             onCallCreated = { call ->
-                                scope.launch(Dispatchers.Main) {
-                                    if (loading) activeCall = call
+                                callRef.set(call)
+                                if (cancelled.get()) {
+                                    callRef.getAndSet(null)?.let { c -> ProbeCancelExecutor.submit { c.cancel() } }
                                 }
                             },
                         )
                     }
-                if (loading) {
+                if (reqSeq == mySeq) {
                     res.onSuccess { response = it }
                         .onFailure {
                             response = null
                             errorText = it.message ?: "请求失败"
                         }
-                    activeCall = null
+                    activeCancel = null
                     reqJob = null
                     loading = false
                 }

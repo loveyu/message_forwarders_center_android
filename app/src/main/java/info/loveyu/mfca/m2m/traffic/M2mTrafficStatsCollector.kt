@@ -36,6 +36,7 @@ internal class M2mTrafficStatsCollector {
     private var prevRxBytes: Long = 0L
     private var prevTxBytes: Long = 0L
     private var prevTimestampMs: Long = 0L
+    private var nativeBaselineInitialized: Boolean = false
     private var rateBaselineStale: Boolean = false
     @Volatile private var trafficPollJob: Job? = null
     private val trafficStatsFlow = MutableStateFlow<M2mTrafficStats?>(null)
@@ -48,15 +49,17 @@ internal class M2mTrafficStatsCollector {
             if (pair != null) {
                 baselineRxBytes = pair.first
                 baselineTxBytes = pair.second
+                prevTimestampMs = MonotonicClock.elapsedRealtimeMs()
                 LogManager.logInfo("VPN", "TUN established: $ifaceName, baseline rx=${formatBytes(baselineRxBytes)} tx=${formatBytes(baselineTxBytes)}")
             } else {
                 baselineRxBytes = 0L
                 baselineTxBytes = 0L
+                prevTimestampMs = 0L
                 LogManager.logDebug("VPN", "TUN established: $ifaceName, /proc/net/dev not readable (expected on API 34+), bridge stats will be used")
             }
             prevRxBytes = baselineRxBytes
             prevTxBytes = baselineTxBytes
-            prevTimestampMs = MonotonicClock.elapsedRealtimeMs()
+            nativeBaselineInitialized = false
             rateBaselineStale = false
             trafficStatsFlow.value = null
         }
@@ -129,6 +132,7 @@ internal class M2mTrafficStatsCollector {
             prevRxBytes = 0L
             prevTxBytes = 0L
             prevTimestampMs = 0L
+            nativeBaselineInitialized = false
             rateBaselineStale = false
             trafficStatsFlow.value = null
         }
@@ -175,7 +179,8 @@ internal class M2mTrafficStatsCollector {
         downTotal: Long,
         now: Long = MonotonicClock.elapsedRealtimeMs(),
     ): Unit = synchronized(stateLock) {
-        if (prevTimestampMs == 0L) {
+        if (!nativeBaselineInitialized) {
+            nativeBaselineInitialized = true
             baselineRxBytes = downTotal.coerceAtLeast(0L)
             baselineTxBytes = upTotal.coerceAtLeast(0L)
             prevRxBytes = baselineRxBytes

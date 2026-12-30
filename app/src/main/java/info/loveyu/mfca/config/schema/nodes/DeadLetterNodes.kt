@@ -25,8 +25,15 @@ object DeadLetterNodes {
                     string("enrich") { description = "Enrichment spec" }
                     string("filter") { description = "Filter expression" }
                     string("extract") { description = "GJSON path or '\$raw'" }
-                    string("format") { description = "Template string" }
-                    stringList("formatSteps") { description = "Structured format steps" }
+                    any("format") {
+                        description = "Template string (e.g. '{data.title}: {data.message}') or structured format step list"
+                    }
+                    objectList(
+                        "formatSteps",
+                        block = {
+                            description = "Structured format steps (mutually exclusive with format)"
+                        },
+                    ) {}
                     any("call") {
                         description =
                             "List of call invocations: [{varName: 'callName(arg1, arg2)'}]."

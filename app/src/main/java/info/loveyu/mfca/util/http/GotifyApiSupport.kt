@@ -47,7 +47,7 @@ object GotifyApiSupport {
             queryString.split('&').forEach { param ->
                 val kv = param.split('=', limit = 2)
                 if (kv.size == 2 && kv[0] == "token") {
-                    token = URLDecoder.decode(kv[1], "UTF-8")
+                    token = runCatching { URLDecoder.decode(kv[1].replace("+", "%2B"), "UTF-8") }.getOrDefault(kv[1])
                 }
             }
             url.substring(0, queryStart)

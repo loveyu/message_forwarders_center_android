@@ -204,13 +204,15 @@ internal class ScriptRuntime private constructor(
                     if (result.ok) {
                         val safeOutput =
                             result.output?.let { raw ->
-                                val clipped =
-                                    if (raw.length > MAX_LOG_OUTPUT_CHARS) {
-                                        raw.take(MAX_LOG_OUTPUT_CHARS) + "…"
-                                    } else {
-                                        raw
-                                    }
-                                SensitiveRedactor.redactText(clipped)
+                                // 先脱敏再截断，避免长前缀后的敏感查询参数/密钥被截断破坏正则边界而明文泄露
+                                val bounded =
+                                    if (raw.length > MAX_REDACT_INPUT_CHARS) raw.take(MAX_REDACT_INPUT_CHARS) else raw
+                                val redacted = SensitiveRedactor.redactText(bounded)
+                                if (redacted.length > MAX_LOG_OUTPUT_CHARS) {
+                                    redacted.take(MAX_LOG_OUTPUT_CHARS) + "…"
+                                } else {
+                                    redacted
+                                }
                             }
                         LogManager.logInfo(
                             "SCRIPT",
@@ -375,6 +377,7 @@ internal class ScriptRuntime private constructor(
         private const val STALE_EVENT_MAX_AGE_MS = 30_000L
         private const val MAX_REMOTE_SCRIPT_BYTES = 2L * 1024L * 1024L
         private const val MAX_LOG_OUTPUT_CHARS = 256
+        private const val MAX_REDACT_INPUT_CHARS = 16 * 1024
 
         @Volatile
         private var instance: ScriptRuntime? = null

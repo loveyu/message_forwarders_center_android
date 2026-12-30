@@ -10,11 +10,14 @@ internal fun parseStringOrList(value: Any?): List<String> {
     }
 }
 
-internal fun parseLinkRole(role: String?): LinkRole {
+internal fun parseLinkRole(
+    role: String?,
+    default: LinkRole = LinkRole.consumer,
+): LinkRole {
     return when (role?.lowercase()) {
         "consumer" -> LinkRole.consumer
         "producer" -> LinkRole.producer
-        else -> LinkRole.consumer
+        else -> default
     }
 }
 

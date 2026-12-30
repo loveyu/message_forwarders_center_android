@@ -50,6 +50,7 @@ internal class GotifyReplaySupport(
     @Volatile private var running = false
     private var stateLoaded = false
     private var syncInProgress = false
+    private var catchUpPending = false
     private var resyncNeeded = false
     private var pendingReconnectSync = false
     private var lifecycleEpoch = 0L
@@ -71,6 +72,7 @@ internal class GotifyReplaySupport(
             running = true
             lifecycleEpoch++
             syncInProgress = false
+            catchUpPending = false
             resyncNeeded = false
             pendingReconnectSync = false
             // 启动前同步加载本地持久化水位，防止实时消息在 scheduleSync 前抢跑覆盖旧水位
@@ -96,6 +98,7 @@ internal class GotifyReplaySupport(
                 running = false
                 lifecycleEpoch++
                 syncInProgress = false
+                catchUpPending = false
                 resyncNeeded = false
                 pendingReconnectSync = false
                 pendingInputs.clear()
@@ -113,19 +116,30 @@ internal class GotifyReplaySupport(
             return
         }
 
-        synchronized(lock) {
-            if (!running) return
-            if (syncInProgress) {
-                if (pendingInputs.size < MAX_PENDING_INPUTS) {
-                    pendingInputs.addLast(PendingInput(data.copyOf(), headers))
-                } else {
-                    resyncNeeded = true
+        val shouldDispatch =
+            synchronized(lock) {
+                if (!running) return
+                if (syncInProgress) {
+                    if (pendingInputs.size < MAX_PENDING_INPUTS) {
+                        pendingInputs.addLast(PendingInput(data.copyOf(), headers))
+                    } else {
+                        resyncNeeded = true
+                    }
+                    return
                 }
-                return
+                if (catchUpPending) {
+                    // REST 回放尚未追赶成功时绝不推进水位，避免实时消息跳过未补拉的历史消息
+                    !(stateLoaded && messageId <= lastSeenId)
+                } else {
+                    markSeenIfNewLocked(messageId, persistImmediately = true)
+                }
             }
-        }
 
-        deliverRealtimeMessage(data.copyOf(), headers, messageId, advanceWatermark = true)
+        if (!shouldDispatch) {
+            LogManager.logDebug("REPLAY", "Skipped duplicate Gotify message for ${config.name}: id=$messageId")
+            return
+        }
+        dispatchRealtimePayload(data.copyOf(), headers, messageId)
     }
 
     private fun scheduleSync(reason: String) {
@@ -133,6 +147,7 @@ internal class GotifyReplaySupport(
             synchronized(lock) {
                 val activeScope = scope
                 if (!running || activeScope == null) return
+                catchUpPending = true
                 if (syncInProgress) {
                     resyncNeeded = true
                     if (reason == "connected") {
@@ -227,6 +242,9 @@ internal class GotifyReplaySupport(
                                         null
                                     } else {
                                         syncInProgress = false
+                                        if (syncSucceeded) {
+                                            catchUpPending = false
+                                        }
                                         return@launch
                                     }
                                 } else {
@@ -266,6 +284,9 @@ internal class GotifyReplaySupport(
                                     triggerFollowUpReconnect = true
                                 }
                                 syncInProgress = false
+                                if (syncSucceeded) {
+                                    catchUpPending = false
+                                }
                                 resyncNeeded = false
                                 pendingReconnectSync = false
                                 emptyList()
@@ -355,6 +376,14 @@ internal class GotifyReplaySupport(
             }
         }
 
+        dispatchRealtimePayload(data, headers, messageId)
+    }
+
+    private fun dispatchRealtimePayload(
+        data: ByteArray,
+        headers: Map<String, String>,
+        messageId: Long?,
+    ) {
         val mergedHeaders = headers.toMutableMap()
         if (messageId != null && !mergedHeaders.containsKey("gotify_message_id")) {
             mergedHeaders["gotify_message_id"] = messageId.toString()
@@ -362,20 +391,21 @@ internal class GotifyReplaySupport(
         dispatchMessage(InputMessage(source = config.name, data = data, headers = mergedHeaders))
     }
 
-    private fun markSeenIfNew(messageId: Long, persistImmediately: Boolean): Boolean {
-        synchronized(lock) {
-            if (stateLoaded && messageId <= lastSeenId) {
-                return false
-            }
-            if (messageId > lastSeenId) {
-                lastSeenId = messageId
-                stateLoaded = true
-                if (persistImmediately) {
-                    persistLastSeenId(messageId)
-                }
-            }
-            return true
+    private fun markSeenIfNew(messageId: Long, persistImmediately: Boolean): Boolean =
+        synchronized(lock) { markSeenIfNewLocked(messageId, persistImmediately) }
+
+    private fun markSeenIfNewLocked(messageId: Long, persistImmediately: Boolean): Boolean {
+        if (stateLoaded && messageId <= lastSeenId) {
+            return false
         }
+        if (messageId > lastSeenId) {
+            lastSeenId = messageId
+            stateLoaded = true
+            if (persistImmediately) {
+                persistLastSeenId(messageId)
+            }
+        }
+        return true
     }
 
     private fun persistLastSeenId(messageId: Long) {

@@ -134,8 +134,13 @@ internal object DebugApiHttpUtils {
         queryString.split("&").forEach { pair ->
             if (pair.isBlank()) return@forEach
             val parts = pair.split("=", limit = 2)
-            val key = URLDecoder.decode(parts[0], "UTF-8")
-            val value = if (parts.size == 2) URLDecoder.decode(parts[1], "UTF-8") else ""
+            val key = runCatching { URLDecoder.decode(parts[0], "UTF-8") }.getOrDefault(parts[0])
+            val value =
+                if (parts.size == 2) {
+                    runCatching { URLDecoder.decode(parts[1], "UTF-8") }.getOrDefault(parts[1])
+                } else {
+                    ""
+                }
             result[key] = value
         }
         return result

@@ -10,6 +10,7 @@ import info.loveyu.mfca.output.OutputType
 import info.loveyu.mfca.output.InternalOutput
 import info.loveyu.mfca.queue.QueueItem
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.MonotonicClock
 
 /**
  * 剪贴板输出
@@ -38,8 +39,13 @@ class ClipboardOutput(
     private val maxDeferredItems: Int
     private val deferTtlMs: Long
 
+    private data class DeferredClip(
+        val item: QueueItem,
+        val bufferedAtMs: Long,
+    )
+
     // 熄屏缓冲区
-    private val deferredItems = mutableListOf<QueueItem>()
+    private val deferredItems = mutableListOf<DeferredClip>()
     private val bufferLock = Any()
 
     init {
@@ -108,7 +114,7 @@ class ClipboardOutput(
         var reservedEntry: Pair<String, Long>? = null
         try {
             val text = item.text
-            val now = System.currentTimeMillis()
+            val now = MonotonicClock.elapsedRealtimeMs()
 
             if (LogManager.isDebugEnabled()) {
                 LogManager.logDebug("CLIPBOARD", "send() - name=$name, itemId=${item.id}, dataLen=${item.data.size}")
@@ -118,7 +124,7 @@ class ClipboardOutput(
             var duplicated = false
             val entry = text to now
             lastWrite.compute(name) { _, prev ->
-                if (prev != null && prev.first == text && now - prev.second < DEDUP_INTERVAL_MS) {
+                if (prev != null && prev.first == text && now - prev.second in 0 until DEDUP_INTERVAL_MS) {
                     duplicated = true
                     prev
                 } else {
@@ -164,18 +170,18 @@ class ClipboardOutput(
     private fun bufferItemIfScreenOff(item: QueueItem): Boolean {
         val currentSize: Int
         val limit = maxDeferredItems.coerceAtLeast(1)
+        val nowMono = MonotonicClock.elapsedRealtimeMs()
         synchronized(bufferLock) {
             if (isScreenOn) return false
-            // 淘汰过期项
-            val cutoff = System.currentTimeMillis() - deferTtlMs
-            deferredItems.removeAll { it.enqueuedAt < cutoff }
+            // 按实际入缓冲的单调时间淘汰过期项，避免队列重试消息因旧 enqueuedAt 或时钟跳变被误丢
+            deferredItems.removeAll { nowMono - it.bufferedAtMs > deferTtlMs }
 
             // 容量控制：保留最新 N 条
             while (deferredItems.size >= limit) {
                 deferredItems.removeAt(0)
             }
 
-            deferredItems.add(item)
+            deferredItems.add(DeferredClip(item, nowMono))
             currentSize = deferredItems.size
         }
         LogManager.logDebug("INTERNAL", "Clipboard deferred: $name (buffered=$currentSize, max=$limit)")
@@ -187,13 +193,13 @@ class ClipboardOutput(
      */
     fun flushDeferred() {
         try {
-            val itemsToFlush: List<QueueItem>
+            val itemsToFlush: List<DeferredClip>
+            val nowMono = MonotonicClock.elapsedRealtimeMs()
             synchronized(bufferLock) {
                 if (deferredItems.isEmpty()) return
 
                 // 再次淘汰过期项
-                val cutoff = System.currentTimeMillis() - deferTtlMs
-                deferredItems.removeAll { it.enqueuedAt < cutoff }
+                deferredItems.removeAll { nowMono - it.bufferedAtMs > deferTtlMs }
 
                 if (deferredItems.isEmpty()) return
 
@@ -202,7 +208,7 @@ class ClipboardOutput(
             }
 
             // 只写入最新一条（剪贴板是单槽目标）
-            val latestItem = itemsToFlush.last()
+            val latestItem = itemsToFlush.last().item
             val text = latestItem.text
             val contentHash = sha1(text)
             writeToClipboard(text, contentHash)
@@ -218,7 +224,7 @@ class ClipboardOutput(
     private fun writeToClipboard(text: String, contentHash: String) {
         val clip = ClipData.newPlainText("FlowGate", text)
         clipboardManager?.setPrimaryClip(clip)
-        lastWrite[name] = text to System.currentTimeMillis()
+        lastWrite[name] = text to MonotonicClock.elapsedRealtimeMs()
         LogManager.logDebug("INTERNAL", "Written to clipboard: $name (hash=$contentHash, len=${text.length})")
 
         // Sync to clipboard history

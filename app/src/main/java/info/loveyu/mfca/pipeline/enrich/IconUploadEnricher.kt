@@ -157,14 +157,11 @@ class IconUploadEnricher(private val context: Context?) : Enricher {
         dbHelper?.clear()
     }
 
-    /** 释放 OkHttpClient 与 SQLite 连接（供 RuleEngine.shutdown 调用）。 */
+    /** 释放 OkHttpClient 资源（共享缓存 DB 生命周期由 closeCacheDb() 统一管理，避免热重载误关新实例在用的单例连接）。 */
     fun shutdown() {
         runCatching {
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
-        }
-        if (dbHelperLazy.isInitialized()) {
-            runCatching { dbHelper?.close() }
         }
     }
 

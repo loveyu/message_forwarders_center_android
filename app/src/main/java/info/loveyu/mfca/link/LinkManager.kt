@@ -169,6 +169,12 @@ object LinkManager {
                         return@execute
                     }
                     if (link.isConnected() || link.isConnecting()) return@execute
+                    val ctx = applicationContext
+                    val cfg = configs[link.id]
+                    if (ctx != null && cfg != null && !NetworkChecker.shouldEnable(ctx, cfg.whenCondition, cfg.deny)) {
+                        LogManager.logDebug("LINK", "Skipping queued connect for ${link.id}: network conditions no longer met")
+                        return@execute
+                    }
                     val attempted = link.connect()
                     if (attempted) {
                         LogManager.logDebug("LINK", "Reconnecting ${link.id}...")
@@ -201,7 +207,7 @@ object LinkManager {
 
             // Check network conditions (when/deny)
             if (!NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)) {
-                if (link.isConnected()) {
+                if (link.isConnected() || link.isConnecting()) {
                     LogManager.logDebug("LINK", "Disconnecting ${link.id}: network conditions not met")
                     link.disconnect()
                 }

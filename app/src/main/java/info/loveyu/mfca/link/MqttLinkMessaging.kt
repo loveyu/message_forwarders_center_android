@@ -1,8 +1,10 @@
 package info.loveyu.mfca.link
 
+import android.content.Context
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.MonotonicClock
+import info.loveyu.mfca.util.network.NetworkChecker
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.withTimeoutOrNull
@@ -155,6 +157,148 @@ internal fun MqttLink.subscribeInternal(topic: String, qos: Int): Boolean {
     } catch (e: Exception) {
         LogManager.logError("MQTT", "Subscribe error for $id: ${e.message}")
         errorListener?.invoke(e)
+        false
+    }
+}
+
+internal fun MqttLink.handleConnectionLostInternal(lostEpoch: Long, cause: Throwable?) {
+    val uptime = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else -1
+    connected = false
+    LinkManager.notifyLinkStateChanged(id, connected = false)
+    LogManager.logWarn(
+        "MQTT",
+        "Connection lost for $id after ${uptime}s (keepAlive=${effectiveKeepAliveSeconds}s): " +
+            formatMqttExceptionDetail(cause),
+    )
+    if (cause != null) {
+        val trace = cause.stackTraceToString().lines().take(5).joinToString(" | ")
+        LogManager.logDebug("MQTT", "Connection lost trace for $id: $trace")
+    }
+    cause?.let { errorListener?.invoke(it as? Exception ?: Exception(it.message)) }
+    // 异步释放已失联的 Paho 客户端线程，避免离开 when 网络后滞留空转线程且不阻塞 Paho 回调线程
+    runMqttAsync { cleanupClient(expectedEpoch = lostEpoch) }
+    // 失效网络快照缓存再触发重连 tick，避免切网瞬间抢跑使用过期 WiFi 缓存重连内网 Broker
+    NetworkChecker.invalidateCache()
+    ForwardService.triggerTick()
+}
+
+internal fun MqttLink.isConditionMismatchAfterFailureInternal(context: Context): Boolean {
+    if (config.whenCondition == null && config.deny == null) return false
+    return runCatching {
+        NetworkChecker.invalidateCache()
+        !NetworkChecker.shouldEnable(context, config.whenCondition, config.deny)
+    }.getOrDefault(false)
+}
+
+internal fun MqttLink.recordConnectFailureInternal(
+    myEpoch: Long,
+    prefix: String,
+    detail: String?,
+    isError: Boolean = false,
+) {
+    consecutiveFailures++
+    if (consecutiveFailures == MqttLink.MAX_CONSECUTIVE_FAILURES) hadMaxFailure = true
+    val msg = "$prefix ($consecutiveFailures/${MqttLink.MAX_CONSECUTIVE_FAILURES}): $detail"
+    if (isError) LogManager.logError("MQTT", msg) else LogManager.logWarn("MQTT", msg)
+    if (consecutiveFailures == MqttLink.MAX_CONSECUTIVE_FAILURES) {
+        maxFailureCallback?.invoke()
+    }
+    cleanupClient(expectedEpoch = myEpoch)
+}
+
+internal fun MqttLink.disconnectInternal() {
+    val toClose =
+        synchronized(clientLock) {
+            connectEpoch.incrementAndGet()
+            consecutiveFailures = 0
+            consecutiveAckTimeouts.set(0)
+            lastAckTimeoutAtMs.set(0L)
+            activeConnection = null
+            val current = client
+            client = null
+            connected = false
+            current
+        }
+    if (toClose != null) {
+        closeMqttClientQuietly(id, toClose)
+    }
+    LinkManager.notifyLinkStateChanged(id, connected = false)
+    LogManager.logDebug("MQTT", "Disconnected: $id")
+}
+
+internal fun MqttLink.cleanupClientInternal(expectedEpoch: Long?) {
+    var wasConnected = false
+    val toClose =
+        synchronized(clientLock) {
+            if (expectedEpoch != null && connectEpoch.get() != expectedEpoch) {
+                return
+            }
+            val current = client
+            wasConnected = connected
+            client = null
+            activeConnection = null
+            connected = false
+            current
+        }
+    if (wasConnected) {
+        LinkManager.notifyLinkStateChanged(id, connected = false)
+    }
+    if (toClose != null) {
+        closeMqttClientQuietly(id, toClose)
+    }
+}
+
+internal fun MqttLink.collectHeartbeatStatusInternal(): String? {
+    if (!connected) return null
+    val now = System.currentTimeMillis()
+    val uptimeSec = (now - connectedAt) / 1000
+    val idleSec = (now - lastOutboundActivity) / 1000
+    return "Heartbeat[$id]: uptime=${uptimeSec}s, idle=${idleSec}s, keepAlive=${effectiveKeepAliveSeconds}s, pingExpected=${idleSec >= effectiveKeepAliveSeconds}"
+}
+
+internal fun MqttLink.onTickInternal(): Boolean {
+    if (!connected) return false
+    val mqttClient = client as? TickDrivenMqttAsyncClient ?: return false
+    return try {
+        mqttClient.onTick()
+    } catch (e: Exception) {
+        LogManager.logWarn("MQTT", "KeepAlive tick failed for $id: ${e.message}")
+        false
+    }
+}
+
+internal fun MqttLink.coalesceKeepAliveIfWithinWindowInternal(): Boolean {
+    if (!connected) return false
+    val mqttClient = client as? TickDrivenMqttAsyncClient ?: return false
+    return try {
+        mqttClient.sendCoalescedPingIfWithinWindow().also { sent ->
+            if (sent) {
+                LogManager.logDebug("MQTT", "Coalesced keepAlive ping for $id (keepAlive=${effectiveKeepAliveSeconds}s)")
+            }
+        }
+    } catch (e: Exception) {
+        LogManager.logWarn("MQTT", "Coalesced keepAlive ping failed for $id: ${e.message}")
+        false
+    }
+}
+
+internal fun MqttLink.triggerImmediateKeepAliveProbeInternal(reason: String): Boolean {
+    if (!connected) return false
+    val mqttClient = client as? TickDrivenMqttAsyncClient ?: return false
+    return try {
+        val sent = mqttClient.triggerImmediateProbe()
+        if (sent) {
+            LogManager.logInfo("MQTT", "Triggered immediate keepAlive probe for $id: $reason")
+            ForwardService.refreshLinkWakeup()
+        } else {
+            LogManager.logDebug(
+                "MQTT",
+                "Skipped immediate keepAlive probe for $id ($reason): ping already in flight or client not ready",
+            )
+        }
+        sent
+    } catch (e: Exception) {
+        LogManager.logWarn("MQTT", "Immediate keepAlive probe failed for $id: ${e.message}")
         false
     }
 }

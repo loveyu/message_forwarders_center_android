@@ -23,10 +23,11 @@ object SensitiveRedactor {
         Regex("""(^|\s)(?:(-k|--key|-p|--password)(\s+|=)(\S+)|(-k)(\S+))""")
 
     private const val YAML_SECRET_KEY_PATTERN =
-        "secret|password|token|uuid|psk|auth|private-key|private_key|api-key|api_key|access-key|access_key|" +
-            "pre-shared-key|pre_shared_key|obfs-password|obfs_password|auth-str|auth_str|" +
-            "client-secret|client_secret|access-token|access_token|bearer-token|bearer_token|" +
-            "passphrase|authorization|cookie"
+        "secret|password|token|uuid|psk|auth|private[_-]?key|api[_-]?key|access[_-]?key|" +
+            "pre[_-]?shared[_-]?key|obfs[_-]?password|auth[_-]?str|" +
+            "client[_-]?secret|access[_-]?token|bearer[_-]?token|" +
+            "passphrase|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|" +
+            "x[_-]?api[_-]?key|x[_-]?gotify[_-]?key|x[_-]?auth[_-]?token|x[_-]?debug[_-]?token|x[_-]?access[_-]?token"
 
     private val PEM_PRIVATE_KEY_REGEX =
         Regex("""-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----""")

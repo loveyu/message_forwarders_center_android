@@ -332,24 +332,34 @@ class SqliteQueue(
     private suspend fun processBatch() {
         val activeConsumer = consumer ?: return
         val batchLimit = config.batchSize.coerceAtLeast(1)
+        val maxSkipped = (batchLimit * 4).coerceAtLeast(20)
         val outputFailures = mutableMapOf<String, Int>()
         val skippedDeferred = mutableListOf<QueueItem>()
+        var processed = 0
+        var skipped = 0
         try {
-            repeat(batchLimit) {
+            while (processed < batchLimit && skipped < maxSkipped) {
                 if (stopped.get()) return
                 val item = claimReady() ?: return
                 val outName = item.metadata["outputName"]
                 if (outName != null && (outputFailures[outName] ?: 0) >= MAX_CONSECUTIVE_OUTPUT_FAILURES_PER_BATCH) {
-                    // 同目标在本批内连续失败，避免继续对同一故障目标串行空转 20 次超时锁死整条队列
+                    // 同目标在本批内连续失败，避免继续对同一故障目标串行空转超时锁死整条队列，
+                    // 同时不消耗本批 processed 配额，使同队列健康目标仍能被消费
                     skippedDeferred.add(item)
-                    return@repeat
+                    skipped++
+                    continue
                 }
 
+                processed++
                 try {
                     val success = activeConsumer.invoke(item)
                     if (success) {
                         if (outName != null) outputFailures.remove(outName)
                         ackItem(item.id)
+                    } else if (stopped.get()) {
+                        // 停机取消消费者时不误消耗重试次数或删除末次尝试消息，立即归还租约
+                        releaseLease(item.id)
+                        return
                     } else {
                         if (outName != null) outputFailures[outName] = (outputFailures[outName] ?: 0) + 1
                         handleRetry(item, "Consumer returned false")
@@ -362,6 +372,10 @@ class SqliteQueue(
                     ackItem(item.id)
                     finalizeFailedItem(item, item.retryCount + 1, e.message ?: "Non-retryable error", nonRetryable = true)
                 } catch (e: Exception) {
+                    if (stopped.get()) {
+                        releaseLease(item.id)
+                        return
+                    }
                     if (outName != null) outputFailures[outName] = (outputFailures[outName] ?: 0) + 1
                     LogManager.logWarn("QUEUE", "Error processing item in queue $name: ${e.message}")
                     handleRetry(item, e.message ?: "Unknown error")

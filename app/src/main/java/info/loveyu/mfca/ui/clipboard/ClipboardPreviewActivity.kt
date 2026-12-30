@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -117,10 +118,22 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
 
     val isNativeCode = r.contentType == "json" || r.contentType == "yaml"
     val isHtml = r.contentType == "html"
-    val displayCode =
-        remember(r.content, r.contentType) {
-            if (r.contentType == "json") prettifyJson(r.content) else r.content
+    val prettyJsonOrNull by
+        produceState<String?>(
+            initialValue =
+                if (r.contentType == "json" && r.content.length <= 16_384) {
+                    info.loveyu.mfca.util.formatStrictJsonOrNull(r.content)
+                } else {
+                    null
+                },
+            r.content,
+            r.contentType,
+        ) {
+            if (r.contentType == "json" && r.content.length > 16_384) {
+                value = withContext(Dispatchers.Default) { info.loveyu.mfca.util.formatStrictJsonOrNull(r.content) }
+            }
         }
+    val displayCode = if (r.contentType == "json") prettyJsonOrNull ?: r.content else r.content
 
     Scaffold(
         topBar = {
@@ -157,7 +170,7 @@ private fun ClipboardPreviewScreen(recordId: Long, onBack: () -> Unit) {
             val lang =
                 when {
                     r.contentType == "yaml" -> SyntaxLanguage.YAML
-                    info.loveyu.mfca.util.isStrictJson(r.content) -> SyntaxLanguage.JSON
+                    prettyJsonOrNull != null -> SyntaxLanguage.JSON
                     else -> SyntaxLanguage.PLAIN
                 }
             val highlighted = rememberAsyncHighlightedCode(displayCode, lang)

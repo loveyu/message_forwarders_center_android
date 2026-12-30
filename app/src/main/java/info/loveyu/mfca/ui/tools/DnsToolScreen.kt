@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,6 +38,8 @@ import info.loveyu.mfca.tools.DnsQueryMode
 import info.loveyu.mfca.tools.NetDnsTool
 import info.loveyu.mfca.tools.NetProxyConfig
 import info.loveyu.mfca.tools.ProbeCancelExecutor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -56,22 +59,24 @@ internal fun DnsToolScreen(onBack: () -> Unit) {
     var result by remember { mutableStateOf<DnsLookupResult?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var queryJob by remember { mutableStateOf<Job?>(null) }
-    var cancelAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var activeCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var querySeq by remember { mutableLongStateOf(0L) }
 
     fun cancelQuery() {
-        val action = cancelAction
-        cancelAction = null
+        querySeq++
+        val cancelFn = activeCancel
+        activeCancel = null
         val j = queryJob
         queryJob = null
         loading = false
-        if (action != null) ProbeCancelExecutor.submit(action)
+        cancelFn?.invoke()
         j?.cancel()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            cancelAction?.let { ProbeCancelExecutor.submit(it) }
-            cancelAction = null
+            activeCancel?.invoke()
+            activeCancel = null
             queryJob?.cancel()
         }
     }
@@ -92,7 +97,15 @@ internal fun DnsToolScreen(onBack: () -> Unit) {
         val target = domain.trim()
         if (target.isEmpty() || loading) return
         cancelQuery()
-        var active = true
+        val mySeq = ++querySeq
+        val cancelled = AtomicBoolean(false)
+        val actionRef = AtomicReference<(() -> Unit)?>(null)
+        val cancelThis: () -> Unit = {
+            if (cancelled.compareAndSet(false, true)) {
+                actionRef.getAndSet(null)?.let { ProbeCancelExecutor.submit(it) }
+            }
+        }
+        activeCancel = cancelThis
         loading = true
         errorText = null
         val server =
@@ -112,20 +125,20 @@ internal fun DnsToolScreen(onBack: () -> Unit) {
                             server = server,
                             proxyConfig = proxyConfig,
                             onCancelAttach = { action ->
-                                scope.launch(Dispatchers.Main) {
-                                    if (active && loading) cancelAction = action
+                                actionRef.set(action)
+                                if (cancelled.get()) {
+                                    actionRef.getAndSet(null)?.let { ProbeCancelExecutor.submit(it) }
                                 }
                             },
                         )
                     }
-                active = false
-                if (loading) {
+                if (querySeq == mySeq) {
                     res.onSuccess { result = it }
                         .onFailure {
                             result = null
                             errorText = it.message ?: "DNS 查询失败"
                         }
-                    cancelAction = null
+                    activeCancel = null
                     queryJob = null
                     loading = false
                 }

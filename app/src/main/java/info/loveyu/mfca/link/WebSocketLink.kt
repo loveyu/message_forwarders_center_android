@@ -7,6 +7,7 @@ import info.loveyu.mfca.config.models.LinkType
 import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.MonotonicClock
+import info.loveyu.mfca.util.network.NetworkChecker
 import java.net.URLEncoder
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
@@ -41,7 +42,7 @@ class WebSocketLink(override val config: LinkConfig) : Link {
     @Volatile private var errorListener: ((Exception) -> Unit)? = null
     override var maxFailureCallback: (() -> Unit)? = null
     override var recoveredCallback: (() -> Unit)? = null
-    private var lastHandshake: Handshake? = null
+    @Volatile private var lastHandshake: Handshake? = null
     @Volatile private var resolvedIp: String? = null
     private val connectionLock = Any()
     private val connectEpoch = AtomicLong(0L)
@@ -220,30 +221,49 @@ class WebSocketLink(override val config: LinkConfig) : Link {
                         if (this@WebSocketLink.webSocket === webSocket) this@WebSocketLink.webSocket = null
                     }
                     LinkManager.notifyLinkStateChanged(id, connected = false)
+                    NetworkChecker.invalidateCache()
                     ForwardService.triggerTick()
                     LogManager.logDebug("WS", "Closed for $id: $code $reason")
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val conditionMismatch = isConditionMismatchAfterFailure()
                     val shouldNotify: Boolean
                     synchronized(connectionLock) {
                         if (connectEpoch.get() != myEpoch) return
                         connected = false
                         connecting = false
                         if (this@WebSocketLink.webSocket === webSocket) this@WebSocketLink.webSocket = null
-                        consecutiveFailures++
-                        shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
-                        if (shouldNotify) hadMaxFailure = true
+                        if (!conditionMismatch) {
+                            consecutiveFailures++
+                            shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
+                            if (shouldNotify) hadMaxFailure = true
+                        } else {
+                            shouldNotify = false
+                        }
                     }
                     val httpInfo = response?.let { " http=${it.code}" } ?: ""
                     val causeInfo = t.cause?.let { " (cause=${it::class.java.simpleName}: ${it.message})" } ?: ""
-                    LogManager.logError("WS", "Error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES)$httpInfo: ${t::class.java.simpleName}: ${t.message}$causeInfo")
+                    if (conditionMismatch) {
+                        LogManager.logInfo(
+                            "WS",
+                            "Connection aborted for $id due to network change$httpInfo: ${t::class.java.simpleName}: ${t.message}$causeInfo",
+                        )
+                    } else {
+                        LogManager.logError(
+                            "WS",
+                            "Error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES)$httpInfo: ${t::class.java.simpleName}: ${t.message}$causeInfo",
+                        )
+                    }
                     if (shouldNotify) {
                         maxFailureCallback?.invoke()
                     }
                     LinkManager.notifyLinkStateChanged(id, connected = false)
+                    NetworkChecker.invalidateCache()
                     ForwardService.triggerTick()
-                    errorListener?.invoke(t as? Exception ?: Exception(t.message))
+                    if (!conditionMismatch) {
+                        errorListener?.invoke(t as? Exception ?: Exception(t.message))
+                    }
                 }
             })
 
@@ -260,19 +280,43 @@ class WebSocketLink(override val config: LinkConfig) : Link {
             return true
         } catch (e: Exception) {
             if (connectEpoch.get() != myEpoch) return false
+            val conditionMismatch = isConditionMismatchAfterFailure()
             val shouldNotify: Boolean
             synchronized(connectionLock) {
                 if (connectEpoch.get() != myEpoch) return false
                 connecting = false
-                consecutiveFailures++
-                shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
-                if (shouldNotify) hadMaxFailure = true
+                if (!conditionMismatch) {
+                    consecutiveFailures++
+                    shouldNotify = consecutiveFailures == MAX_CONSECUTIVE_FAILURES
+                    if (shouldNotify) hadMaxFailure = true
+                } else {
+                    shouldNotify = false
+                }
             }
-            LogManager.logError("WS", "Failed to initiate WebSocket for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e::class.java.simpleName}: ${e.message}")
+            if (conditionMismatch) {
+                LogManager.logInfo(
+                    "WS",
+                    "WebSocket connect aborted for $id due to network change: ${e::class.java.simpleName}: ${e.message}",
+                )
+            } else {
+                LogManager.logError(
+                    "WS",
+                    "Failed to initiate WebSocket for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e::class.java.simpleName}: ${e.message}",
+                )
+            }
             if (shouldNotify) maxFailureCallback?.invoke()
-            errorListener?.invoke(e)
+            if (!conditionMismatch) errorListener?.invoke(e)
             return false
         }
+    }
+
+    private fun isConditionMismatchAfterFailure(): Boolean {
+        val ctx = context ?: return false
+        if (config.whenCondition == null && config.deny == null) return false
+        return runCatching {
+            NetworkChecker.invalidateCache()
+            !NetworkChecker.shouldEnable(ctx, config.whenCondition, config.deny)
+        }.getOrDefault(false)
     }
 
     private fun buildOkHttpClient(): OkHttpClient =

@@ -93,7 +93,12 @@ export function SyncthingFolderDrawer({
 
   const handleSave = async () => {
     if (!initial) return
-    const values = await form.validateFields()
+    let values: FolderFormValues
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     setSaving(true)
     try {
       const existingRefs = new Map((initial.devices ?? []).map((d) => [d.deviceID, d]))

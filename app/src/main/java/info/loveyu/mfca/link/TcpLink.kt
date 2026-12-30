@@ -9,6 +9,7 @@ import info.loveyu.mfca.service.ForwardService
 import info.loveyu.mfca.util.CertResolver
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.MonotonicClock
+import info.loveyu.mfca.util.network.NetworkChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,11 +20,11 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
-import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * TCP 连接实现 — 帧协议委托给 [TcpFrameProtocol]。
@@ -58,11 +59,11 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
     private val isSsl = config.dsn?.startsWith("ssl://") == true
     private val connectionLock = Any()
     private val sendLock = Any()
-    private val connectEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+    private val connectEpoch = AtomicLong(0L)
+    private val connectingEpoch = AtomicLong(0L)
     @Volatile private var socket: Socket? = null
     @Volatile private var inFlightSocket: Socket? = null
     private var connected = AtomicBoolean(false)
-    private var connecting = AtomicBoolean(false)
     private val messageListeners = ConcurrentHashMap<String, (ByteArray) -> Unit>()
     @Volatile private var errorListener: ((Exception) -> Unit)? = null
     override var maxFailureCallback: (() -> Unit)? = null
@@ -113,7 +114,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         val dsn = config.dsn
             ?: throw IllegalArgumentException("TcpLink requires DSN (tcp://host:port)")
 
-        val (cleanDsn, parsedParams) = parseUrlParams(dsn)
+        val (cleanDsn, parsedParams) = parseTcpUrlParams(dsn)
         params = parsedParams
         val uri = URI(cleanDsn)
         host = uri.host ?: "127.0.0.1"
@@ -145,7 +146,6 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
 
     override fun connect(): Boolean {
         if (connected.get()) return true
-        if (!connecting.compareAndSet(false, true)) return false
 
         var myEpoch = 0L
         var rawSocket: Socket? = null
@@ -153,6 +153,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         try {
             synchronized(connectionLock) {
                 if (connected.get()) return true
+                if (connectingEpoch.get() != 0L && connectingEpoch.get() == connectEpoch.get()) return false
                 // Backoff: too many consecutive failures
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     LogManager.logWarn("TCP", "Skipping connect for $id: too many failures ($consecutiveFailures), waiting for next health check")
@@ -169,7 +170,8 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 }
                 lastConnectAttempt = now
                 myEpoch = connectEpoch.incrementAndGet()
-                closeSocketQuietly(socket)
+                connectingEpoch.set(myEpoch)
+                closeTcpSocketQuietly(socket)
                 socket = null
                 readerJob?.cancel()
                 readerJob = null
@@ -186,7 +188,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             activeInFlight = rawSocket
             inFlightSocket = rawSocket
             if (connectEpoch.get() != myEpoch) {
-                closeSocketQuietly(rawSocket)
+                closeTcpSocketQuietly(rawSocket)
                 return false
             }
             rawSocket.apply {
@@ -205,7 +207,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 activeInFlight = sslSocket
                 inFlightSocket = sslSocket
                 if (connectEpoch.get() != myEpoch) {
-                    closeSocketQuietly(sslSocket)
+                    closeTcpSocketQuietly(sslSocket)
                     return false
                 }
                 if (!isInsecure) {
@@ -222,7 +224,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             val shouldNotify: Boolean
             synchronized(connectionLock) {
                 if (connectEpoch.get() != myEpoch) {
-                    closeSocketQuietly(activeSocket)
+                    closeTcpSocketQuietly(activeSocket)
                     return false
                 }
                 socket = activeSocket
@@ -244,11 +246,16 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             }
             return true
         } catch (e: Exception) {
-            closeSocketQuietly(activeInFlight)
+            closeTcpSocketQuietly(activeInFlight)
             if (activeInFlight !== rawSocket) {
-                closeSocketQuietly(rawSocket)
+                closeTcpSocketQuietly(rawSocket)
             }
             if (myEpoch != 0L && connectEpoch.get() != myEpoch) {
+                return false
+            }
+            val causeDetail = e.cause?.let { " (cause=${it::class.java.simpleName}: ${it.message})" } ?: ""
+            if (isTcpConditionMismatchAfterFailure(context, config)) {
+                LogManager.logInfo("TCP", "Connection aborted for $id due to network change: ${e::class.java.simpleName}: ${e.message}$causeDetail")
                 return false
             }
             var invokeMaxFailure = false
@@ -263,7 +270,6 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             if (invokeMaxFailure) {
                 maxFailureCallback?.invoke()
             }
-            val causeDetail = e.cause?.let { " (cause=${it::class.java.simpleName}: ${it.message})" } ?: ""
             LogManager.logError("TCP", "Connection error for $id ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): ${e::class.java.simpleName}: ${e.message}$causeDetail")
             errorListener?.invoke(e)
             return false
@@ -271,12 +277,10 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             if (inFlightSocket === activeInFlight || inFlightSocket === rawSocket) {
                 inFlightSocket = null
             }
-            connecting.set(false)
+            if (myEpoch != 0L) {
+                connectingEpoch.compareAndSet(myEpoch, 0L)
+            }
         }
-    }
-
-    private fun closeSocketQuietly(s: Socket?) {
-        runCatching { s?.close() }
     }
 
     override fun disconnect() {
@@ -294,9 +298,9 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             socket = null
         }
         // 在锁外关闭在途握手与已建连 socket，立即解除 connect()/startHandshake() 阻塞且避免持锁 I/O
-        closeSocketQuietly(pending)
+        closeTcpSocketQuietly(pending)
         if (current !== pending) {
-            closeSocketQuietly(current)
+            closeTcpSocketQuietly(current)
         }
         LogManager.logDebug("TCP", "Disconnected: $id")
         LinkManager.notifyLinkStateChanged(id, connected = false)
@@ -304,7 +308,10 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
 
     override fun isConnected(): Boolean = connected.get()
 
-    override fun isConnecting(): Boolean = connecting.get()
+    override fun isConnecting(): Boolean {
+        val currentConnecting = connectingEpoch.get()
+        return currentConnecting != 0L && currentConnecting == connectEpoch.get() && !connected.get()
+    }
 
     override fun shouldAutoReconnect(): Boolean = autoReconnect
 
@@ -333,7 +340,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                             {
                                 if (writeCompleted.compareAndSet(false, true)) {
                                     LogManager.logWarn("TCP", "Write timeout for $id (${writeTimeoutMs}ms), closing socket")
-                                    closeSocketQuietly(currentSocket)
+                                    closeTcpSocketQuietly(currentSocket)
                                 }
                             },
                             writeTimeoutMs,
@@ -364,7 +371,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                     timeoutFuture?.cancel(false)
                     if (writeFailed) {
                         // 写异常或超时可能已写出半截帧，立即关闭并下线该 socket 防止破坏后续 LB/TLV 帧边界
-                        closeSocketQuietly(currentSocket)
+                        closeTcpSocketQuietly(currentSocket)
                         synchronized(connectionLock) {
                             if (socket === currentSocket) {
                                 socket = null
@@ -376,6 +383,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
             }
         if (stateChanged) {
             LinkManager.notifyLinkStateChanged(id, connected = false)
+            NetworkChecker.invalidateCache()
             ForwardService.triggerTick()
         }
         return sent
@@ -420,7 +428,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                     errorListener?.invoke(e)
                 }
             } finally {
-                closeSocketQuietly(activeSocket)
+                closeTcpSocketQuietly(activeSocket)
                 var stateChanged = false
                 synchronized(connectionLock) {
                     if (socket === activeSocket) {
@@ -430,6 +438,7 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
                 }
                 if (stateChanged) {
                     LinkManager.notifyLinkStateChanged(id, connected = false)
+                    NetworkChecker.invalidateCache()
                     ForwardService.triggerTick()
                 }
             }
@@ -464,36 +473,16 @@ class TcpLink(override val config: LinkConfig, private val context: Context) : L
         errorListener = listener
     }
 
-    override fun getConnectionDetails(): Map<String, String> {
-        val details = mutableMapOf<String, String>()
-        details["protocol"] = if (config.dsn?.startsWith("ssl://") == true) "SSL/TCP" else "TCP"
-        details["host"] = host
-        details["port"] = port.toString()
-        details["frameProtocol"] = frameProtocol.name
-        details["maxLength"] = maxLength.toString()
-        details["readTimeout"] = "${readTimeoutMs}ms"
-        details["writeTimeout"] = "${writeTimeoutMs}ms"
-        if (frameProtocol.name == "split") {
-            splitDelimiterHex?.let { details["split"] = it }
-        }
-        resolvedIp?.let { if (it != host) details["resolved_ip"] = it }
-        return details
-    }
-
-    // ---- URL parsing ----
-
-    private fun parseUrlParams(url: String): Pair<String, Map<String, String>> {
-        val params = mutableMapOf<String, String>()
-        val queryStart = url.indexOf('?')
-        if (queryStart == -1) return Pair(url, params)
-        val queryString = url.substring(queryStart + 1)
-        val cleanUrl = url.substring(0, queryStart)
-        queryString.split('&').forEach { param ->
-            val kv = param.split('=', limit = 2)
-            if (kv.size == 2) {
-                params[URLDecoder.decode(kv[0], "UTF-8")] = URLDecoder.decode(kv[1], "UTF-8")
-            }
-        }
-        return Pair(cleanUrl, params)
-    }
+    override fun getConnectionDetails(): Map<String, String> =
+        buildTcpConnectionDetails(
+            dsn = config.dsn,
+            host = host,
+            port = port,
+            frameProtocolName = frameProtocol.name,
+            maxLength = maxLength,
+            readTimeoutMs = readTimeoutMs,
+            writeTimeoutMs = writeTimeoutMs,
+            splitDelimiterHex = splitDelimiterHex,
+            resolvedIp = resolvedIp,
+        )
 }

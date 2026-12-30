@@ -40,6 +40,7 @@ class IconCacheManager private constructor(private val context: Context) {
         private const val CONNECT_TIMEOUT_MS = 5000
         private const val READ_TIMEOUT_MS = 10000
         private const val MAX_ICON_SIZE = 100 * 1024 // 100KB
+        private const val MAX_ICON_PX = 256
 
         @Volatile
         private var instance: IconCacheManager? = null
@@ -154,16 +155,24 @@ class IconCacheManager private constructor(private val context: Context) {
     }
 
     /**
-     * 从文件加载位图
+     * 从文件安全加载位图（两阶段边界探测 + 动态降采样，防御小体积超大分辨率 PNG 炸弹 OOM）。
      */
     private fun loadBitmapFromFile(file: File): Bitmap? {
         return try {
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = 2 // 缩小图片以节省内存
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val width = bounds.outWidth
+            val height = bounds.outHeight
+            if (width <= 0 || height <= 0) return null
+            var sampleSize = 1
+            val maxSide = maxOf(width, height)
+            while (maxSide / sampleSize > MAX_ICON_PX) {
+                sampleSize *= 2
             }
+            val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             BitmapFactory.decodeFile(file.absolutePath, options)
-        } catch (e: Exception) {
-            LogManager.logWarn("ICON_CACHE", "Failed to decode bitmap from ${file.absolutePath}: ${e.message}")
+        } catch (t: Throwable) {
+            LogManager.logWarn("ICON_CACHE", "Failed to decode bitmap from ${file.absolutePath}: ${t.message}")
             null
         }
     }

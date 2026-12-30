@@ -20,6 +20,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -119,8 +120,9 @@ object HttpDownloader {
     suspend fun downloadStringSuspend(url: String, config: Config = Config()): String =
         withContext(Dispatchers.IO) {
             val maxSize = if (config.maxSizeBytes > 0L) config.maxSizeBytes else DEFAULT_STRING_MAX_BYTES
+            val job = kotlin.coroutines.coroutineContext[Job]
             executeWithRetrySuspend(config) { client ->
-                executeDownloadStringOnce(client, url, config, maxSize)
+                executeDownloadStringOnce(client, url, config, maxSize, cancellationJob = job)
             }
         }
 
@@ -157,8 +159,9 @@ object HttpDownloader {
         config: Config = Config(),
         progressCallback: ProgressCallback? = null,
     ): File = withContext(Dispatchers.IO) {
+        val job = kotlin.coroutines.coroutineContext[Job]
         executeWithRetrySuspend(config) { client ->
-            executeDownloadToFileOnce(client, url, destFile, config, progressCallback)
+            executeDownloadToFileOnce(client, url, destFile, config, progressCallback, cancellationJob = job)
         }
     }
 
@@ -248,10 +251,12 @@ object HttpDownloader {
         url: String,
         config: Config,
         maxSize: Long,
+        cancellationJob: Job? = null,
     ): String {
         val request = buildRequest(url, config)
         val call = client.newCall(request)
         registerCall(config.tag, call)
+        val cancelHandle = cancellationJob?.invokeOnCompletion { cause -> if (cause != null) runCatching { call.cancel() } }
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
@@ -263,6 +268,7 @@ object HttpDownloader {
                 return bytes.toString(Charsets.UTF_8)
             }
         } finally {
+            cancelHandle?.dispose()
             unregisterCall(config.tag, call)
         }
     }
@@ -295,10 +301,12 @@ object HttpDownloader {
         destFile: File,
         config: Config,
         progressCallback: ProgressCallback?,
+        cancellationJob: Job? = null,
     ): File {
         val request = buildRequest(url, config)
         val call = client.newCall(request)
         registerCall(config.tag, call)
+        val cancelHandle = cancellationJob?.invokeOnCompletion { cause -> if (cause != null) runCatching { call.cancel() } }
         val parent = destFile.parentFile
         parent?.mkdirs()
         val tmpFile = File(parent ?: destFile.absoluteFile.parentFile, ".${destFile.name}.${System.nanoTime()}.tmp")
@@ -350,6 +358,7 @@ object HttpDownloader {
             runCatching { tmpFile.delete() }
             throw t
         } finally {
+            cancelHandle?.dispose()
             unregisterCall(config.tag, call)
         }
     }
@@ -472,6 +481,7 @@ object HttpDownloader {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (e is java.net.SocketException && e.message?.contains("Socket closed") == true) {
                     throw e
                 }

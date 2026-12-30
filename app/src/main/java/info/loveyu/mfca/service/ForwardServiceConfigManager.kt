@@ -295,12 +295,16 @@ internal class ForwardServiceConfigManager(
         }
     }
 
-    fun startWithStoredConfig(): Boolean {
+    fun startWithStoredConfig(forceReload: Boolean = true): Boolean {
         if (service.isDestroyedFlag) return false
         synchronized(pendingLock) {
             if (applying) {
-                if (pendingConfig == null) pendingReloadStored = true
-                LogManager.logDebug("CONFIG", "Config application in progress, queued stored config reload")
+                if (forceReload && pendingConfig == null) {
+                    pendingReloadStored = true
+                    LogManager.logDebug("CONFIG", "Config application in progress, queued stored config reload")
+                } else {
+                    LogManager.logDebug("CONFIG", "Config application already in progress, skipping duplicate start")
+                }
                 return true
             }
             applying = true

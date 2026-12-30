@@ -39,12 +39,14 @@ internal data class RuleExecutionTrace(
     val ruleName: String,
     val steps: List<StepTrace>,
     val error: String? = null,
+    val skippedReason: String? = null,
 ) {
     fun toJson(): JSONObject =
         JSONObject().apply {
             put("ruleName", ruleName)
             put("stepCount", steps.size)
             if (error != null) put("error", error)
+            if (skippedReason != null) put("skippedReason", skippedReason)
             put("steps", JSONArray(steps.map { it.toJson() }))
         }
 }
@@ -167,6 +169,17 @@ private fun RuleEngine.traceRule(
     dryRun: Boolean,
     executeCalls: Boolean,
 ): RuleExecutionTrace {
+    val ctx = context
+    if (ctx != null && (!rule.whenCondition.isNullOrBlank() || !rule.deny.isNullOrBlank())) {
+        val eval = info.loveyu.mfca.util.network.NetworkChecker.getEnableReason(ctx, rule.whenCondition, rule.deny)
+        if (!eval.enabled) {
+            return RuleExecutionTrace(
+                ruleName = rule.name,
+                steps = emptyList(),
+                skippedReason = eval.reason ?: "rule when/deny condition not met",
+            )
+        }
+    }
     var currentData = inputMessage.data
     var currentHeaders = inputMessage.headers
     var currentJson: JSONObject? = parseJson(currentData)
@@ -330,7 +343,10 @@ private fun RuleEngine.traceRule(
                 }
             if (!passed) {
                 skipStep = true
-            } else if (!dryRun && transform.filter!!.contains("clipboardUpdateBefore")) {
+            } else if (
+                !dryRun &&
+                    (transform.filter!!.contains("clipboardUpdateBefore") || transform.filter!!.contains("clipboardNew"))
+            ) {
                 ClipboardHistoryDbHelper.updateLastPassedTime(String(currentData))
             }
         }
@@ -407,14 +423,16 @@ private fun RuleEngine.traceRule(
                     val (outData, outHeaders) =
                         applyOutputFormat(expressionEngine, output, currentData, currentHeaders, ruleCtx)
                     val available = output.isAvailable()
+                    val canQueueUnavailable = !available && output.canQueueWhenUnavailable()
                     val unavailableReason = if (available) null else output.unavailableReason()
                     val forwardingBlocked =
                         !ForwardService.isForwardingEnabled && output.type != OutputType.internal
                     val (status, reason) =
                         when {
                             forwardingBlocked -> "skipped_forwarding_paused" to "全局转发已暂停"
-                            !available -> "skipped_unavailable" to (unavailableReason ?: "output unavailable")
-                            dryRun -> "dry_run" to null
+                            !available && !canQueueUnavailable ->
+                                "skipped_unavailable" to (unavailableReason ?: "output unavailable")
+                            dryRun -> "dry_run" to (if (canQueueUnavailable) "输出暂不可用，将入队补偿" else null)
                             else -> {
                                 val outcome =
                                     outputDispatcher.dispatchToOutput(

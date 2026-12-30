@@ -127,7 +127,8 @@ class ForwardService : Service() {
         // 进程级生命周期代次与停机锁：因为 InputManager/QueueManager/LinkManager/OutputManager/M2mManager
         // 均为全局单例，旧实例销毁线程与新实例启动线程必须共用同一代次与锁，避免旧实例清空新实例组件。
         internal val lifecycleGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-        private val stopLock = Any()
+        internal val pendingStopCleanup = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal val stopLock = Any()
 
         private val _configFlow = MutableStateFlow<AppConfig?>(null)
         val configFlow: StateFlow<AppConfig?> = _configFlow.asStateFlow()
@@ -162,8 +163,8 @@ class ForwardService : Service() {
 
     // 统一调度器：替代原来分散的 statsScheduler + configExecutor
     // 同时处理周期性 tick 和一次性 config 加载任务
-    private val appScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
-    private val tickController by lazy { ForwardServiceTickController(this, appScheduler) }
+    internal val appScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    internal val tickController by lazy { ForwardServiceTickController(this, appScheduler) }
     private val configManager by lazy { ForwardServiceConfigManager(this, tickController, lockController, appScheduler) }
 
     // Lock timeout from config (0 = permanent)
@@ -173,7 +174,7 @@ class ForwardService : Service() {
     var wifiLockTimeoutMs: Long = 3_600_000L // default 1h
 
     @Volatile
-    private var destroyReason = "unknown"
+    internal var destroyReason = "unknown"
     private val notificationDelegate by lazy { ForwardServiceNotificationDelegate(this) }
     internal val lockController by lazy { ForwardServiceLockController(this, appScheduler) }
     private val screenEventController by lazy { ForwardServiceScreenEventController(this, appScheduler) }
@@ -228,7 +229,7 @@ class ForwardService : Service() {
 
     // Charging state update delegated to tickController
 
-    private fun unregisterScreenEvents() {
+    internal fun unregisterScreenEvents() {
         screenEventController.unregister()
     }
 
@@ -270,7 +271,7 @@ class ForwardService : Service() {
                 return START_STICKY
             }
             ACTION_RELOAD_CONFIG -> {
-                configManager.startWithStoredConfig()
+                configManager.startWithStoredConfig(forceReload = true)
                 checkNotificationPresenceNow("reload_config")
                 return START_STICKY
             }
@@ -289,21 +290,38 @@ class ForwardService : Service() {
             }
         }
 
-        // Load status from YAML config
-        loadStatus()
+        if (intent?.action == ACTION_START) {
+            preferences.userStoppedBootCount = -1
+            if (isRunning || isStarting) {
+                LogManager.logDebug("SERVICE", "ACTION_START ignored: service already running/starting")
+                updateNotification()
+                return START_STICKY
+            }
+            loadStatus()
+            updateNotification()
+            configManager.startWithStoredConfig(forceReload = false)
+            return START_STICKY
+        }
+
+        // ACTION_INIT 或系统 START_STICKY 重启（intent == null）
+        if (!isRunning && !isStarting) {
+            loadStatus()
+        }
 
         // startForeground 已在 onCreate 中调用，此处根据加载的状态刷新通知
         updateNotification()
 
-        if (intent?.action == ACTION_START) {
-            preferences.userStoppedBootCount = -1
-            configManager.startWithStoredConfig()
-        } else if (intent?.action == null && wasRunningBeforeRestart) {
+        if (intent?.action == null && wasRunningBeforeRestart) {
             // Service restarted by system (START_STICKY) after being killed
             // Auto-restore previously running service
-            LogManager.logInfo("SERVICE", "Auto-restoring service after system restart")
             wasRunningBeforeRestart = false
-            configManager.startWithStoredConfig()
+            if (!isRunning && !isStarting) {
+                LogManager.logInfo("SERVICE", "Auto-restoring service after system restart")
+                configManager.startWithStoredConfig(forceReload = false)
+            }
+        } else if (pendingStopCleanup.get() && !isRunning && !isStarting) {
+            // 上一实例停机异步清理被新实例 onCreate 递增代次跳过时，由新实例补清残留全局单例
+            stopAllAsync(expectedGen = lifecycleGeneration.get())
         }
 
         return START_STICKY
@@ -329,53 +347,8 @@ class ForwardService : Service() {
     }
 
     override fun onDestroy() {
-        val wasRunning = isRunning
-        val finalDestroyReason = when {
-            destroyReason != "unknown" -> destroyReason
-            wasRunning -> "destroyed_while_running"
-            else -> "destroyed_after_stop"
-        }
-        LogManager.logWarn(
-            "SERVICE",
-            "onDestroy invoked, reason=$finalDestroyReason, running=$wasRunning"
-        )
-        writeDestroyExitEvent(wasRunning = wasRunning, finalDestroyReason = finalDestroyReason)
-        LogManager.flushAndSync()
-        isDestroyedFlag = true
-        val stopGen = lifecycleGeneration.incrementAndGet()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        unregisterScreenEvents()
-        info.loveyu.mfca.util.network.WifiEventMonitor.stop()
-        info.loveyu.mfca.tools.LocalAppCheckScheduler.stop(this)
-        if (serviceInstance === this) {
-            serviceInstance = null
-        }
-        tickController.stop()
-        appScheduler.shutdownNow()
-        // 主线程同步释放当前实例持有的 WakeLock/WifiLock，防止自重启后新代次跳过 stopAllAsync 造成锁泄漏
-        releaseLocks()
-        markStoppedState()
-        val finalStopGen = lifecycleGeneration.get()
-        stopAllAsync(expectedGen = maxOf(stopGen, finalStopGen))
+        performOnDestroyCleanup()
         super.onDestroy()
-        // 自重启：仅在被系统强杀时尝试，用户主动停止时 wasRunning=false 跳过
-        if (wasRunning) {
-            try {
-                startForegroundService(Intent(this, ForwardService::class.java))
-                LogManager.logInfo("SERVICE", "Self-restart triggered in onDestroy")
-                LogManager.flushAndSync()
-            } catch (e: Exception) {
-                LogManager.logWarn("SERVICE", "Self-restart in onDestroy failed: ${e.message}")
-                ServiceWatchdogJob.scheduleBootRetry(this)
-                LogManager.writeExitEventSync(
-                    ctx = this,
-                    event = "forward-service-restart-failed",
-                    reason = e.message ?: "unknown",
-                    throwable = e,
-                    extras = mapOf("destroyReason" to finalDestroyReason)
-                )
-            }
-        }
     }
 
     private fun startLegacyMode() {
@@ -407,55 +380,9 @@ class ForwardService : Service() {
     @Volatile
     internal var isDestroyedFlag = false
 
-    private fun markStoppedState(): Long {
-        val gen = lifecycleGeneration.incrementAndGet()
-        tickController.cancelEarlyTick()
-        isRunning = false
-        receivedCount = 0
-        forwardedCount = 0
-        return gen
-    }
-
-    /** 后台线程异步执行阻塞型停机清理（如 MQTT disconnect），避免主线程等待连接锁引发 ANR。 */
-    private fun stopAllAsync(expectedGen: Long) {
-        Thread({ stopAll(expectedGen = expectedGen) }, "forward-service-stop").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
     @androidx.annotation.WorkerThread
-    internal fun stopAll(expectedGen: Long? = null, preserveM2mRuntime: Boolean = false): Long {
-        synchronized(stopLock) {
-            if (expectedGen != null && lifecycleGeneration.get() != expectedGen) {
-                LogManager.logDebug(
-                    "SERVICE",
-                    "Skipping stale stopAll (expectedGen=$expectedGen, currentGen=${lifecycleGeneration.get()})"
-                )
-                return lifecycleGeneration.get()
-            }
-            val newGen = lifecycleGeneration.incrementAndGet()
-            InputManager.clear()
-            QueueManager.stopAll()
-            LinkManager.clear()
-            OutputManager.clear()
-            if (!preserveM2mRuntime) {
-                M2mManager.clear()
-                info.loveyu.mfca.syncthing.SyncthingPluginManager.stopOnHostServiceShutdown(applicationContext)
-                info.loveyu.mfca.shell.CliPluginManager.stopOnHostServiceShutdown(applicationContext)
-            }
-            releaseLocks()
-            tickController.cancelEarlyTick()
-            isRunning = false
-            receivedCount = 0
-            forwardedCount = 0
-            ruleEngineRef?.shutdown()
-            ruleEngineRef = null
-            DeadLetterHandler.clear()
-            LogManager.logInfo("SERVICE", "All components stopped")
-            return newGen
-        }
-    }
+    internal fun stopAll(expectedGen: Long? = null, preserveM2mRuntime: Boolean = false): Long =
+        stopAllComponents(expectedGen = expectedGen, preserveM2mRuntime = preserveM2mRuntime)
 
     /**
      * 注册 JobScheduler 看门狗（15 分钟触发一次 [ServiceWatchdogJob]）。

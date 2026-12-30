@@ -69,7 +69,7 @@ class MqttOutput(
                             return@launch
                         }
                         SendResult.SKIP -> {
-                            handleOnFailureQueue(item)
+                            // 网络条件不满足属于有意跳过，不进入 onFailureQueue（避免多链路扇出时无效链路污染队列）
                             deliverOnce(info.loveyu.mfca.output.OutputResult.Unavailable)
                             return@launch
                         }
@@ -97,7 +97,11 @@ class MqttOutput(
                     }
                 }
 
-                LogManager.logWarn("MQTT", "[$name] Exhausted all $maxAttempts attempt(s)")
+                if (fromQueue) {
+                    LogManager.logDebug("MQTT", "[$name] Queue attempt failed, delegating retry to queue")
+                } else {
+                    LogManager.logWarn("MQTT", "[$name] Exhausted all $maxAttempts attempt(s)")
+                }
                 handleOnFailureQueue(item)
                 deliverOnce(info.loveyu.mfca.output.OutputResult.Failure("MQTT publish failed after $maxAttempts attempt(s)"))
             }

@@ -85,8 +85,10 @@ internal object NetworkConditionChecker {
         for (pair in pairs) {
             val kv = pair.split("=", limit = 2)
             if (kv.size == 2) {
-                val key = URLDecoder.decode(kv[0].trim().replace("+", "%2B"), "UTF-8")
-                val value = URLDecoder.decode(kv[1].trim().replace("+", "%2B"), "UTF-8")
+                val rawKey = kv[0].trim()
+                val rawVal = kv[1].trim()
+                val key = runCatching { URLDecoder.decode(rawKey.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawKey)
+                val value = runCatching { URLDecoder.decode(rawVal.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawVal)
                 result[key] = value
             }
         }

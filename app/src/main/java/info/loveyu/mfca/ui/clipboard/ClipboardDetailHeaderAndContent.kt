@@ -19,6 +19,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +36,9 @@ import info.loveyu.mfca.ui.component.MarkdownContent
 import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.buildLinkedContent
 import info.loveyu.mfca.ui.component.rememberAsyncHighlightedCode
+import info.loveyu.mfca.util.formatStrictJsonOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 剪贴板正文卡片：Markdown 默认原生双主题渲染、JSON/YAML 自动双主题高亮，普通文本支持内联 URL 点击与等宽切换。 */
 @Composable
@@ -47,17 +52,27 @@ internal fun ClipboardDetailContentCard(
     onCopyCode: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    val isJson =
-        remember(record.content, record.contentType) {
-            record.contentType == "json" && info.loveyu.mfca.clipboard.isStrictJson(record.content)
+    // 单次解析同时完成严格 JSON 校验与缩进美化，超过 16KB 切后台线程避免阻塞主线程首帧
+    val prettyJsonOrNull by
+        produceState<String?>(
+            initialValue =
+                if (record.contentType == "json" && record.content.length <= 16_384) {
+                    formatStrictJsonOrNull(record.content)
+                } else {
+                    null
+                },
+            record.content,
+            record.contentType,
+        ) {
+            if (record.contentType == "json" && record.content.length > 16_384) {
+                value = withContext(Dispatchers.Default) { formatStrictJsonOrNull(record.content) }
+            }
         }
+    val isJson = prettyJsonOrNull != null
     val isYaml = record.contentType == "yaml"
     val isMarkdown = record.contentType == "markdown"
     val isSyntaxHighlighted = isJson || isYaml
-    val displayText =
-        remember(record.content, isJson, isFormattedView) {
-            if (isJson && isFormattedView) prettifyJson(record.content) else record.content
-        }
+    val displayText = if (isJson && isFormattedView) prettyJsonOrNull ?: record.content else record.content
 
     Surface(
         shape = RoundedCornerShape(14.dp),

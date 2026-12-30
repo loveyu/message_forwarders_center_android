@@ -4,7 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
@@ -33,11 +36,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import info.loveyu.mfca.ui.component.MarkdownContent
+import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.copyTextSafely
+import info.loveyu.mfca.ui.component.openUrl
+import info.loveyu.mfca.ui.component.rememberAsyncHighlightedCode
 import info.loveyu.mfca.ui.theme.MfcaTheme
-import info.loveyu.mfca.ui.webview.WebViewScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -143,19 +150,8 @@ fun SampleDetailScreen(
     sampleFile: SampleFile,
     onBack: () -> Unit
 ) {
-    val isDarkTheme = isSystemInDarkTheme()
     val context = LocalContext.current
-
-    var htmlTemplate by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        htmlTemplate = withContext(Dispatchers.IO) {
-            context.assets.open("sample_viewer.html").bufferedReader().use { it.readText() }
-        }
-    }
-    val htmlContent = remember(htmlTemplate, sampleFile.content, isDarkTheme) {
-        val tpl = htmlTemplate ?: return@remember ""
-        buildHtmlContent(tpl, sampleFile.content, sampleFile.name, isDarkTheme)
-    }
+    val isMarkdown = sampleFile.name.endsWith(".md", ignoreCase = true)
 
     Scaffold(
         topBar = {
@@ -186,12 +182,32 @@ fun SampleDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (htmlContent.isNotEmpty()) {
-                WebViewScreen(
-                    title = sampleFile.name,
-                    content = htmlContent,
-                    onBack = onBack,
+            // 离线原生双主题渲染，避免 WebView 双重 HTML 嵌套与外部 CDN 依赖
+            if (isMarkdown) {
+                MarkdownContent(
+                    content = sampleFile.content,
+                    onOpenUrl = { url -> openUrl(context, url) },
+                    onCopyCode = { code -> copyTextSafely(context, "示例代码", code, successMsg = "已复制代码") },
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                 )
+            } else {
+                val highlighted = rememberAsyncHighlightedCode(sampleFile.content, SyntaxLanguage.YAML)
+                SelectionContainer {
+                    Text(
+                        text = highlighted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.5.sp,
+                        lineHeight = 19.sp,
+                        modifier =
+                            Modifier.fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState())
+                                .padding(14.dp),
+                    )
+                }
             }
         }
     }

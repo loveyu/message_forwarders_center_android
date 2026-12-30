@@ -55,7 +55,14 @@ internal class RuleEngineOutputDispatcher(
                 var enqueued = 0
                 var failed = 0
                 var directSent = 0
+                var skipped = 0
                 subTargets.forEach { subTarget ->
+                    if (!subTarget.isAvailable() && !subTarget.canQueueWhenUnavailable()) {
+                        skipped++
+                        val reason = subTarget.unavailableReason() ?: "output unavailable"
+                        LogManager.logDebug("RULE", "Rule [$ruleName] -> ${subTarget.name}: SKIPPED, $reason")
+                        return@forEach
+                    }
                     val subQueueRef = if (isDeadLetter) null else subTarget.queueRef
                     if (subQueueRef != null) {
                         val queue = QueueManager.getQueue(subQueueRef.name)
@@ -98,10 +105,12 @@ internal class RuleEngineOutputDispatcher(
                     }
                 }
                 return when {
+                    skipped > 0 && enqueued == 0 && directSent == 0 && failed == 0 ->
+                        OutputDispatchOutcome("skipped_unavailable", "扇出目标全部不可用 ($skipped/${subTargets.size})")
                     failed > 0 && enqueued == 0 && directSent == 0 ->
                         OutputDispatchOutcome("enqueue_failed", "扇出队列入队失败 ($failed/${subTargets.size})")
                     enqueued > 0 ->
-                        OutputDispatchOutcome("enqueued", "扇出分发: 入队 $enqueued, 直发 $directSent, 失败 $failed")
+                        OutputDispatchOutcome("enqueued", "扇出分发: 入队 $enqueued, 直发 $directSent, 跳过 $skipped, 失败 $failed")
                     else ->
                         OutputDispatchOutcome("dispatched", "扇出直发 $directSent 项")
                 }

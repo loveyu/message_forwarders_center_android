@@ -88,7 +88,12 @@ export function SyncthingSettingsTab({ pluginStatus, bundle, onRefresh }: Props)
 
   const handleSaveOptions = async () => {
     if (!bundle) return
-    const values = await form.validateFields()
+    let values: OptionsFormValues
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     setSavingOpts(true)
     try {
       const parseList = (raw: string) => {

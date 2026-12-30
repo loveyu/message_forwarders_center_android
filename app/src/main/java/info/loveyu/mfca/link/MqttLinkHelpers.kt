@@ -50,8 +50,8 @@ internal fun parseMqttBrokerUrl(broker: String): Pair<String, Map<String, String
         queryString.split('&').forEach { param ->
             val kv = param.split('=', limit = 2)
             if (kv.size == 2) {
-                val key = URLDecoder.decode(kv[0], "UTF-8")
-                val value = URLDecoder.decode(kv[1], "UTF-8")
+                val key = URLDecoder.decode(kv[0].replace("+", "%2B"), "UTF-8")
+                val value = URLDecoder.decode(kv[1].replace("+", "%2B"), "UTF-8")
                 params[key] = value
             }
         }
@@ -70,10 +70,10 @@ internal fun parseMqttBrokerUrl(broker: String): Pair<String, Map<String, String
             val colonIndex = userInfo.indexOf(':')
             if (colonIndex != -1) {
                 if (!params.containsKey("username")) {
-                    params["username"] = URLDecoder.decode(userInfo.substring(0, colonIndex), "UTF-8")
+                    params["username"] = URLDecoder.decode(userInfo.substring(0, colonIndex).replace("+", "%2B"), "UTF-8")
                 }
                 if (!params.containsKey("password")) {
-                    params["password"] = URLDecoder.decode(userInfo.substring(colonIndex + 1), "UTF-8")
+                    params["password"] = URLDecoder.decode(userInfo.substring(colonIndex + 1).replace("+", "%2B"), "UTF-8")
                 }
             }
 

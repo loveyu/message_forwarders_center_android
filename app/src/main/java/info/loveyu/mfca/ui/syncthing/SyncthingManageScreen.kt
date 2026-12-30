@@ -87,12 +87,18 @@ internal fun SyncthingManageScreen(onBack: () -> Unit, initialTabRaw: String? = 
     var modal by remember { mutableStateOf(SyncthingModalState()) }
 
     DisposableEffect(lifecycleOwner) {
+        // 注册观察者时若 Lifecycle 已处于 RESUMED，系统会立即补发一次 ON_RESUME，跳过首次避免与首屏 LaunchedEffect 双查
+        var skippedFirstResume = false
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     isResumed = true
                     hasAllFilesAccess = checkAllFilesAccess()
-                    resumeTick++
+                    if (skippedFirstResume) {
+                        resumeTick++
+                    } else {
+                        skippedFirstResume = true
+                    }
                 } else if (event == Lifecycle.Event.ON_PAUSE) {
                     isResumed = false
                 }
@@ -130,7 +136,7 @@ internal fun SyncthingManageScreen(onBack: () -> Unit, initialTabRaw: String? = 
                 }
             }
         } finally {
-            if (showSpinner) busy = false
+            if (showSpinner && mySeq == loadSeq) busy = false
         }
     }
 

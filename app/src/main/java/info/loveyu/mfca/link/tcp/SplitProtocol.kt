@@ -16,7 +16,13 @@ class SplitProtocol(
     private val delimiter: ByteArray
 ) : TcpFrameProtocol {
 
+    init {
+        require(delimiter.isNotEmpty()) { "Split delimiter must not be empty" }
+    }
+
     override val name: String = "split"
+
+    private val failureTable: IntArray = buildFailureTable(delimiter)
 
     override fun frame(data: ByteArray): ByteArray = data + delimiter
 
@@ -37,11 +43,15 @@ class SplitProtocol(
 
             for (i in 0 until bytesRead) {
                 val b = readBuf[i]
-
+                while (matchPos > 0 && b != delimiter[matchPos]) {
+                    val nextMatch = failureTable[matchPos - 1]
+                    val flushedCount = matchPos - nextMatch
+                    buffer.write(delimiter, 0, flushedCount)
+                    matchPos = nextMatch
+                }
                 if (b == delimiter[matchPos]) {
                     matchPos++
                     if (matchPos == delimLen) {
-                        // Complete delimiter found
                         val data = buffer.toByteArray()
                         if (data.isNotEmpty()) {
                             onMessage(data)
@@ -50,22 +60,6 @@ class SplitProtocol(
                         matchPos = 0
                     }
                 } else {
-                    // Flush partial match + current byte
-                    if (matchPos > 0) {
-                        buffer.write(delimiter, 0, matchPos)
-                        matchPos = 0
-                        // Re-check current byte against delimiter start
-                        if (b == delimiter[0]) {
-                            matchPos = 1
-                            if (delimLen == 1) {
-                                val d = buffer.toByteArray()
-                                if (d.isNotEmpty()) onMessage(d)
-                                buffer.reset()
-                                matchPos = 0
-                            }
-                            continue
-                        }
-                    }
                     buffer.write(b.toInt())
                 }
 
@@ -74,6 +68,23 @@ class SplitProtocol(
                     return
                 }
             }
+        }
+    }
+
+    companion object {
+        private fun buildFailureTable(pattern: ByteArray): IntArray {
+            val table = IntArray(pattern.size)
+            var j = 0
+            for (i in 1 until pattern.size) {
+                while (j > 0 && pattern[i] != pattern[j]) {
+                    j = table[j - 1]
+                }
+                if (pattern[i] == pattern[j]) {
+                    j++
+                }
+                table[i] = j
+            }
+            return table
         }
     }
 }

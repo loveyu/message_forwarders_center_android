@@ -41,11 +41,14 @@ internal fun parseStrictJsonOrNull(content: String): Any? {
 /** 判断文本是否为严格合法的 JSON 对象或数组。 */
 internal fun isStrictJson(content: String): Boolean = parseStrictJsonOrNull(content) != null
 
-/** 严格校验 JSON 后缩进美化并还原 `\/` 为 `/`，非合法 JSON 原样透传。 */
-internal fun formatStrictJson(content: String): String {
+/** 严格校验 JSON 后缩进美化并还原 `\/` 为 `/`，非合法 JSON 返回 null（单次解析同时完成校验与格式化）。 */
+internal fun formatStrictJsonOrNull(content: String): String? {
     return when (val parsed = parseStrictJsonOrNull(content)) {
         is JSONObject -> parsed.toString(2).replace("\\/", "/")
         is JSONArray -> parsed.toString(2).replace("\\/", "/")
-        else -> content
+        else -> null
     }
 }
+
+/** 严格校验 JSON 后缩进美化并还原 `\/` 为 `/`，非合法 JSON 原样透传。 */
+internal fun formatStrictJson(content: String): String = formatStrictJsonOrNull(content) ?: content

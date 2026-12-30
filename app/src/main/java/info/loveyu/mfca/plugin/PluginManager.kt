@@ -6,14 +6,10 @@ import info.loveyu.mfca.util.http.HttpDownloader
 import info.loveyu.mfca.util.LogManager
 import info.loveyu.mfca.util.StoragePathResolver
 import java.io.File
-import java.io.FileNotFoundException
-import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.GZIPInputStream
-import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -33,9 +29,6 @@ import kotlinx.coroutines.withContext
  */
 object PluginManager {
     private const val TAG = "PluginManager"
-    private const val MAX_EXTRACTED_SO_BYTES = 256L * 1024L * 1024L // 256 MB
-    private const val MAX_ZIP_ENTRIES = 10_000
-    private val KNOWN_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
     private val downloadLocks = ConcurrentHashMap<String, ReentrantLock>()
 
@@ -45,7 +38,7 @@ object PluginManager {
      */
     val deviceAbi: String
         get() = Build.SUPPORTED_ABIS?.firstOrNull { abi ->
-            abi in setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            abi in PluginArchiveExtractor.KNOWN_ABIS
         } ?: "arm64-v8a"
 
     /**
@@ -62,62 +55,15 @@ object PluginManager {
     }
 
     /** 校验文件是否为合法且匹配当前设备 ABI 的 ELF 共享库（ET_DYN、小端、架构一致），拦截错误页面或异构 .so。 */
-    fun isValidElfFile(file: File): Boolean = isValidElfFile(file, deviceAbi)
+    fun isValidElfFile(file: File): Boolean = PluginArchiveExtractor.isValidElfFile(file, deviceAbi)
 
-    internal fun isValidElfFile(file: File, expectedAbi: String): Boolean {
-        if (!file.exists() || !file.isFile || file.length() < 20L) return false
-        return runCatching {
-            file.inputStream().use { input ->
-                val header = ByteArray(20)
-                var totalRead = 0
-                while (totalRead < 20) {
-                    val n = input.read(header, totalRead, 20 - totalRead)
-                    if (n <= 0) break
-                    totalRead += n
-                }
-                if (totalRead < 20) return@use false
-                if (
-                    header[0] != 0x7F.toByte() ||
-                    header[1] != 'E'.code.toByte() ||
-                    header[2] != 'L'.code.toByte() ||
-                    header[3] != 'F'.code.toByte()
-                ) {
-                    return@use false
-                }
-                val eiClass = header[4].toInt() and 0xFF // 1=ELFCLASS32, 2=ELFCLASS64
-                val eiData = header[5].toInt() and 0xFF // 1=ELFDATA2LSB (little-endian)
-                if (eiData != 1) return@use false
-                val eType = (header[16].toInt() and 0xFF) or ((header[17].toInt() and 0xFF) shl 8)
-                if (eType != 3) return@use false // ET_DYN
-                val eMachine = (header[18].toInt() and 0xFF) or ((header[19].toInt() and 0xFF) shl 8)
-                when (expectedAbi) {
-                    "arm64-v8a" -> eiClass == 2 && eMachine == 183
-                    "armeabi-v7a" -> eiClass == 1 && eMachine == 40
-                    "x86_64" -> eiClass == 2 && eMachine == 62
-                    "x86" -> eiClass == 1 && eMachine == 3
-                    else -> false
-                }
-            }
-        }.getOrDefault(false)
-    }
+    internal fun isValidElfFile(file: File, expectedAbi: String): Boolean =
+        PluginArchiveExtractor.isValidElfFile(file, expectedAbi)
 
     /** 原子将现有有效 `.so` 备份为 `.bak`，绝不修改正在 mmap 的原 inode。 */
     internal fun backupExistingSharedLibrary(target: File) {
-        if (!target.exists() || !target.isFile || target.length() <= 0L || !isValidElfFile(target)) return
-        val parent = target.parentFile ?: return
-        val bak = File(parent, "${target.name}.bak")
-        val tmpBak = File(parent, ".${target.name}.${System.nanoTime()}.bak.tmp")
-        try {
-            target.inputStream().buffered().use { input ->
-                tmpBak.outputStream().buffered().use { out -> input.copyTo(out) }
-            }
-            if (!tmpBak.renameTo(bak)) {
-                tmpBak.copyTo(bak, overwrite = true)
-                tmpBak.delete()
-            }
-        } catch (e: Exception) {
-            runCatching { tmpBak.delete() }
-            LogManager.logWarn(TAG, "Failed to backup existing library ${target.name}: ${e.message}")
+        PluginArchiveExtractor.backupExistingSharedLibrary(target, deviceAbi) { msg ->
+            LogManager.logWarn(TAG, msg)
         }
     }
 
@@ -139,12 +85,17 @@ object PluginManager {
                 val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.rollback.tmp")
                 try {
                     bak.copyTo(staged, overwrite = true)
+                    // Android 14+ SAFER_DYNAMIC_CODE_LOADING：在原子 rename 前即设为只读，消除可写窗口
+                    runCatching { staged.setWritable(false, false) }
                     if (!staged.renameTo(dest)) {
                         throw java.io.IOException("无法原子回滚共享库: ${dest.name}")
                     }
                     runCatching { dest.setWritable(false, false) }
                 } catch (e: Exception) {
-                    runCatching { staged.delete() }
+                    runCatching {
+                        staged.setWritable(true, false)
+                        staged.delete()
+                    }
                     throw e
                 }
                 // 回滚后清除 .source_url 与已消费的 .bak，避免被误判为当前 URL 缓存或重复回滚循环
@@ -158,13 +109,9 @@ object PluginManager {
         }
 
     private fun stageAndReplaceSo(staged: File, dest: File) {
-        require(isValidElfFile(staged)) { "无效的共享库文件（非 ELF 格式）: ${dest.name}" }
-        backupExistingSharedLibrary(dest)
-        if (!staged.renameTo(dest)) {
-            throw java.io.IOException("无法原子替换共享库: ${dest.name}")
+        PluginArchiveExtractor.stageAndReplaceSo(staged, dest, deviceAbi) { msg ->
+            LogManager.logWarn(TAG, msg)
         }
-        // Android 14+ SAFER_DYNAMIC_CODE_LOADING 要求动态加载的 .so 不可写
-        runCatching { dest.setWritable(false, false) }
     }
 
     /**
@@ -222,12 +169,15 @@ object PluginManager {
             try {
                 stream.use { input ->
                     staged.outputStream().buffered().use { out ->
-                        copyBounded(input, out, MAX_EXTRACTED_SO_BYTES)
+                        PluginArchiveExtractor.copyBounded(input, out, PluginArchiveExtractor.MAX_EXTRACTED_SO_BYTES)
                     }
                 }
                 stageAndReplaceSo(staged, dest)
             } catch (e: Exception) {
-                runCatching { staged.delete() }
+                runCatching {
+                    staged.setWritable(true, false)
+                    staged.delete()
+                }
                 throw e
             }
             LogManager.logInfo(TAG, "Installed plugin '$pluginName' from stream")
@@ -287,7 +237,7 @@ object PluginManager {
                     },
                 )
 
-                val isGz = detectFormat(url) == "gz"
+                val isGz = PluginArchiveExtractor.detectFormat(url) == "gz"
                 val dest = getInstalledPath(context, pluginName)
                 dest.parentFile?.mkdirs()
                 val staged = File(dest.parentFile, ".${dest.name}.${System.nanoTime()}.tmp")
@@ -295,7 +245,7 @@ object PluginManager {
                     if (isGz) {
                         GZIPInputStream(tempFile.inputStream().buffered()).use { gis ->
                             staged.outputStream().buffered().use { out ->
-                                copyBounded(gis, out, MAX_EXTRACTED_SO_BYTES)
+                                PluginArchiveExtractor.copyBounded(gis, out, PluginArchiveExtractor.MAX_EXTRACTED_SO_BYTES)
                             }
                         }
                     } else {
@@ -303,7 +253,10 @@ object PluginManager {
                     }
                     stageAndReplaceSo(staged, dest)
                 } catch (e: Exception) {
-                    runCatching { staged.delete() }
+                    runCatching {
+                        staged.setWritable(true, false)
+                        staged.delete()
+                    }
                     throw e
                 }
 
@@ -422,7 +375,7 @@ object PluginManager {
             val isLocal =
                 url.startsWith("data://") || url.startsWith("sdcard://") ||
                     url.startsWith("cache://") || url.startsWith("file://")
-            val format = detectFormat(url)
+            val format = PluginArchiveExtractor.detectFormat(url)
 
             val sourceFile =
                 if (isLocal) {
@@ -431,7 +384,7 @@ object PluginManager {
                     val tempFile =
                         File(context.cacheDir, "plugin_download_${pluginName}_${System.nanoTime()}")
                     try {
-                        downloadToTempFile(url, proxyAddress, tempFile)
+                        downloadToTempFile(url, pluginName, proxyAddress, tempFile)
                     } catch (e: Exception) {
                         tempFile.delete()
                         throw e
@@ -446,8 +399,8 @@ object PluginManager {
                 val soFile =
                     when (format) {
                         "so" -> sourceFile
-                        "zip" -> extractSoFromZip(sourceFile, extractWorkDir)
-                        "gz" -> extractSoFromGzip(sourceFile, extractWorkDir)
+                        "zip" -> PluginArchiveExtractor.extractSoFromZip(sourceFile, extractWorkDir, deviceAbi)
+                        "gz" -> PluginArchiveExtractor.extractSoFromGzip(sourceFile, extractWorkDir)
                         else -> throw IllegalArgumentException("Unsupported file format: $format")
                     }
 
@@ -460,18 +413,7 @@ object PluginManager {
             }
         }
 
-    private fun detectFormat(url: String): String {
-        val path = url.substringBefore("?").substringAfterLast("/")
-        return when {
-            path.endsWith(".zip", ignoreCase = true) -> "zip"
-            path.endsWith(".gz", ignoreCase = true) -> "gz"
-            path.endsWith(".gzip", ignoreCase = true) -> "gz"
-            path.endsWith(".so", ignoreCase = true) -> "so"
-            else -> "so"
-        }
-    }
-
-    private suspend fun downloadToTempFile(url: String, proxyAddress: String?, dest: File) {
+    private suspend fun downloadToTempFile(url: String, pluginName: String, proxyAddress: String?, dest: File) {
         HttpDownloader.downloadToFileSuspend(
             url,
             dest,
@@ -479,100 +421,13 @@ object PluginManager {
                 connectTimeoutMs = 30_000L,
                 readTimeoutMs = 30_000L,
                 proxyAddress = proxyAddress,
-                tag = "plugin_download",
+                tag = "plugin_$pluginName",
             ),
         )
     }
 
-    internal fun extractSoFromZip(zipFile: File, tempDir: File, targetAbi: String = deviceAbi): File {
-        tempDir.mkdirs()
-        // 第一遍扫描全部 .so 条目，优先定位包含 targetAbi 路径段的共享库
-        var abiMatchedEntry: String? = null
-        var fallbackSoEntry: String? = null
-        var hasAnyKnownAbiDir = false
-        var entryCount = 0
-        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (++entryCount > MAX_ZIP_ENTRIES) {
-                    throw IOException("ZIP archive exceeds maximum entry limit ($MAX_ZIP_ENTRIES)")
-                }
-                if (!entry.isDirectory && entry.name.endsWith(".so", ignoreCase = true)) {
-                    val segments = entry.name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
-                    val dirSegments = segments.dropLast(1)
-                    if (dirSegments.any { it.equals(targetAbi, ignoreCase = true) }) {
-                        if (abiMatchedEntry == null) abiMatchedEntry = entry.name
-                    }
-                    if (dirSegments.any { seg -> KNOWN_ABIS.any { it.equals(seg, ignoreCase = true) } }) {
-                        hasAnyKnownAbiDir = true
-                    }
-                    if (fallbackSoEntry == null) fallbackSoEntry = entry.name
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-        val selectedEntry =
-            abiMatchedEntry
-                ?: if (!hasAnyKnownAbiDir) {
-                    fallbackSoEntry
-                } else {
-                    throw FileNotFoundException("ZIP archive does not contain a .so for ABI '$targetAbi'")
-                }
-                ?: throw FileNotFoundException("ZIP archive does not contain a .so file")
-
-        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory && entry.name == selectedEntry) {
-                    val safeName = File(entry.name.replace('\\', '/')).name.ifEmpty { "extracted.so" }
-                    val outFile = File(tempDir, safeName)
-                    try {
-                        outFile.outputStream().buffered().use { out ->
-                            copyBounded(zis, out, MAX_EXTRACTED_SO_BYTES)
-                        }
-                    } catch (t: Throwable) {
-                        runCatching { outFile.delete() }
-                        throw t
-                    }
-                    return outFile
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-        throw FileNotFoundException("ZIP archive does not contain selected .so entry: $selectedEntry")
-    }
-
-    private fun extractSoFromGzip(gzFile: File, tempDir: File): File {
-        tempDir.mkdirs()
-        val outFile = File(tempDir, "extracted.so")
-        try {
-            GZIPInputStream(gzFile.inputStream().buffered()).use { gis ->
-                outFile.outputStream().buffered().use { out ->
-                    copyBounded(gis, out, MAX_EXTRACTED_SO_BYTES)
-                }
-            }
-        } catch (t: Throwable) {
-            runCatching { outFile.delete() }
-            throw t
-        }
-        return outFile
-    }
-
-    private fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long) {
-        val buf = ByteArray(16 * 1024)
-        var total = 0L
-        while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            total += n
-            if (total > maxBytes) {
-                throw IOException("Extracted plugin exceeds size limit (${maxBytes / (1024 * 1024)} MB)")
-            }
-            output.write(buf, 0, n)
-        }
-    }
+    internal fun extractSoFromZip(zipFile: File, tempDir: File, targetAbi: String = deviceAbi): File =
+        PluginArchiveExtractor.extractSoFromZip(zipFile, tempDir, targetAbi)
 
     // ── helpers ──────────────────────────────────────────────────────────────
 

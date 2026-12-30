@@ -50,6 +50,7 @@ internal class LinkNetworkMonitor(
     @Volatile
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val networkEventEpoch = AtomicLong(0L)
+    private val pendingReconnectActiveLinks = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
     var isNetworkAvailable = false
@@ -134,13 +135,13 @@ internal class LinkNetworkMonitor(
                     onResetAllFailureCounts()
 
                     val hasNetwork = connectivityManager.activeNetwork != null
-                    LogManager.logWarn("LINK", "Network lost (net=$network, active=$hasNetwork)")
                     isNetworkAvailable = hasNetwork
                     var switchedOnLost = false
                     if (!hasNetwork) {
                         lastWifiBssid = null
                         lastActiveNetworkHandle = null
                         lastIpv4Signature = null
+                        LogManager.logWarn("LINK", "Network lost (net=$network, active=false)")
                     } else {
                         // 仍有活跃网络时核对物理句柄与传输是否已切换（如 WiFi 断开时系统已切到蜂窝），
                         // 避免更新缓存后吞掉紧随其后的 onAvailable 切网事件；VPN 断开且物理网未变则不触发重连。
@@ -159,6 +160,12 @@ internal class LinkNetworkMonitor(
                             )
                         if (newHandle != null) {
                             lastActiveNetworkHandle = newHandle
+                        }
+                        if (switchedOnLost) {
+                            LogManager.logInfo("LINK", "Network lost (net=$network, active=true, switched=true)")
+                        } else {
+                            // VPN TUN 销毁等非物理切网回调不产生 WARN 噪声
+                            LogManager.logDebug("LINK", "Network lost (net=$network, active=true, switched=false)")
                         }
                     }
                     // 断连清理由 updateNetworkType 在单队列中按 epoch 复核后执行一次，避免双投递与复网竞态
@@ -325,6 +332,9 @@ internal class LinkNetworkMonitor(
 
         LogManager.logDebug("LINK", "Network type: $currentNetworkType")
         _networkStateVersion.update { it + 1 }
+        if (reconnectActiveLinks) {
+            pendingReconnectActiveLinks.set(true)
+        }
 
         // 统一在后台单队列中执行网络详情查询、统计刷新、HTTP 连接池驱逐及链路的断连/重连，避免阻塞 ConnectivityThread
         onRunAsync {
@@ -342,13 +352,14 @@ internal class LinkNetworkMonitor(
                 if (networkEventEpoch.get() != eventEpoch || connectivityManager.activeNetwork != null) {
                     return@onRunAsync
                 }
+                pendingReconnectActiveLinks.set(false)
                 onDisconnectAll()
                 InputManager.stopAllLinkBased()
                 InputManager.stopAllUdp2Raw()
                 return@onRunAsync
             }
             if (networkEventEpoch.get() != eventEpoch) return@onRunAsync
-            if (reconnectActiveLinks) {
+            if (pendingReconnectActiveLinks.getAndSet(false)) {
                 onReconnectActiveLinks()
             }
             onCheckAllLinkConditions()
@@ -358,6 +369,7 @@ internal class LinkNetworkMonitor(
 
     fun unregisterCallback(ctx: Context) {
         networkEventEpoch.incrementAndGet()
+        pendingReconnectActiveLinks.set(false)
         val cb = networkCallback
         networkCallback = null
         try {

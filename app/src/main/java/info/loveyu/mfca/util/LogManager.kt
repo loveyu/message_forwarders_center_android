@@ -577,14 +577,20 @@ object LogManager {
         val content = buildString {
             appendLine("time=${fileDateFormat.format(Instant.now())}")
             appendLine("event=$event")
-            appendLine("reason=$reason")
+            appendLine("reason=${SensitiveRedactor.redactText(reason)}")
             extras.toSortedMap().forEach { (key, value) ->
-                appendLine("$key=$value")
+                val safeValue =
+                    if (SensitiveRedactor.isSensitiveHeader(key)) {
+                        "***"
+                    } else {
+                        SensitiveRedactor.redactText(value)
+                    }
+                appendLine("$key=$safeValue")
             }
             throwable?.let {
                 appendLine()
                 appendLine("stacktrace:")
-                appendLine(Log.getStackTraceString(it))
+                appendLine(SensitiveRedactor.redactText(Log.getStackTraceString(it)))
             }
             appendLine()
             appendLine("recentLogs:")

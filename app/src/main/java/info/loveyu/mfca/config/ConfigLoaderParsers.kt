@@ -417,7 +417,7 @@ internal fun parseLinkOutputs(link: Any?): List<LinkOutputConfig> {
             LinkOutputConfig(
                 name = map["name"] as? String ?: return@mapNotNull null,
                 linkIds = parseStringOrList(map["linkId"]).also { if (it.isEmpty()) return@mapNotNull null },
-                role = parseLinkRole(map["role"] as? String),
+                role = parseLinkRole(map["role"] as? String, default = info.loveyu.mfca.config.models.LinkRole.producer),
                 topic = map["topic"] as? String,
                 qos = (map["qos"] as? Number)?.toInt(),
                 retain = map["retain"] as? Boolean ?: false,

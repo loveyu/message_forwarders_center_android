@@ -16,6 +16,7 @@ import info.loveyu.mfca.m2m.models.M2mLogLevel
 import info.loveyu.mfca.m2m.models.M2mRuntimeStatus
 import info.loveyu.mfca.m2m.models.M2mUiState
 import info.loveyu.mfca.m2m.process.M2mProcessManager
+import info.loveyu.mfca.m2m.util.AutoDownloadOutcome
 import info.loveyu.mfca.m2m.util.MfcaM2mLogLevelApplier
 import info.loveyu.mfca.m2m.util.MfcaM2mNotificationHelper
 import info.loveyu.mfca.m2m.util.MfcaM2mPhysicalNetworkTracker
@@ -23,8 +24,12 @@ import info.loveyu.mfca.m2m.util.MfcaM2mRetryHandler
 import info.loveyu.mfca.m2m.util.MfcaM2mTunHelper
 import info.loveyu.mfca.m2m.util.autoDownloadFirstMatch
 import info.loveyu.mfca.m2m.util.dispatchDestroyCleanupAsync
+import info.loveyu.mfca.m2m.util.handleRuntimeFailureLocked
+import info.loveyu.mfca.m2m.util.releaseStartupBindingsOnAbort
 import info.loveyu.mfca.m2m.util.startBridgeProcessLocked
 import info.loveyu.mfca.m2m.util.startCoreProcessLocked
+import info.loveyu.mfca.m2m.util.stopRuntimeLocked
+import info.loveyu.mfca.m2m.util.teardownRuntimeResources
 import info.loveyu.mfca.plugin.M2mPluginCore
 import info.loveyu.mfca.util.LogManager
 import kotlinx.coroutines.CoroutineScope
@@ -86,17 +91,16 @@ class MfcaM2mService : VpnService() {
             }
 
             ACTION_DISABLE -> {
-                if (!MfcaM2mNotificationHelper.startVpnForeground(this)) {
-                    runtimeSessionId = 0L
-                    M2mConfigCacheManager.cancelDownload()
-                    M2mCoreManager.cancelDownload()
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
                 // 立即失效当前会话并打断任何在途慢下载，防止弱网下载持锁阻塞停机响应
                 runtimeSessionId = 0L
                 M2mConfigCacheManager.cancelDownload()
                 M2mCoreManager.cancelDownload()
+                if (!MfcaM2mNotificationHelper.startVpnForeground(this)) {
+                    M2mManager.setEnabled(false)
+                    stopResourcesAsync(clearState = true)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 serviceScope.launch {
                     runtimeMutex.withLock {
                         stopRuntimeLocked(disableVpn = true, stopService = true)
@@ -152,15 +156,20 @@ class MfcaM2mService : VpnService() {
     private suspend fun syncRuntimeLocked(forceRestart: Boolean, isRetry: Boolean) {
         val currentState = M2mManager.state.value
         val activeName = M2mManager.getSelectedCandidate()?.config?.name
-        val candidateName = activeName ?: "?"
+        val syncTargetName =
+            activeName
+                ?: currentState.candidates.firstOrNull {
+                    it.config.enabled && it.networkMatched && !it.configCacheState.isCached
+                }?.config?.name
+        val candidateName = syncTargetName ?: "?"
         LogManager.logDebug("VPN", "syncRuntime: candidate=$candidateName, forceRestart=$forceRestart, isRetry=$isRetry")
         if (!currentState.isEnabled) {
             retryHandler.resetForActiveSync("m2m disabled")
             stopRuntimeLocked(disableVpn = false, stopService = false)
             return
         }
-        // 被动定时 tick 同步不打断同一候选的退避重试，也不轰炸已在当前网络耗尽重试的候选
-        if (!isRetry && !forceRestart && retryHandler.shouldSkipPassiveSync(activeName, currentState.currentNetworkSummary)) {
+        // 被动定时 tick 同步不打断同一候选的退避重试，也不轰炸已在当前网络耗尽重试/自动下载失败的候选
+        if (!isRetry && !forceRestart && retryHandler.shouldSkipPassiveSync(syncTargetName, currentState.currentNetworkSummary)) {
             LogManager.logDebug("VPN", "Skipping passive sync for $candidateName while retry/exhausted backoff is active")
             return
         }
@@ -171,6 +180,7 @@ class MfcaM2mService : VpnService() {
         val current = M2mProcessManager.current()
         val currentBridge = M2mBridgeProcessManager.current()
         var selected = M2mManager.getSelectedCandidate()
+        var autoDownloadFailed: AutoDownloadOutcome.Failed? = null
         if (selected == null) {
             // 地铁隧道等短暂无网络场景下，保留当前运行态不拆 TUN、不关闭全局开关，等待网络恢复
             if (!M2mManager.state.value.hasActiveNetwork && (current != null || currentBridge != null)) {
@@ -178,11 +188,26 @@ class MfcaM2mService : VpnService() {
                 return
             }
             LogManager.logWarn("VPN", "No available candidate selected, attempting auto-download")
-            autoDownloadFirstMatch()
+            val outcome = autoDownloadFirstMatch()
+            if (outcome is AutoDownloadOutcome.Failed) {
+                autoDownloadFailed = outcome
+            }
             selected = M2mManager.getSelectedCandidate()
         }
 
         if (selected == null) {
+            if (autoDownloadFailed != null) {
+                retryHandler.markExhausted(autoDownloadFailed.candidateName, M2mManager.state.value.currentNetworkSummary)
+                if (current != null || currentBridge != null || tunInterface != null) {
+                    teardownRuntimeResources()
+                }
+                M2mManager.clearRunningCandidate(
+                    M2mRuntimeStatus.error,
+                    "自动下载 ${autoDownloadFailed.candidateName} 配置失败: ${autoDownloadFailed.message}",
+                )
+                MfcaM2mNotificationHelper.updateNotification(this)
+                return
+            }
             if (!M2mManager.state.value.hasVpnConfig) {
                 LogManager.logWarn("VPN", "No m2m config present, stopping and disabling VPN")
                 stopRuntimeLocked(disableVpn = true, stopService = true)
@@ -228,8 +253,12 @@ class MfcaM2mService : VpnService() {
         }
 
         if (current != null || currentBridge != null || tunInterface != null) {
-            LogManager.logInfo("VPN", "Stopping previous runtime (${current?.candidateName}) before starting ${selected.config.name}")
-            M2mManager.updateRuntimeStatus(M2mRuntimeStatus.stopping, "Stopping ${selected.config.name}")
+            val previousName =
+                current?.candidateName
+                    ?: currentBridge?.candidateName
+                    ?: M2mManager.state.value.runningCandidateName
+            LogManager.logInfo("VPN", "Stopping previous runtime ($previousName) before starting ${selected.config.name}")
+            M2mManager.updateRuntimeStatus(M2mRuntimeStatus.stopping, "Stopping ${previousName ?: selected.config.name}")
             MfcaM2mNotificationHelper.updateNotification(this)
             stopRuntimeLocked(disableVpn = false, stopService = false)
         }
@@ -291,6 +320,7 @@ class MfcaM2mService : VpnService() {
         if (runtimeSessionId != sessionId || !M2mManager.state.value.isEnabled) {
             M2mProcessManager.stop(expectedGeneration = runningCore.generation)
             activeCoreGeneration = null
+            releaseStartupBindingsOnAbort()
             return
         }
 
@@ -340,6 +370,7 @@ class MfcaM2mService : VpnService() {
             closeTunInterface()
             M2mProcessManager.stop(expectedGeneration = runningCore.generation)
             activeCoreGeneration = null
+            releaseStartupBindingsOnAbort()
             M2mManager.onTunDestroyed()
             return
         }
@@ -359,70 +390,8 @@ class MfcaM2mService : VpnService() {
         LogManager.logInfo("VPN", "VPN runtime started for ${runningCore.candidateName}")
     }
 
-    private fun stopRuntimeLocked(
-        disableVpn: Boolean,
-        stopService: Boolean,
-        idleMessage: String? = null,
-    ) {
-        val runningName = M2mManager.state.value.runningCandidateName
-        LogManager.logInfo("VPN", "Stopping runtime: candidate=$runningName, disableVpn=$disableVpn, stopService=$stopService")
-        retryHandler.cancelPendingRetry("runtime stopping")
-        runtimeSessionId = 0L
-        clearPendingLogLevel()
-        M2mConfigCacheManager.cancelDownload()
-        M2mCoreManager.cancelDownload()
-        val stopped = teardownRuntimeResources()
-        if (disableVpn) {
-            retryHandler.retryAttempts = 0
-            M2mManager.setEnabled(false)
-        } else {
-            M2mManager.clearRunningCandidate(
-                status = M2mRuntimeStatus.idle,
-                message = idleMessage ?: if (stopped == null) "m2m 已停止" else "Stopped $stopped",
-            )
-        }
-        if (stopService) {
-            LogManager.logInfo("VPN", "Stopping MfcaM2mService (foreground+self)")
-            stopForeground(STOP_FOREGROUND_DETACH)
-            stopSelf()
-        } else {
-            MfcaM2mNotificationHelper.updateNotification(this)
-        }
-    }
-
-    /** 严格逆序回收底层运行资源：先 bridge → TUN → core（内部先关连接），最后释放保护钩子与状态。 */
-    private fun teardownRuntimeResources(): String? {
-        val bridgeStopped = M2mBridgeProcessManager.stop()
-        activeBridgeGeneration = null
-        closeTunInterface()
-        val coreStopped = M2mProcessManager.stop()
-        activeCoreGeneration = null
-        physicalNetworkTracker.unregister()
-        ownedProtector = null
-        M2mPluginCore.socketProtector = null
-        M2mManager.onTunDestroyed()
-        return coreStopped ?: bridgeStopped
-    }
-
     internal suspend fun handleUnexpectedRuntimeExit(candidateName: String, sessionId: Long, message: String) =
         runtimeMutex.withLock { handleRuntimeFailureLocked(candidateName, sessionId, message) }
-
-    internal suspend fun handleRuntimeFailureLocked(candidateName: String, sessionId: Long, message: String) {
-        if (sessionId == 0L || sessionId != runtimeSessionId) {
-            LogManager.logDebug("VPN", "Ignoring stale runtime failure for $candidateName (sessionId=$sessionId, active=$runtimeSessionId)")
-            return
-        }
-        val retryReason = retryHandler.nextRetryReason(candidateName, sessionId)
-        LogManager.logError("VPN", "Runtime failure for $candidateName: $message (retryReason=$retryReason)")
-        runtimeSessionId = 0L
-        teardownRuntimeResources()
-        if (retryReason == null) {
-            LogManager.logWarn("VPN", "Scheduling retry #${retryHandler.retryAttempts + 1} for $candidateName")
-            retryHandler.scheduleRetry(candidateName, message)
-        } else {
-            retryHandler.handleExhaustedFailure(candidateName, retryReason, message)
-        }
-    }
 
     internal fun closeTunInterface() {
         MfcaM2mTunHelper.close(tunInterface)
@@ -472,7 +441,11 @@ class MfcaM2mService : VpnService() {
         }
 
         fun sync(context: Context, forceRestart: Boolean = false) {
-            ContextCompat.startForegroundService(context, refreshIntent(context, forceRestart))
+            try {
+                ContextCompat.startForegroundService(context, refreshIntent(context, forceRestart))
+            } catch (e: Exception) {
+                LogManager.logWarn("VPN", "Failed to start MfcaM2mService sync: ${e.message}")
+            }
         }
     }
 }

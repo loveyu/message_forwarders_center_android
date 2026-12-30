@@ -31,10 +31,10 @@ class M2mPluginCore : PluginCore {
     }
 
     override fun stop() {
-        if (loaded) nativeStop()
+        if (loaded) runCatching { nativeStop() }
     }
 
-    override fun isRunning(): Boolean = loaded && nativeIsRunning()
+    override fun isRunning(): Boolean = loaded && runCatching { nativeIsRunning() }.getOrDefault(false)
 
     /**
      * Enable or disable socket protection via VpnService.protect().
@@ -43,7 +43,7 @@ class M2mPluginCore : PluginCore {
      */
     fun setSocketProtector(enabled: Boolean) {
         if (loaded) {
-            nativeSetSocketProtector(enabled)
+            runCatching { nativeSetSocketProtector(enabled) }
         }
     }
 

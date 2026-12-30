@@ -25,6 +25,11 @@ fun generateThemeSwitchScript(isDarkTheme: Boolean): String {
 }
 
 fun wrapHtml(title: String, content: String, isDarkTheme: Boolean): String {
+    val trimmedLower = content.trimStart().lowercase()
+    // 已是完整 HTML 文档时直接透传，避免双重 HTML 套壳与重复拉取脚本
+    if (trimmedLower.startsWith("<!doctype") || trimmedLower.startsWith("<html")) {
+        return content
+    }
     val colors = if (isDarkTheme) {
         ThemeColors(
             bgColor = "#1e1e1e", textColor = "#d4d4d4", codeBg = "#2d2d2d",
@@ -162,8 +167,12 @@ document.addEventListener('click', function(e) {
         Android.onLinkClick(link.href);
     }
 });
-hljs.highlightAll();
-marked.setOptions({ breaks: true, gfm: true });
+if (typeof hljs !== 'undefined') {
+    hljs.highlightAll();
+}
+if (typeof marked !== 'undefined') {
+    marked.setOptions({ breaks: true, gfm: true });
+}
 document.querySelectorAll('pre code').forEach(function(block) {
     var btn = document.createElement('button');
     btn.className = 'copy-btn';
@@ -174,9 +183,6 @@ document.querySelectorAll('pre code').forEach(function(block) {
         setTimeout(function() { btn.textContent = 'Copy'; }, 2000);
     };
     block.parentNode.appendChild(btn);
-});
-document.querySelectorAll('div.\\"language-').forEach(function(div) {
-    // fix any legacy rendering
 });
 </script>
 </body>
@@ -200,11 +206,18 @@ private fun renderContent(content: String): String {
 <script>
 var md = document.getElementById('md-content');
 if (md) {
-    var html = marked.parse(md.textContent || '');
     var container = document.createElement('div');
-    container.innerHTML = html;
+    if (typeof marked !== 'undefined') {
+        container.innerHTML = marked.parse(md.textContent || '');
+    } else {
+        var fallbackPre = document.createElement('pre');
+        fallbackPre.textContent = md.textContent || '';
+        container.appendChild(fallbackPre);
+    }
     md.replaceWith(container);
-    hljs.highlightAll();
+    if (typeof hljs !== 'undefined') {
+        hljs.highlightAll();
+    }
     container.querySelectorAll('pre code').forEach(function(block) {
         var btn = document.createElement('button');
         btn.className = 'copy-btn';

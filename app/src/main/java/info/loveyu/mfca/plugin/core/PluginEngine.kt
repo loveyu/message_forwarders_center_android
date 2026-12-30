@@ -16,11 +16,13 @@ import java.io.File
 
 class PluginEngine(
     private val context: Context,
-    private val prefix: String,
+    internal val prefix: String,
     private val slotFactory: (Int) -> PluginBase,
 ) {
     companion object {
         const val MAX_SLOTS = 10
+        // 进程级已 dlopen 的 .so 路径集合，配置热重载新建 PluginEngine 时仍可准确识别需重启进程的替换更新
+        private val loadedSoPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     }
 
     private val plugins = arrayOfNulls<PluginBase?>(MAX_SLOTS)
@@ -62,7 +64,9 @@ class PluginEngine(
             if (PluginManager.isInstalledFrom(context, pluginName, cfg.url)) {
                 continue
             }
-            val alreadyLoaded = plugins[cfg.slot] != null
+            val installedPath = getInstalledPath(cfg.slot)
+            val canonicalInstalledPath = runCatching { installedPath.canonicalPath }.getOrDefault(installedPath.absolutePath)
+            val alreadyLoaded = plugins[cfg.slot] != null || canonicalInstalledPath in loadedSoPaths
             try {
                 runBlocking(Dispatchers.IO) {
                     PluginManager.installPlugin(
@@ -103,6 +107,7 @@ class PluginEngine(
             if (plugins[slot] != null) return true
             val plugin = slotFactory(slot)
             plugin.load(soFile.absolutePath)
+            loadedSoPaths.add(runCatching { soFile.canonicalPath }.getOrDefault(soFile.absolutePath))
             slotCaps[slot] = plugin.getCapabilities()
             plugins[slot] = plugin
             slotErrors[slot] = null
@@ -287,126 +292,22 @@ class PluginEngine(
     fun processSerial(
         inputJsonBuilder: (Int, PluginAppliedResult?) -> String,
         slots: List<Int>,
-    ): PluginAppliedResult? {
-        var result: PluginAppliedResult? = null
-        for (slot in slots.sorted()) {
-            if (slot !in 0 until MAX_SLOTS) continue
-            val plugin = plugins[slot] ?: continue
-            if (slotCaps[slot] and PluginBase.CAP_FRONT == 0) {
-                LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_FRONT not set")
-                continue
-            }
-            val inputJson = inputJsonBuilder(slot, result)
-            val output = processSlot(slot, inputJson) ?: continue
-            collectLogs(slot, output)
-            when (parseAction(output)) {
-                PluginAction.MODIFY -> {
-                    slotStats[slot].modifyCount++
-                    result = applyResult(result, output)
-                }
-                PluginAction.DROP -> {
-                    slotStats[slot].dropCount++
-                    flushLogs()
-                    return PluginAppliedResult(dropped = true)
-                }
-                PluginAction.PASS -> {
-                    slotStats[slot].passCount++
-                }
-            }
-        }
-        flushLogs()
-        return result
-    }
+    ): PluginAppliedResult? = runFrontSlots(slots, inputJsonBuilder)
 
     fun processParallel(
         baseJson: String,
         slots: List<Int>,
-    ): PluginAppliedResult? {
-        var result: PluginAppliedResult? = null
-        for (slot in slots.sorted()) {
-            if (slot !in 0 until MAX_SLOTS) continue
-            val plugin = plugins[slot] ?: continue
-            if (slotCaps[slot] and PluginBase.CAP_FRONT == 0) {
-                LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_FRONT not set")
-                continue
-            }
-            val output = processSlot(slot, baseJson) ?: continue
-            collectLogs(slot, output)
-            when (parseAction(output)) {
-                PluginAction.MODIFY -> {
-                    slotStats[slot].modifyCount++
-                    result = applyResult(result, output)
-                }
-                PluginAction.DROP -> {
-                    slotStats[slot].dropCount++
-                    flushLogs()
-                    return PluginAppliedResult(dropped = true)
-                }
-                PluginAction.PASS -> {
-                    slotStats[slot].passCount++
-                }
-            }
-        }
-        flushLogs()
-        return result
-    }
+    ): PluginAppliedResult? = runFrontSlots(slots) { _, _ -> baseJson }
 
     fun processRearSerial(
         inputJsonBuilder: (Int, PluginAppliedResult?) -> String,
         slots: List<Int>,
-    ): PluginAppliedResult? {
-        var result: PluginAppliedResult? = null
-        for (slot in slots.sorted()) {
-            if (slot !in 0 until MAX_SLOTS) continue
-            val plugin = plugins[slot] ?: continue
-            if (slotCaps[slot] and PluginBase.CAP_REAR == 0) {
-                LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_REAR not set")
-                continue
-            }
-            val inputJson = inputJsonBuilder(slot, result)
-            val output = processSlot(slot, inputJson) ?: continue
-            collectLogs(slot, output)
-            when (parseAction(output)) {
-                PluginAction.MODIFY -> {
-                    slotStats[slot].modifyCount++
-                    result = applyResult(result, output)
-                }
-                PluginAction.PASS, PluginAction.DROP -> {
-                    slotStats[slot].passCount++
-                }
-            }
-        }
-        flushLogs()
-        return result
-    }
+    ): PluginAppliedResult? = runRearSlots(slots, inputJsonBuilder)
 
     fun processRearParallel(
         baseJson: String,
         slots: List<Int>,
-    ): PluginAppliedResult? {
-        var result: PluginAppliedResult? = null
-        for (slot in slots.sorted()) {
-            if (slot !in 0 until MAX_SLOTS) continue
-            val plugin = plugins[slot] ?: continue
-            if (slotCaps[slot] and PluginBase.CAP_REAR == 0) {
-                LogManager.logWarn("$prefix.Plugin", "Slot $slot CAP_REAR not set")
-                continue
-            }
-            val output = processSlot(slot, baseJson) ?: continue
-            collectLogs(slot, output)
-            when (parseAction(output)) {
-                PluginAction.MODIFY -> {
-                    slotStats[slot].modifyCount++
-                    result = applyResult(result, output)
-                }
-                PluginAction.PASS, PluginAction.DROP -> {
-                    slotStats[slot].passCount++
-                }
-            }
-        }
-        flushLogs()
-        return result
-    }
+    ): PluginAppliedResult? = runRearSlots(slots) { _, _ -> baseJson }
 
     fun isLoaded(slot: Int): Boolean = slot in 0 until MAX_SLOTS && plugins[slot] != null
 
@@ -438,7 +339,7 @@ class PluginEngine(
 
     // ── internal ──
 
-    private fun processSlot(slot: Int, json: String): String? {
+    internal fun processSlot(slot: Int, json: String): String? {
         if (slot !in 0 until MAX_SLOTS) return null
         val lock = slotLocks[slot]
         lock.lock()
@@ -466,14 +367,14 @@ class PluginEngine(
         }
     }
 
-    private fun collectLogs(slot: Int, output: String) {
-        val entries = extractLogs(output) ?: return
+    internal fun collectLogs(slot: Int, output: String) {
+        val entries = PluginEngineCodec.extractLogs(output) ?: return
         synchronized(logLock) {
             pendingLogs.addAll(entries.map { slot to it })
         }
     }
 
-    private fun flushLogs() {
+    internal fun flushLogs() {
         val batch: List<Pair<Int, PluginLogEntry>>
         synchronized(logLock) {
             if (pendingLogs.isEmpty()) return
@@ -490,63 +391,6 @@ class PluginEngine(
                     else -> LogManager.logDebug(tag, entry.message)
                 }
             }
-        }
-    }
-
-    private fun parseAction(output: String): PluginAction {
-        return try {
-            val obj = JSONObject(output)
-            when (obj.optString("action", "modify").lowercase()) {
-                "pass" -> PluginAction.PASS
-                "drop" -> PluginAction.DROP
-                else -> PluginAction.MODIFY
-            }
-        } catch (_: Exception) {
-            PluginAction.MODIFY
-        }
-    }
-
-    private fun extractLogs(output: String): List<PluginLogEntry>? {
-        return try {
-            val obj = JSONObject(output)
-            val arr = obj.optJSONArray("logs") ?: return null
-            if (arr.length() == 0) return null
-            (0 until arr.length()).map { i ->
-                val e = arr.getJSONObject(i)
-                PluginLogEntry(
-                    level = e.optString("level", "info"),
-                    message = e.optString("message", ""),
-                )
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun applyResult(
-        current: PluginAppliedResult?,
-        output: String,
-    ): PluginAppliedResult? {
-        return try {
-            val obj = JSONObject(output)
-            val newDataB64 = obj.optString("dataBase64", "").takeIf { it.isNotEmpty() }
-            val newRespBody = obj.optString("responseBody", "").takeIf { it.isNotEmpty() }
-            PluginAppliedResult(
-                dataBase64 = newDataB64 ?: current?.dataBase64,
-                headers = obj.optJSONObject("headers")?.let { h ->
-                    (current?.headers ?: emptyMap()) + h.keys().asSequence().associateWith { h.optString(it) }
-                } ?: current?.headers,
-                metadata = obj.optJSONObject("metadata")?.let { m ->
-                    (current?.metadata ?: emptyMap()) + m.keys().asSequence().associateWith { m.optString(it) }
-                } ?: current?.metadata,
-                statusCode = obj.optInt("statusCode", -1).takeIf { it > 0 } ?: current?.statusCode,
-                responseBody = newRespBody ?: current?.responseBody,
-                responseHeaders = obj.optJSONObject("responseHeaders")?.let { rh ->
-                    (current?.responseHeaders ?: emptyMap()) + rh.keys().asSequence().associateWith { rh.optString(it) }
-                } ?: current?.responseHeaders,
-            )
-        } catch (_: Exception) {
-            current
         }
     }
 }

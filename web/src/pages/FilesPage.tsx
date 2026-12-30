@@ -79,7 +79,7 @@ export default function FilesPage() {
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ["debug-files", root, path],
-    queryFn: () => listDebugFiles(root, path),
+    queryFn: ({ signal }) => listDebugFiles(root, path, signal),
     enabled: Boolean(token) && !authRequired,
     retry: false,
   })
@@ -99,10 +99,13 @@ export default function FilesPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (item: DebugFileItem) => deleteDebugFile(root, item.path),
-    onSuccess: () => {
+    mutationFn: (vars: { item: DebugFileItem; targetRoot: string; targetDir: string }) =>
+      deleteDebugFile(vars.targetRoot, vars.item.path),
+    onSuccess: (_res, vars) => {
       message.success("已删除")
-      void queryClient.invalidateQueries({ queryKey: ["debug-files", root, path] })
+      void queryClient.invalidateQueries({
+        queryKey: ["debug-files", vars.targetRoot, vars.targetDir],
+      })
     },
     onError: (err: Error) => {
       message.error(err.message || "删除失败")
@@ -188,7 +191,9 @@ export default function FilesPage() {
             title={`确认删除 ${record.name}？`}
             okText="删除"
             cancelText="取消"
-            onConfirm={() => deleteMutation.mutate(record)}
+            onConfirm={() =>
+              deleteMutation.mutate({ item: record, targetRoot: root, targetDir: path })
+            }
           >
             <Button size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>

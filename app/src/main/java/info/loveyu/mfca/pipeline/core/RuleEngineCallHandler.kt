@@ -3,6 +3,7 @@ package info.loveyu.mfca.pipeline.core
 import android.content.Context
 import info.loveyu.mfca.config.models.CallConfig
 import info.loveyu.mfca.config.models.CallType
+import info.loveyu.mfca.output.internal.ShellOutput
 import info.loveyu.mfca.pipeline.expression.*
 import info.loveyu.mfca.shell.ShellCommandExecutor
 import info.loveyu.mfca.shell.ShellExecRequest
@@ -281,11 +282,22 @@ internal class RuleEngineCallHandler(
                 String(data, Charsets.UTF_8)
             }
         val env = linkedMapOf<String, String>()
-        env["FG_DATA"] = String(data, Charsets.UTF_8)
+        val rawText = String(data, Charsets.UTF_8)
+        env["FG_DATA"] =
+            if (rawText.length > ShellOutput.MAX_ENV_DATA_CHARS) {
+                rawText.take(ShellOutput.MAX_ENV_DATA_CHARS)
+            } else {
+                rawText
+            }
         headers.forEach { (k, v) ->
             val normalized = k.uppercase().replace(Regex("[^A-Z0-9_]"), "_").trim('_')
             if (normalized.isNotEmpty()) {
-                env["FG_HEADER_$normalized"] = v
+                env["FG_HEADER_$normalized"] =
+                    if (v.length > ShellOutput.MAX_ENV_HEADER_CHARS) {
+                        v.take(ShellOutput.MAX_ENV_HEADER_CHARS)
+                    } else {
+                        v
+                    }
             }
         }
         config.env.forEach { (k, vTpl) ->
@@ -377,9 +389,10 @@ internal class RuleEngineCallHandler(
         val mediaType = contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
         val requestBody = bodyStr.toRequestBody(mediaType)
 
+        val method = config.method.uppercase()
         val requestBuilder = Request.Builder().url(url)
         requestHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
-        requestBuilder.method(config.method, if (config.method == "GET" || config.method == "HEAD") null else requestBody)
+        requestBuilder.method(method, if (method == "GET" || method == "HEAD") null else requestBody)
 
         client.newCall(requestBuilder.build()).execute().use { response ->
             val responseCode = response.code

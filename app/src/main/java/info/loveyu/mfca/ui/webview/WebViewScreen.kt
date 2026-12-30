@@ -1,7 +1,7 @@
 package info.loveyu.mfca.ui.webview
 
 import android.annotation.SuppressLint
-import android.content.Intent
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
@@ -10,7 +10,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,8 +23,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import info.loveyu.mfca.ui.component.copyTextSafely
+import info.loveyu.mfca.ui.component.openUrl
+import info.loveyu.mfca.ui.theme.LocalIsDarkTheme
 
-class WebViewInterface(private val onBack: () -> Unit) {
+class WebViewInterface(
+    private val context: Context,
+    private val onBack: () -> Unit,
+) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @android.webkit.JavascriptInterface
@@ -34,13 +39,16 @@ class WebViewInterface(private val onBack: () -> Unit) {
             mainHandler.post { onBack() }
             return
         }
+        mainHandler.post { openUrl(context, url) }
     }
 
     @android.webkit.JavascriptInterface
     fun onThemeChanged(theme: String) {}
 
     @android.webkit.JavascriptInterface
-    fun onCopy(text: String) {}
+    fun onCopy(text: String) {
+        mainHandler.post { copyTextSafely(context, "代码", text, successMsg = "已复制") }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -52,13 +60,14 @@ fun WebViewScreen(
 ) {
     var isLoading by remember { mutableStateOf(true) }
     var progress by remember { mutableIntStateOf(0) }
-    val isDarkTheme = isSystemInDarkTheme()
+    val isDarkTheme = LocalIsDarkTheme.current
+    val renderKey = Triple(title, content, isDarkTheme)
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                createWebView(ctx, isDarkTheme, onBack).apply {
+                createWebView(ctx, renderKey, onBack).apply {
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             isLoading = true
@@ -74,16 +83,7 @@ fun WebViewScreen(
                         ): Boolean {
                             val uri = request?.url ?: return true
                             if (uri.toString() == "about:blank") return false
-                            val scheme = uri.scheme?.lowercase()
-                            if (scheme == "http" || scheme == "https") {
-                                runCatching {
-                                    ctx.startActivity(
-                                        Intent(Intent.ACTION_VIEW, uri).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        },
-                                    )
-                                }
-                            }
+                            openUrl(ctx, uri.toString())
                             return true
                         }
                     }
@@ -102,8 +102,8 @@ fun WebViewScreen(
                 }
             },
             update = { webView ->
-                if (isDarkTheme != webView.tag as? Boolean) {
-                    webView.tag = isDarkTheme
+                if (renderKey != webView.tag) {
+                    webView.tag = renderKey
                     webView.loadDataWithBaseURL(
                         null,
                         wrapHtml(title, content, isDarkTheme),
@@ -132,8 +132,8 @@ fun WebViewScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun createWebView(
-    ctx: android.content.Context,
-    isDarkTheme: Boolean,
+    ctx: Context,
+    renderKey: Triple<String, String, Boolean>,
     onBack: () -> Unit,
 ): WebView {
     return WebView(ctx).apply {
@@ -148,7 +148,7 @@ private fun createWebView(
         settings.mixedContentMode =
             android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
-        addJavascriptInterface(WebViewInterface(onBack), "Android")
-        tag = isDarkTheme
+        addJavascriptInterface(WebViewInterface(ctx, onBack), "Android")
+        tag = renderKey
     }
 }

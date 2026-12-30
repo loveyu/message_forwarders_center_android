@@ -1,6 +1,7 @@
 package info.loveyu.mfca.pipeline.expression
 
 import info.loveyu.mfca.util.LogManager
+import info.loveyu.mfca.util.parseStrictJsonOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -111,8 +112,8 @@ internal fun parseJsonValueOrString(s: String): Any {
         trimmed == "null" -> JSONObject.NULL
         trimmed == "true" -> true
         trimmed == "false" -> false
-        trimmed.startsWith("{") -> runCatching { JSONObject(trimmed) }.getOrDefault(s)
-        trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrDefault(s)
+        trimmed.startsWith("{") || trimmed.startsWith("[") ->
+            parseStrictJsonOrNull(trimmed) ?: s
         else -> trimmed.toLongOrNull() ?: trimmed.toDoubleOrNull() ?: s
     }
 }

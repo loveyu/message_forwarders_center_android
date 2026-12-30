@@ -6,6 +6,7 @@ import { copyCodeText } from "@/components/codeTextUtils"
 import { debugApi } from "@/core/api/endpoints"
 import type { WifiScanData } from "@/core/api/toolsTypes"
 import { useIsMobile } from "@/core/hooks/useIsMobile"
+import { useAppStore } from "@/core/store/app"
 import {
   formatCacheAge,
   groupWifiByRadio,
@@ -30,6 +31,8 @@ const BAND_OPTIONS: { label: string; value: WifiBandFilter }[] = [
 export function WifiScanTab() {
   const { message } = AntdApp.useApp()
   const isMobile = useIsMobile()
+  const token = useAppStore((s) => s.token)
+  const authRequired = useAppStore((s) => s.authRequired)
   const [data, setData] = useState<WifiScanData | null>(null)
   const [keyword, setKeyword] = useState("")
   const [groupMode, setGroupMode] = useState<WifiGroupMode>("ssid")
@@ -48,11 +51,12 @@ export function WifiScanTab() {
     onError: (err) => message.error(err instanceof Error ? err.message : "Wi-Fi 扫描失败"),
   })
 
-  // 首次进入自动读取系统缓存，免额外点击且不消耗系统主动扫描配额
+  // 鉴权就绪后自动读取系统缓存，免额外点击且不消耗系统主动扫描配额
   useEffect(() => {
+    if (!token || authRequired) return
     scanMutation.mutate(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [token, authRequired])
 
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase()

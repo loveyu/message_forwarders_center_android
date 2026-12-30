@@ -310,7 +310,7 @@ class NotificationCaptureService : NotificationListenerService() {
                         }
                     }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

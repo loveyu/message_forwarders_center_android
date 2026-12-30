@@ -157,9 +157,14 @@ private fun CapturedNotificationsScreen(onBack: () -> Unit) {
         }
     }
 
+    var hasResumedOnce by remember { mutableStateOf(false) }
     LaunchedEffect(dbVersion, selectedStatus, selectedPackage, selectedTimeRange) { reload() }
     LifecycleResumeEffect(Unit) {
-        reload()
+        if (hasResumedOnce) {
+            reload()
+        } else {
+            hasResumedOnce = true
+        }
         onPauseOrDispose {}
     }
     LaunchedEffect(Unit) {

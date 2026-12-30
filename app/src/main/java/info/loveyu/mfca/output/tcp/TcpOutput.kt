@@ -68,7 +68,7 @@ class TcpOutput(
                             return@launch
                         }
                         SendResult.SKIP -> {
-                            handleOnFailureQueue(item)
+                            // 网络条件不满足属于有意跳过，不进入 onFailureQueue
                             deliverOnce(info.loveyu.mfca.output.OutputResult.Unavailable)
                             return@launch
                         }
@@ -93,7 +93,11 @@ class TcpOutput(
                     }
                 }
 
-                LogManager.logWarn("TCP", "[$name] Exhausted all $maxAttempts attempt(s)")
+                if (fromQueue) {
+                    LogManager.logDebug("TCP", "[$name] Queue attempt failed, delegating retry to queue")
+                } else {
+                    LogManager.logWarn("TCP", "[$name] Exhausted all $maxAttempts attempt(s)")
+                }
                 handleOnFailureQueue(item)
                 deliverOnce(info.loveyu.mfca.output.OutputResult.Failure("TCP send failed after $maxAttempts attempt(s)"))
             }

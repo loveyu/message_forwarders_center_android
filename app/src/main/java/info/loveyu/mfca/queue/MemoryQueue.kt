@@ -8,6 +8,7 @@ import info.loveyu.mfca.util.LogManager
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,8 @@ class MemoryQueue(
     private val lifecycleLock = Any()
     private val counter = AtomicInteger(0)
     private val pendingRetryCount = AtomicInteger(0)
+    private val clearGeneration = AtomicLong(0L)
+    private var pendingScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val started = AtomicBoolean(false)
     @Volatile private var stopped = false
     @Volatile private var consumer: QueueConsumer? = null
@@ -65,6 +68,8 @@ class MemoryQueue(
             return false
         }
         val cap = config.capacity.coerceAtLeast(1)
+        val expectedGen: Long
+        val targetPendingScope: CoroutineScope
         synchronized(queueLock) {
             if (stopped) return false
             if (counter.get() + pendingRetryCount.get() >= cap) {
@@ -77,6 +82,8 @@ class MemoryQueue(
                 }
             }
             pendingRetryCount.incrementAndGet()
+            expectedGen = clearGeneration.get()
+            targetPendingScope = pendingScope
         }
         val slotHeld = AtomicBoolean(true)
         fun releaseSlotLocked() {
@@ -91,11 +98,15 @@ class MemoryQueue(
             }
         }
         val job =
-            scope.launch {
+            targetPendingScope.launch {
                 try {
                     delay(delayMs)
-                    if (stopped) return@launch
-                    enqueueInternal(item.copy(nextAttemptAt = System.currentTimeMillis()), releasePendingSlot = ::releaseSlotLocked)
+                    if (stopped || clearGeneration.get() != expectedGen) return@launch
+                    enqueueInternal(
+                        item.copy(nextAttemptAt = System.currentTimeMillis()),
+                        releasePendingSlot = ::releaseSlotLocked,
+                        expectedClearGen = expectedGen,
+                    )
                 } finally {
                     releaseSlot()
                 }
@@ -104,7 +115,11 @@ class MemoryQueue(
         return true
     }
 
-    private fun enqueueInternal(item: QueueItem, releasePendingSlot: (() -> Unit)?): Boolean {
+    private fun enqueueInternal(
+        item: QueueItem,
+        releasePendingSlot: (() -> Unit)?,
+        expectedClearGen: Long? = null,
+    ): Boolean {
         if (item.isDeadLetter) {
             LogManager.logWarn("QUEUE", "Rejected dead-letter item in queue $name")
             return false
@@ -113,6 +128,7 @@ class MemoryQueue(
         synchronized(queueLock) {
             releasePendingSlot?.invoke()
             if (stopped) return false
+            if (expectedClearGen != null && clearGeneration.get() != expectedClearGen) return false
             if (counter.get() + pendingRetryCount.get() >= cap) {
                 when (config.overflow) {
                     OverflowStrategy.dropOldest -> {
@@ -196,19 +212,30 @@ class MemoryQueue(
     override fun isEmpty(): Boolean = counter.get() == 0
 
     override fun clear() {
+        val oldPending: CoroutineScope
         synchronized(queueLock) {
+            clearGeneration.incrementAndGet()
+            oldPending = pendingScope
+            pendingScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             queue.clear()
             counter.set(0)
             queueLock.notifyAll()
         }
+        oldPending.cancel()
     }
 
     override fun start() {
+        var oldPending: CoroutineScope? = null
         synchronized(lifecycleLock) {
             if (!started.compareAndSet(false, true)) return
             stopped = false
             // 取消 start() 前可能挂在初始 scope 上的遗留延迟任务，避免脱离后续 stop() 控制
             scope.cancel()
+            synchronized(queueLock) {
+                clearGeneration.incrementAndGet()
+                oldPending = pendingScope
+                pendingScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            }
             val activeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             val activeSignal = Channel<Unit>(Channel.CONFLATED)
             scope = activeScope
@@ -235,6 +262,7 @@ class MemoryQueue(
             }
             LogManager.logDebug("QUEUE", "Memory queue $name started with $workerCount workers")
         }
+        oldPending?.cancel()
     }
 
     private suspend fun processItem(workerId: Int, item: QueueItem) {
@@ -269,7 +297,14 @@ class MemoryQueue(
             "QUEUE",
             "Worker $workerId scheduling retry in ${backoffMs}ms (attempt $nextRetry/${config.maxRetry})",
         )
-        pendingRetryCount.incrementAndGet()
+        val expectedGen: Long
+        val targetPendingScope: CoroutineScope
+        synchronized(queueLock) {
+            if (stopped) return
+            pendingRetryCount.incrementAndGet()
+            expectedGen = clearGeneration.get()
+            targetPendingScope = pendingScope
+        }
         val slotHeld = AtomicBoolean(true)
         fun releaseSlotLocked() {
             if (slotHeld.compareAndSet(true, false)) {
@@ -283,12 +318,17 @@ class MemoryQueue(
             }
         }
         val retryJob =
-            scope.launch {
+            targetPendingScope.launch {
                 try {
                     delay(backoffMs)
-                    if (stopped) return@launch
-                    val reEnqueued = enqueueInternal(item.copy(retryCount = nextRetry), releasePendingSlot = ::releaseSlotLocked)
-                    if (!reEnqueued && !stopped) {
+                    if (stopped || clearGeneration.get() != expectedGen) return@launch
+                    val reEnqueued =
+                        enqueueInternal(
+                            item.copy(retryCount = nextRetry),
+                            releasePendingSlot = ::releaseSlotLocked,
+                            expectedClearGen = expectedGen,
+                        )
+                    if (!reEnqueued && !stopped && clearGeneration.get() == expectedGen) {
                         finalizeFailedItem(
                             item,
                             nextRetry,
@@ -348,6 +388,7 @@ class MemoryQueue(
     }
 
     override fun stop() {
+        val oldPending: CoroutineScope
         synchronized(lifecycleLock) {
             stopped = true
             started.set(false)
@@ -360,7 +401,13 @@ class MemoryQueue(
             scope.cancel()
             wakeSignal.close()
         }
-        synchronized(queueLock) { queueLock.notifyAll() }
+        synchronized(queueLock) {
+            clearGeneration.incrementAndGet()
+            oldPending = pendingScope
+            pendingScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            queueLock.notifyAll()
+        }
+        oldPending.cancel()
         LogManager.logDebug("QUEUE", "Memory queue $name stopped")
     }
 

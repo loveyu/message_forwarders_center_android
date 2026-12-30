@@ -32,9 +32,14 @@ export interface DebugFileUploadResult {
   modifiedMs: number
 }
 
-export async function listDebugFiles(root: string, path: string): Promise<DebugFileListData> {
+export async function listDebugFiles(
+  root: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<DebugFileListData> {
   return debugRequest<DebugFileListData>("/api/debug/files/list", {
     query: { root, path },
+    signal,
   })
 }
 

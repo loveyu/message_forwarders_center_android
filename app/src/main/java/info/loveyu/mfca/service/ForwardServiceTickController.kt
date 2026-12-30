@@ -294,10 +294,7 @@ internal class ForwardServiceTickController(
                             val vpnConfigChanged = M2mManager.onTick(appCtx)
                             if (vpnConfigChanged && M2mManager.state.value.isEnabled) {
                                 cancelM2mDebounceRecheck()
-                                ContextCompat.startForegroundService(
-                                    appCtx,
-                                    MfcaM2mService.refreshIntent(appCtx, forceRestart = true),
-                                )
+                                MfcaM2mService.sync(appCtx, forceRestart = true)
                             }
                         } catch (e: Exception) {
                             LogManager.logWarn("SERVICE", "Async M2M config refresh error: ${e.message}")

@@ -22,6 +22,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +34,9 @@ import androidx.compose.ui.unit.sp
 import info.loveyu.mfca.notification.NotifyRecord
 import info.loveyu.mfca.ui.component.SyntaxLanguage
 import info.loveyu.mfca.ui.component.formatAbsoluteTime
-import info.loveyu.mfca.ui.component.rememberHighlightedCode
+import info.loveyu.mfca.ui.component.rememberAsyncHighlightedCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ── 可折叠详细信息卡片 ──
 
@@ -113,7 +117,7 @@ internal fun NotifyMetadataCard(
 
 // ── 可折叠原始数据卡片 ──
 
-/** 可折叠的原始数据卡片，支持 JSON 美化展示、局部划选与一键复制。 */
+/** 可折叠的原始数据卡片，仅在展开时按需格式化并异步高亮，避免首帧主线程解析大 JSON 卡顿。 */
 @Composable
 internal fun NotifyRawDataCard(
     rawData: String,
@@ -121,9 +125,6 @@ internal fun NotifyRawDataCard(
     onToggle: () -> Unit,
     onCopyRawData: () -> Unit,
 ) {
-    val formatted = remember(rawData) { formatRawData(rawData) }
-    val highlighted = rememberHighlightedCode(formatted, SyntaxLanguage.AUTO)
-
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -149,6 +150,16 @@ internal fun NotifyRawDataCard(
                 },
             )
             if (expanded) {
+                val formatted by
+                    produceState(
+                        initialValue = if (rawData.length <= 16_384) formatRawData(rawData) else rawData,
+                        rawData,
+                    ) {
+                        if (rawData.length > 16_384) {
+                            value = withContext(Dispatchers.Default) { formatRawData(rawData) }
+                        }
+                    }
+                val highlighted = rememberAsyncHighlightedCode(formatted, SyntaxLanguage.AUTO)
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,

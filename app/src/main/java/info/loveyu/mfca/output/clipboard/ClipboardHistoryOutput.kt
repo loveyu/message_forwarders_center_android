@@ -24,6 +24,11 @@ class ClipboardHistoryOutput(
     private val historyDbHelper = ClipboardHistoryDbHelper.getInstance(context)
 
     override fun send(item: QueueItem, callback: ((Boolean) -> Unit)?) {
+        if (!isAvailable()) {
+            LogManager.logDebug("CLIPBOARD", "[$name] Skipping: network conditions not met")
+            callback?.invoke(false)
+            return
+        }
         try {
             val text = item.text
             val contentType = detectContentType(text)
